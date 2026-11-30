@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .auto_suggest import suggestion_store
 from .auto_suggest_card import desktop_answer, desktop_card
+from .enrollment_review import accept_enrollment
 from .errors import (
     WisdomAuthError,
     WisdomConflict,
@@ -494,11 +495,11 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
 
     def enroll(self, service: Any, view_id: str, *, accepted: bool):
         """Enroll only with explicit disclosure and a current account binding."""
-        self._require_view(service, view_id)
+        self._require_view(service, view_id, enrolling=True)
         if accepted is not True:
             raise WisdomValidationError("Collective Wisdom disclosure was not accepted")
-        return service.setup(
-            accept_disclosure=True,
+        return accept_enrollment(
+            service, Path(service.profile[1]),
             # First enrollment creates an identity. Only this action keeps its
             # pre-enrollment account binding; old install controls stay stale.
             may_apply=lambda: self.current(service, view_id, enrolling=True),
@@ -518,7 +519,10 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
         """The card for one automatic share suggestion made in this Desktop chat."""
         self._require_view(service, view_id)
         store, row = _suggestion(service, suggestion_id, session_id)
-        return desktop_card(store, row, _row_publication(service, row))
+        card = desktop_card(store, row, _row_publication(service, row))
+        if row.get("enrollment_requested") and card["state"] == "pending":
+            return {**card, "state": "enrollment_required", "view_id": view_id}
+        return card
 
     def answer_suggestion(  # pylint: disable=too-many-arguments
         self, service: Any, view_id: str, suggestion_id: str, session_id: str, *, choice: str,
@@ -526,6 +530,12 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
         """Confirm share, Don't share or Never, once; Confirm prepares the private draft."""
         self._require_view(service, view_id)
         store, row = _suggestion(service, suggestion_id, session_id)
+        if choice == "share" and "installation_id" not in self._owner(service):
+            if desktop_card(store, row)["state"] != "pending":
+                raise WisdomConflict("Collective Wisdom suggestion is no longer open")
+            store.transition(suggestion_id, "presented", "presented", enrollment_requested=True)
+            self._require_view(service, view_id)
+            return self.suggestion(service, view_id, suggestion_id, session_id)
         result = desktop_answer(
             store, row, choice, lambda name: self.prepare_draft(service, view_id, name))
         self._require_view(service, view_id)
@@ -719,6 +729,8 @@ def _suggestion(service: Any, suggestion_id: str, session_id: str):
     if (row is None or not session_id or route.get("platform") != "desktop"
             or session_id not in {row.get("session_id"), route.get("session_key")}):
         raise WisdomNotFound("Collective Wisdom suggestion not found")
+    if row.get("owner") is not None and row["owner"] != service.binding():
+        raise WisdomAuthError("Collective Wisdom suggestion owner changed")
     return store, row
 
 

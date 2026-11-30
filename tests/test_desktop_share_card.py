@@ -22,7 +22,7 @@ from hermes_wisdom_plugin.auto_suggest import (
     local_card, run_suggestions,
 )
 from hermes_wisdom_plugin.desktop_api import build_router
-from hermes_wisdom_plugin.errors import ShareCopyError
+from hermes_wisdom_plugin.errors import ShareCopyError, WisdomValidationError
 from hermes_wisdom_plugin.package import SkillRefusal
 
 SESSION = "desktop-session-1"
@@ -351,3 +351,72 @@ def test_refused_preparation_stays_in_the_card_with_retry(tmp_path, error):
     assert store.get("sugg-0001")["state"] == "presented"
     service.fail = False
     assert _choose(http, "share").json()["state"] == "confirmed"
+
+
+class _UnenrolledService(_Service):
+    def __init__(self, root):
+        super().__init__(root)
+        self.enrolled = False
+        self.registrations = 0
+        self.account_id = "a"
+
+    def binding(self):
+        return {"account_id": self.account_id}
+
+    def native_owner(self):
+        if not self.enrolled:
+            raise WisdomValidationError("Setup needed", code="setup_required")
+        return {**self.binding(), "installation_id": "i"}
+
+    def setup(self, *, accept_disclosure, may_apply):
+        assert accept_disclosure is True and may_apply()
+        if not self.enrolled:
+            self.registrations += 1
+        self.enrolled = True
+        assert may_apply()
+        return {"configured": True}
+
+
+def test_first_share_discloses_enrollment_before_preparing_then_resumes(tmp_path):
+    service = _UnenrolledService(tmp_path)
+    store = _pending(service)
+    http = _app(service)
+    view_id = _view(http)
+    result = http.post("/suggestions/sugg-0001/choice", json={
+        "view_id": view_id, "session_id": SESSION, "choice": "share"})
+    assert result.status_code == 200 and result.json()["state"] == "enrollment_required"
+    assert result.json()["view_id"] == view_id
+    assert service.registrations == 0 and not service.prepared
+    assert _card(http).json()["state"] == "enrollment_required", "reload retains Share intent"
+    version = http.get("/enrollment/disclosure").json()["version"]
+    assert http.post("/enrollment/confirm", json={"view_id": view_id, "accepted": False,
+        "disclosure_version": version}).status_code == 409
+    assert not service.enrolled
+    accepted = {"view_id": view_id, "accepted": True, "disclosure_version": version}
+    assert http.post("/enrollment/confirm", json=accepted).status_code == 200
+    # Lost response: an explicit retry keeps the original binding and does not register twice.
+    assert http.post("/enrollment/confirm", json=accepted).status_code == 200
+    assert service.registrations == 1 and not service.prepared
+    assert _choose(http, "share").json()["state"] == "confirmed"
+    assert _choose(http, "keep").json()["state"] == "settled"
+    assert service.prepared == ["incident"] and store.get("sugg-0001")["kept"]
+
+
+def test_cancel_enrollment_leaves_no_identity_or_draft(tmp_path):
+    service = _UnenrolledService(tmp_path)
+    _pending(service)
+    http = _app(service)
+    assert _choose(http, "share").json()["state"] == "enrollment_required"
+    assert _choose(http, "dismiss").json()["state"] == "settled"
+    assert not service.enrolled and not service.prepared
+
+
+def test_pre_enrollment_suggestion_refuses_a_different_account(tmp_path):
+    service = _UnenrolledService(tmp_path)
+    store = _pending(service)
+    store.transition("sugg-0001", "presented", "presented", owner=service.binding())
+    http = _app(service)
+    service.account_id = "other"
+    assert _card(http).status_code == 401
+    assert _choose(http, "share").status_code == 401
+    assert not service.enrolled and not service.prepared

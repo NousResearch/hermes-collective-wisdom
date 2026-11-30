@@ -11,6 +11,18 @@ small local domain records in the host-provided PluginState namespace. Every pro
 operation rechecks profile, account, organization, installation, route, and
 entitlement. Switching any owner component invalidates pending authority.
 
+Local share suggestions need a current team account with read entitlement, not an
+enrolled installation. They follow the attended-session review cadence and existing
+capability grants. Local inspection and the model verdict create no installation
+identity and upload no skill bytes.
+
+Share on a suggestion in Desktop or a private Slack/Telegram chat opens the current
+versioned enrollment disclosure in place when needed. Cancel leaves the skill
+unshared. Acceptance enrolls the bound profile, then resumes the exact-package
+review. Warning acknowledgements and final Share remain explicit. An uncertain
+enrollment retains its installation identity for an explicit retry. The Wisdom
+page and `hermes wisdom setup` also support enrolling before sharing.
+
 ## Catalog, installation, and updates
 
 Catalog commands are read-only:

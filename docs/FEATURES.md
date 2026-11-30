@@ -102,6 +102,18 @@ review. It never grants consent.
 
 ## Automatic share suggestions
 
+A current team account with `wisdom:read` can receive local suggestions without an
+installation identity. Candidate inspection rechecks the account binding before and
+after reading local skill facts, then again after the model verdict. It creates no
+installation identity and uploads no skill bytes. Existing capability grants,
+attended-session cadence, daily limit, opt-outs and Never suppression still apply.
+
+Share on an unenrolled suggestion opens the versioned enrollment disclosure in the
+same Desktop card or private Slack/Telegram chat. Accepting enrolls the profile and
+resumes the exact-package share review. Cancel leaves the skill unshared. Scanner
+acknowledgements and publication remain separate explicit approvals. A retry of an
+uncertain enrollment uses the retained installation identity, not a new identity.
+
 `hermes_wisdom_plugin/auto_suggest.py` and `auto_suggest_card.py`. Registered only
 when the release scope has `auto_suggest` and the host offers `ctx.fork_session`
 (Hermes with plugin session forks) or `ctx.side_question` (plugin side questions);

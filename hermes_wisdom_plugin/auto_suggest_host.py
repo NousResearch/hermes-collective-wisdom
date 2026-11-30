@@ -53,15 +53,25 @@ def build(ctx: Any, runtime: Any, profile: tuple[str, Path],
     ``ctx.fork_session``, ``ctx.side_question`` and ``ctx.post_card`` are detected here, at
     register time; which one runs is decided per turn by the capability the user granted.
     """
+    store = SuggestionStore(ctx.state, runtime.root)
+
     def candidate(name: str) -> dict[str, Any] | None:
+        surface = host_session()
+        if surface.get("source") == "desktop" and (
+                not surface.get("session_key") or not store.desktop_card_ready()):
+            return None
         service = runtime._service()  # pylint: disable=protected-access
         try:
-            return None if service.setup_pending() else service.share_candidate(name)
+            owner = service.binding()
+            found = service.share_candidate(name)
+            if service.binding() != owner:
+                return None
+            return {**found, "owner": owner} if found is not None else None
         finally:
             runtime._close_service(service)  # pylint: disable=protected-access
 
     return AutoSuggest(
-        store=SuggestionStore(ctx.state, runtime.root),
+        store=store,
         side_question=_method(ctx, "side_question"), has_capability=ctx.has_capability,
         fork_session=_method(ctx, "fork_session"), fork_task=fork_task,
         plugin_id=str(getattr(runtime, "plugin_id", "") or "collective-wisdom"),

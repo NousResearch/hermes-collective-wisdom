@@ -20,6 +20,7 @@ from typing import Any, Callable
 from .catalog_table import COLUMNS as CATALOG_COLUMNS
 from .catalog_table import installed_cell, one_line, page_bounds, version_cell
 from .catalog_table import PAGE_SIZE as CATALOG_PAGE_SIZE
+from .enrollment_review import DISCLOSURE_VERSION, record_owner, review_owner
 from .errors import (
     ShareCopyError, SharePackagingError, StaleControlError, WisdomAuthError, WisdomConflict,
     WisdomNotFound, WisdomValidationError, describe_exception, redacted_message,
@@ -231,7 +232,7 @@ def _approval_is_lossless(view: NativeView) -> bool:
 
 
 def _owner_matches(record: dict[str, Any], service: Any, invocation: NativeInvocation) -> bool:
-    owner = service.native_owner()
+    owner = record_owner(service, record)
     return (
         record.get("owner") == owner
         and invocation.profile == owner.get("profile_name")
@@ -1761,7 +1762,7 @@ class NativeReviewController:
         }
 
     def _insert(self, service: Any, invocation: NativeInvocation, operation: str, plan: dict[str, Any], *, explanation: str = "") -> dict[str, Any]:
-        owner = service.native_owner()
+        owner = record_owner(service, {"operation": operation})
         if invocation.profile != owner.get("profile_name"):
             raise WisdomAuthError("Collective Wisdom review owner changed")
         identity = secrets.token_urlsafe(12)
@@ -1931,6 +1932,14 @@ class NativeReviewController:
             record["plan"].get("facts", {}).get("name") or prepared.get("skill_name")
         ), "candidate_flow": True}
         return plan, prepared
+
+    def request_share(self, service: Any, invocation: NativeInvocation,
+                      skill_name: str) -> dict[str, Any]:
+        """Share intent opens disclosure first when this account is not enrolled."""
+        if "installation_id" not in review_owner(service):
+            return self._insert(service, invocation, "enrollment", {
+                "skill_name": skill_name, "disclosure_version": DISCLOSURE_VERSION})
+        return self.request_suggest(service, invocation, skill_name)
 
     def request_suggest(
         self, service: Any, invocation: NativeInvocation, skill_name: str,
@@ -2338,7 +2347,7 @@ class NativeReviewController:
         _validate_offered_action(record, action)
         card = OPERATION_CARDS.get(str(record.get("operation") or ""))
         if card is not None:
-            return card.act(self, record, action, service, invocation)
+            return card.act(self, record, action, service, invocation, authority)
         record = self._enrich_team_label(record, service, invocation, authority)
         return self._act_pending(record, action, service, invocation, authority, progress)
 

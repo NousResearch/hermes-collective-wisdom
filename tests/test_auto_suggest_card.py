@@ -1,20 +1,171 @@
 """The three-choice suggestion card on rendered Slack and Telegram output."""
 # pylint: disable=missing-function-docstring,protected-access
 import asyncio
+from dataclasses import replace
+
+from typing import Any
 
 import pytest
 
 from installed_test_support import JsonState
+from native_test_support import owner
 from restoration_support import SlackHarness, TelegramHarness
 from test_native_share_card import WarningService
 from test_restored_native_flow import Service
 from hermes_wisdom_plugin.auto_suggest import SuggestionStore
 from hermes_wisdom_plugin.auto_suggest_card import DISMISS, NEVER, SHARE
+from hermes_wisdom_plugin.errors import WisdomAuthError, WisdomValidationError
+
+
+class _NotEnrolled(WarningService):
+    def __init__(self):
+        super().__init__()
+        self.enrolled = False
+        self.registrations = 0
+
+    def binding(self):
+        return {key: value for key, value in owner().items() if key != "installation_id"}
+
+    def native_owner(self):
+        if not self.enrolled:
+            raise WisdomValidationError("Setup needed", code="setup_required")
+        return owner()
+
+    def setup(self, *, accept_disclosure, may_apply):
+        assert accept_disclosure and may_apply()
+        self.enrolled = True
+        self.registrations += 1
+        assert may_apply()
+        return {"configured": True}
+
+
+@pytest.mark.parametrize("surface", [SlackHarness, TelegramHarness])
+@pytest.mark.parametrize("entry", ["suggestion", "slash"])
+def test_native_share_enrolls_in_place_then_keeps_exact_warning_review(tmp_path, surface, entry):
+    async def scenario():
+        service = _NotEnrolled()
+        ui = surface(tmp_path, service)
+        identity = (await _card(ui) if entry == "suggestion" else
+                    ui.runtime.begin_suggest(ui.caller, "incident")["review_id"])
+        if entry == "slash":
+            await ui.flush()
+        else:
+            await ui.click(identity, SHARE)
+        assert ui.record(identity)["operation"] == "enrollment"
+        assert "data" in ui.view(identity).to_text().lower()
+        assert _rendered_labels(ui, ui.edits[-1] if entry == "suggestion" else ui.posts[-1]) == [
+            "Accept and continue", "Cancel"]
+        assert service.registrations == 0 and not service.applied
+        await ui.click(identity, "enrollment.accept.v1")
+        assert service.registrations == 1 and not service.applied
+        assert ui.record(identity)["operation"] == "suggest"
+        assert ui.view(identity).title == "⚠️ Review warnings"
+        await ui.click(identity, "cancel")
+        assert ui.record(identity)["state"] == "cancelled" and not service.applied
+        ui.runtime.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("surface", [SlackHarness, TelegramHarness])
+def test_native_enrollment_cancel_does_not_create_identity(tmp_path, surface):
+    async def scenario():
+        service = _NotEnrolled()
+        ui = surface(tmp_path, service)
+        identity = await _card(ui)
+        await ui.click(identity, SHARE)
+        assert ui.record(identity)["operation"] == "enrollment"
+        await ui.click(identity, "cancel")
+        assert not service.enrolled and not service.applied
+        ui.runtime.close()
+    asyncio.run(scenario())
+
+@pytest.mark.parametrize("surface", [SlackHarness, TelegramHarness])
+def test_native_render_refuses_the_candidates_captured_foreign_account(tmp_path, surface):
+    async def scenario():
+        ui = surface(tmp_path, _NotEnrolled())
+        route, suggestion = _suggestion(ui)
+        suggestion["owner"] = {**ui.runtime.service_factory().binding(), "account_id": "old"}
+        try:
+            ui.runtime.present_auto_suggest(route, "session-1", suggestion)
+        except (PermissionError, WisdomValidationError):
+            pass
+        await ui.flush()
+        assert not ui.posts, "a verdict for the old account cannot render for the new account"
+        ui.runtime.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("surface", [SlackHarness, TelegramHarness])
+def test_native_enrollment_keeps_suggestion_provenance(tmp_path, surface):
+    async def scenario():
+        ui = surface(tmp_path, _NotEnrolled())
+        identity = await _card(ui)
+        await ui.click(identity, SHARE)
+        provenance = ui.record(identity)["auto_suggest"]
+        await ui.click(identity, "enrollment.accept.v1")
+        assert ui.record(identity)["auto_suggest"] == provenance
+        ui.runtime.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("surface", [SlackHarness, TelegramHarness])
+def test_enrollment_continuation_rechecks_authority_after_preparation(tmp_path, surface):
+    """Authority lost while the draft was being prepared refuses the resumed review."""
+    async def scenario():
+        service = _NotEnrolled()
+        ui = surface(tmp_path, service)
+        identity = await _card(ui)
+        await ui.click(identity, SHARE)
+        original = service.suggest
+        authority = [True]
+
+        def prepare(name):
+            result = original(name)
+            authority[0] = False
+            return result
+
+        service.suggest = prepare
+        before = ui.record(identity)
+        caller = replace(ui.caller, message_id=before["message_id"])
+        try:
+            with pytest.raises(WisdomAuthError):
+                ui.runtime.reviews.act(identity, "enrollment.accept.v1", service, caller,
+                                       authority=lambda: authority[0])
+            assert service.registrations == 1 and not service.applied
+            assert ui.record(identity) == before, "the disclosure card is restored as it was"
+            assert not ui.runtime.reviews.state.pending(service.native_owner()), (
+                "the prepared twin is retired, not left pending")
+        finally:
+            ui.runtime.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("surface", [SlackHarness, TelegramHarness])
+def test_other_pre_enrollment_card_survives_same_owner_enrollment(tmp_path, surface):
+    """Enrolling from one offer keeps the same owner's other offers answerable."""
+    async def scenario():
+        service = _NotEnrolled()
+        ui = surface(tmp_path, service)
+        first = await _card(ui)
+        route, suggestion = _suggestion(ui)
+        suggestion.update(id="s-2", skill="second-skill", content_hash="sha-2",
+                          owner=service.binding())
+        second = ui.runtime.present_auto_suggest(route, "session-2", suggestion)["review_id"]
+        await ui.flush()
+        await ui.click(first, SHARE)
+        await ui.click(first, "enrollment.accept.v1")
+        assert service.enrolled and ui.record(first)["operation"] == "suggest"
+        await ui.click(second, DISMISS)
+        assert ui.record(second)["state"] == "completed", repr(ui.record(second))
+        assert _store(tmp_path).seen("second-skill", "sha-2") is True
+        ui.runtime.close()
+    asyncio.run(scenario())
+
 
 LABELS = ["Not now", "Share", "Don't ask again for this skill"]
 
 
-def _suggestion(ui):
+def _suggestion(ui) -> tuple[dict[str, Any], dict[str, Any]]:
     caller = ui.caller
     route = {"kind": "messaging", "native": True, "platform": caller.platform,
              "chat_type": caller.chat_type, "chat_id": caller.chat_id,
