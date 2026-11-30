@@ -152,7 +152,14 @@ def _safe_segment(value: object, *, fail: bool = True) -> str | None:
 
 
 class _CatalogHost:  # pylint: disable=too-few-public-methods
-    """Fixture-safe lexical fallback; runtime supplies the actual host validator."""
+    """Lexical containment check used when no host validator is supplied.
+
+    The runtime builds the catalog status without a host (``runtime._discovery``),
+    so this is the validator that status reads use. The confirm validates with
+    ``InstallationHost``; both reject the same record shapes
+    (``validate_managed_target``), the host additionally applies the profile and
+    hub name guards that a fresh install would meet.
+    """
 
     def __init__(self, skills_root: Path) -> None:
         self.skills_root = skills_root
