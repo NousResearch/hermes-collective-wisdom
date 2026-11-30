@@ -14,6 +14,7 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, replace
+from importlib import import_module
 from typing import Any, Callable
 
 from .errors import WisdomValidationError
@@ -66,12 +67,27 @@ class NativeInvocation:  # pylint: disable=too-many-instance-attributes
 
 
 def adapter_profile(adapter: Any) -> str:
-    """Return the host-owned profile binding; ``None`` is the host default."""
+    """Return secondary ownership or the host's primary process profile."""
     if not hasattr(adapter, "_owner_profile"):
         raise PermissionError("Collective Wisdom adapter profile binding is unavailable.")
     owner_profile = getattr(adapter, "_owner_profile")
     if owner_profile is None:
-        return "default"
+        try:
+            host = import_module("hermes_constants")
+            # None means PRIMARY, including a named standalone gateway. Ask
+            # the canonical profile reader under the pinned launch home; a
+            # task-local served-profile override must not relabel transport.
+            token = host.set_hermes_home_override(host.get_routing_process_hermes_home())
+            try:
+                profile = import_module("hermes_cli.profiles").get_active_profile_name()
+            finally:
+                host.reset_hermes_home_override(token)
+        except (ImportError, AttributeError) as exc:
+            raise PermissionError(
+                "Collective Wisdom primary profile binding is unavailable.") from exc
+        if not profile:
+            raise PermissionError("Collective Wisdom primary profile binding is unavailable.")
+        return profile
     profile = str(owner_profile or "")
     if not profile:
         raise PermissionError("Collective Wisdom adapter profile binding is unavailable.")
@@ -192,8 +208,8 @@ class InvocationCapture:
             return None
         invocation = NativeInvocation(
             platform=platform,
-            # A dedicated default-profile adapter leaves source.profile unset.
-            # Its host-owned adapter binding is the effective profile.
+            # A primary adapter leaves source.profile unset; its process's
+            # launch home supplies the effective profile.
             profile=str(getattr(source, "profile", "") or adapter_profile(adapter)),
             chat_type=str(getattr(source, "chat_type", "") or ""),
             chat_id=str(getattr(source, "chat_id", "") or ""),
