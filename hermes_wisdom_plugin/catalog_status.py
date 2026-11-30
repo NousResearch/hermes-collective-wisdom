@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from importlib import import_module
 from pathlib import Path
 from pathlib import PurePosixPath
@@ -86,10 +87,14 @@ class CatalogInstallationStatus:  # pylint: disable=too-few-public-methods
 
     def _record_target_valid(self, record: dict[str, Any]) -> bool:
         try:
-            validate_managed_target(self.host, record, self.owner, require_tree=False)
-            return True
+            target = validate_managed_target(
+                self.host, record, self.owner, require_tree=False,
+            )
         except (KeyError, OSError, PackagePolicyError, RuntimeError, TypeError, ValueError):
             return False
+        # The confirm also refuses anything left or recreated at the history
+        # record's target (``inactive managed target still exists``).
+        return not os.path.lexists(target)
 
     def _record_target_available(self, record: dict[str, Any]) -> bool:
         try:

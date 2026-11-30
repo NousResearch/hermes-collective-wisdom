@@ -1,5 +1,6 @@
 """Owner-scoped, advisory catalog installation status."""
 
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -208,6 +209,47 @@ def test_damaged_inactive_record_stays_unavailable_instead_of_offering_a_refused
         "skill-1", "managed-skill", 2,
     )
     assert repaired["state"] == "not_installed"
+
+
+
+def test_inactive_record_with_something_at_its_target_stays_unavailable(tmp_path, monkeypatch):
+    """The reinstall confirm also refuses a valid history record whose target is occupied."""
+    executor, store, _client, owner, target = _installed(tmp_path)
+    _resolver(monkeypatch, None)
+    reviewer = UninstallReviewer(
+        store, UninstallReceipts(store, lambda: dict(owner)), executor.host, lambda: dict(owner),
+    )
+    assert executor.uninstall_reviewed(reviewer.plan("skill-1")["receipt"])["uninstalled"]
+    assert not target.exists()
+    assert CatalogInstallationStatus(store, owner, tmp_path).for_skill(
+        "skill-1", "managed-skill", 2,
+    )["state"] == "not_installed"
+
+    occupied = {"state": "unavailable", "text": "Installation status unavailable",
+                "installed_version": None, "latest_version": 2}
+    target.mkdir()
+    (target / "SKILL.md").write_text("# recreated by hand\n", encoding="utf-8")
+    record = store.installation("skill-1")
+    # The record itself still validates; only the occupied target refuses the confirm.
+    assert validate_managed_target(executor.host, record, owner, require_tree=False) == target
+    with pytest.raises(PackagePolicyError, match="inactive managed target still exists"):
+        executor._begin_install(  # pylint: disable=protected-access
+            {"skill_id": "skill-1"}, "receipt-x", owner, False, None,
+        )
+    assert CatalogInstallationStatus(store, owner, tmp_path).for_skill(
+        "skill-1", "managed-skill", 2,
+    ) == occupied
+
+    shutil.rmtree(target)
+    target.symlink_to(tmp_path / "nowhere")  # A link at the target fails validation itself.
+    assert CatalogInstallationStatus(store, owner, tmp_path).for_skill(
+        "skill-1", "managed-skill", 2,
+    ) == occupied
+
+    target.unlink()
+    assert CatalogInstallationStatus(store, owner, tmp_path).for_skill(
+        "skill-1", "managed-skill", 2,
+    )["state"] == "not_installed"
 
 
 def test_exact_publisher_source_record_is_managed_without_canonical_reinstall(tmp_path):
