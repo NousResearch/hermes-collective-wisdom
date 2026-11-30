@@ -47,6 +47,14 @@ trees and replacements alone. Author-source enrollment is metadata-only, not a c
 An edited catalog update returns a refused outcome with archive/rename guidance; automatic
 second-target preservation is deferred. Setup approval remains independent of installation.
 
+Re-enrolling a profile for another account or team, then returning to the original account,
+or rotating an installation ID after an identity conflict can leave records owned by the prior
+enrollment. Those skills show **Installation status unavailable**, with no catalog actions,
+regardless of whether their files remain on disk. The current enrollment cannot install, update
+or uninstall them, and its installed listing excludes them. Existing files are not removed and
+may still load as local skills. Adoption or reconciliation of prior-enrollment records is not
+supported.
+
 ## Supported workflows
 
 - Enroll, inspect entitlement, and accept the explicit data-use disclosure.

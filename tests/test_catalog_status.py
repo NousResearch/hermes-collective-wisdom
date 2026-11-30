@@ -6,14 +6,17 @@ from types import SimpleNamespace
 
 import pytest
 from installed_test_support import installed_store
+from test_direct_services import Account, Client, ConflictOnceClient
 from test_uninstall_review import _installed
 
 from hermes_wisdom_plugin.catalog_status import CatalogInstallationStatus
 from hermes_wisdom_plugin.contract import org_directory_name
+from hermes_wisdom_plugin.direct_services import DirectState, EnrollmentService
 from hermes_wisdom_plugin.install_execution import InstallExecutor
 from hermes_wisdom_plugin.managed_target import validate_managed_target
 from hermes_wisdom_plugin.package import PackagePolicyError
 from hermes_wisdom_plugin.package_application import tree_hashes
+from hermes_wisdom_plugin.skill_catalog import WisdomCatalog
 from hermes_wisdom_plugin.uninstall_review import UninstallReceipts, UninstallReviewer
 
 
@@ -113,7 +116,108 @@ def test_missing_or_wrong_owner_managed_record_is_never_claimed_installed(tmp_pa
     )
 
     assert unavailable["text"] == "Installation status unavailable"
-    assert isolated["text"] == "Not installed"
+    assert isolated["text"] == "Installation status unavailable"
+
+
+@pytest.mark.parametrize("state", ["active", "inactive"])
+@pytest.mark.parametrize("owner_shape", ["owner_foreign", "owner_missing"])
+@pytest.mark.parametrize("resolver_finds_tree", [False, True])
+@pytest.mark.parametrize("tree_present", [False, True])
+def test_foreign_owner_record_has_no_catalog_actions(
+    tmp_path, monkeypatch, state, owner_shape, resolver_finds_tree, tree_present,
+):
+    """Owner refusal cannot become an Install offer through a filtered read."""
+    # pylint: disable=too-many-arguments,too-many-positional-arguments
+    executor, store, _client, owner, target = _installed(tmp_path)
+    if state == "inactive":
+        assert executor.uninstall("skill-1")["uninstalled"]
+    snapshot = store.state.get("installed-core")
+    record = snapshot["installations"]["skill-1"]
+    if owner_shape == "owner_missing":
+        record.pop("owner")
+    else:
+        record["owner"] = {**owner, "account_id": "another-account"}
+    store.state.set("installed-core", snapshot)
+    if tree_present and not target.exists():
+        target.mkdir()
+        (target / "SKILL.md").write_text("# Retained tree\n", encoding="utf-8")
+    elif not tree_present and target.exists():
+        shutil.rmtree(target)
+    _resolver(monkeypatch, target if resolver_finds_tree and tree_present else None)
+
+    _assert_foreign_catalog_status(store, owner, tmp_path)
+
+
+def _assert_foreign_catalog_status(store, owner, profile):
+    snapshot = store.state.get("installed-core")
+    status = CatalogInstallationStatus(store, owner, profile).for_skill(
+        "skill-1", "managed-skill", 2,
+    )
+    assert status == {
+        "state": "unavailable", "text": "Installation status unavailable",
+        "installed_version": None, "latest_version": 2,
+    }
+    provider = WisdomCatalog(None, "collective-wisdom", None)
+    entry = provider.entry({
+        "id": "skill-1", "slug": "managed-skill", "latest_version": 2,
+        "installation_status": status,
+    })
+    assert {
+        key: entry["provider"][key] for key in ("managed_state", "actions")
+    } == {"managed_state": "unavailable", "actions": []}
+    assert store.state.get("installed-core") == snapshot
+
+
+@pytest.mark.parametrize("state", ["active", "inactive"])
+@pytest.mark.parametrize("transition", ["A-B-A", "identity_conflict"])
+@pytest.mark.parametrize("resolver_finds_tree", [False, True])
+def test_reenrollment_keeps_previous_installation_unavailable(
+    tmp_path, monkeypatch, state, transition, resolver_finds_tree,
+):
+    """Real setup rotates the owner but must not manufacture a new Install offer."""
+    # pylint: disable=too-many-locals
+    executor, store, _client, original, target = _installed(tmp_path)
+    if state == "inactive":
+        assert executor.uninstall("skill-1")["uninstalled"]
+    direct = DirectState(store.state, store.root)
+    account = Account()
+    for key, value in original.items():
+        if key != "installation_id":
+            setattr(account, key, value)
+    enrollment = EnrollmentService(direct, account, Client())
+    enrollment.setup(True)
+    first_owner = enrollment.owner()
+    record = store.installation("skill-1")
+    assert record is not None
+    record = {**record, "owner": first_owner}
+    store.record_install(record)
+    _resolver(monkeypatch, target if resolver_finds_tree and target.exists() else None)
+    validate_managed_target(executor.host, record, first_owner, require_tree=False)
+    before = CatalogInstallationStatus(store, first_owner, tmp_path).for_skill(
+        "skill-1", "managed-skill", 2,
+    )
+    assert before["state"] == ("installed" if state == "active" else "not_installed")
+    enrollment.setup(True)
+    assert enrollment.owner() == first_owner  # Same-owner active setup keeps its ID.
+
+    if transition == "A-B-A":
+        other = Account()
+        other.profile_home = str(tmp_path)
+        other.account_id = "another-account"
+        other.organization_id = "another-org"
+        EnrollmentService(direct, other, Client()).setup(True)
+        enrollment = EnrollmentService(direct, account, Client())
+    else:
+        direct.set_identity({**direct.identity(), "state": "registering"})
+        enrollment = EnrollmentService(direct, account, ConflictOnceClient())
+    enrollment.setup(True)
+    current = enrollment.owner()
+    assert current["installation_id"] != first_owner["installation_id"]
+    assert {**current, "installation_id": first_owner["installation_id"]} == first_owner
+    retained = store.installation("skill-1")
+    assert retained is not None and retained["owner"] == first_owner
+
+    _assert_foreign_catalog_status(store, current, tmp_path)
 
 
 def test_local_edits_remain_installed_with_integrity_checked_separately(tmp_path):

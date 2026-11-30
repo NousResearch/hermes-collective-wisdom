@@ -35,7 +35,9 @@ class CatalogInstallationStatus:  # pylint: disable=too-few-public-methods
         except (AttributeError, ImportError, RuntimeError):
             self._find_skill_dir = None
         try:
-            rows = installed.installations(owner=self.owner)
+            # Confirm reads by skill ID before enforcing ownership. Keep foreign
+            # records visible here too, but never expose their version or actions.
+            rows = installed.installations(owner=None)
             self._managed = {
                 row.get("skill_id"): row
                 for row in rows
@@ -55,6 +57,10 @@ class CatalogInstallationStatus:  # pylint: disable=too-few-public-methods
         if not self._managed_available or not isinstance(skill_id, str) or not skill_id:
             return dict(_STATUS_UNAVAILABLE)
         record = self._managed.get(skill_id)
+        if record is not None and record.get("owner") != self.owner:
+            # Re-enrollment can leave an old owner's active or inactive record.
+            # Both install and uninstall refuse it; the resolver cannot override it.
+            return {**_STATUS_UNAVAILABLE, "latest_version": latest}
         if record is not None and record.get("state") == "active":
             return self._managed_status(record, latest)
         if record is not None and not self._record_target_valid(record):
