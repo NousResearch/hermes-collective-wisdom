@@ -210,6 +210,27 @@ def test_damaged_inactive_record_stays_unavailable_instead_of_offering_a_refused
     )
     assert repaired["state"] == "not_installed"
 
+    # The guard is about the record not being active, not about one spelling of it.
+    for state in ("removed", None):
+        store.record_install({
+            **{key: value for key, value in inactive.items() if key != "state"},
+            **({"state": state} if state is not None else {}),
+            "target_path": str(tmp_path / "skills" / "elsewhere"),
+        })
+        assert CatalogInstallationStatus(store, owner, tmp_path).for_skill(
+            "skill-1", "managed-skill", 2,
+        )["state"] == "unavailable", state
+
+    # A host that cannot validate the target (not a policy verdict) fails closed too.
+    store.record_install(inactive)
+
+    def unreadable(_target):
+        raise OSError("unreadable")
+
+    failing = SimpleNamespace(skills_root=executor.host.skills_root, validate_target=unreadable)
+    assert CatalogInstallationStatus(store, owner, tmp_path, host=failing).for_skill(
+        "skill-1", "managed-skill", 2,
+    )["state"] == "unavailable"
 
 
 def test_inactive_record_with_something_at_its_target_stays_unavailable(tmp_path, monkeypatch):
