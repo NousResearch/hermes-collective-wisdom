@@ -1395,13 +1395,13 @@ function ShareSuggestionCard({ attrs, client, sessionId, streaming }) {
   const [failed, setFailed] = useState(false)
   const choose = useCurrentMutation(client, lifecycle, async choice => client.rest(`/suggestions/${encodeURIComponent(id)}/choice`, {
     method: 'POST', body: requestBody(await freshView(), { session_id: session, choice })
-  }), value => { setFailed(false); setAnswered(value) }, CHOICE_FAILED, () => { setFailed(true); card.refetch() })
+  }), value => { setFailed(false); setAnswered({ key: lifecycle.key, value }) }, CHOICE_FAILED, () => { setFailed(true); card.refetch() })
   // After a share or a failed one, the server's card says how it ended (reloads see the same).
   const reread = async () => { setAnswered(null); await card.refetch() }
   if (!ready) return null
   // Unknown here, another chat's or no longer current: the messaging cards' stale-control line.
   if (card.error) return jsx('p', { className: 'text-xs text-(--ui-text-secondary)', children: isUnavailable(card.error) ? UNAVAILABLE_MESSAGE : STALE_CONTROL_MESSAGE })
-  const loaded = answered || card.data
+  const loaded = (answered?.key === lifecycle.key ? answered.value : null) || card.data
   if (!loaded) return null
   // A failed answer says so in the card, which stays answerable.
   const shown = failed ? { ...loaded, notice: CHOICE_FAILED } : loaded

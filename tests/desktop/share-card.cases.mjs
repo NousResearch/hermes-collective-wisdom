@@ -131,6 +131,24 @@ function shareHandler({ scan = cleanScan, confirm, choice, read, publication = {
 
 const restPaths = loaded => loaded.calls.rest.map(([path]) => path)
 
+for (const boundary of ['profile', 'connection']) {
+  test(`answered card clears on ${boundary} replacement`, async () => {
+    const loaded = await harness().loadPlugin((path, options, owner) => {
+      if (path.startsWith(`/suggestions/${ID}?`)) return pendingCard
+      return cardHandler({ choice: () => settled('Old answer must clear') })(path, options, owner)
+    }, withArea)
+    const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false })
+    await harness().click(buttons(mounted).find(item => item.textContent === 'Not now'))
+    assert.match(mounted.container.textContent, /Old answer must clear/)
+    await harness().act(async () => boundary === 'profile' ? loaded.profile.set('B') : loaded.connectionId.set('remote-b'))
+    await harness().settle()
+    assert.doesNotMatch(mounted.container.textContent, /Old answer must clear/)
+    assert.match(mounted.container.textContent, /Share it with your team/)
+    await mounted.cleanup()
+    loaded.dispose()
+  })
+}
+
 test('Share runs the share review and publishes inside the card without leaving the chat', async () => {
   let shared = false
   const confirms = []
