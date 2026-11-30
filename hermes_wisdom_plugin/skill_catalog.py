@@ -45,6 +45,17 @@ def failure(code, message):
     return {"ok": False, "error": {"code": code, "message": message}}
 
 
+def _actions(state, status):
+    """Offer only what the projected facts support; an unknown latest keeps update."""
+    if state in {"not_installed", "removed"}:
+        return ["install"]
+    if state != "installed":
+        return []
+    installed, latest = status.get("installed_version"), status.get("latest_version")
+    current = type(installed) is int and type(latest) is int and latest <= installed
+    return ["uninstall"] if current else ["update", "uninstall"]
+
+
 def endpoint(*fields):
     """Validate the consumed request before any scoped service or credential read."""
     def decorate(method):
@@ -191,8 +202,7 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
         if state not in {"not_installed", "installed", "removed", "unmanaged_local",
                           "pending", "unavailable"}:
             state = "unavailable"
-        actions = ["install"] if state in {"not_installed", "removed"} else (
-            ["update", "uninstall"] if state == "installed" else [])
+        actions = _actions(state, status)
         version = row.get("latest_version")
         return {
             "id": skill_id, "name": row.get("editorial_name") or row["slug"],

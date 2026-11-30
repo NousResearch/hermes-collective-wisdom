@@ -34,7 +34,7 @@ def catalog(tmp_path):
     service = SimpleNamespace(
         profile=("default", tmp_path), native_owner=lambda: dict(owner), installed=store,
         search_skills=lambda query: [row for row in rows if query in row["slug"]],
-        check_owner=lambda: None, list_skills=lambda: {"skills": rows},
+        check_owner=lambda: None, list_skills=lambda: {"skills": rows}, executor=executor,
     )
 
     @contextmanager
@@ -185,6 +185,55 @@ def test_inspect_uses_exact_downloaded_bytes_but_never_creates_install_receipt(c
     }
     assert ("version", "skill-1", 1) in client.calls
     assert service.installed._read() == original and target.is_dir()
+
+
+@pytest.mark.parametrize("status, actions", [
+    ({"state": "installed", "installed_version": 2, "latest_version": 2}, ["uninstall"]),
+    ({"state": "installed", "installed_version": 2, "latest_version": 3}, ["update", "uninstall"]),
+    ({"state": "installed", "installed_version": 2, "latest_version": None},
+     ["update", "uninstall"]),
+    ({"state": "installed", "installed_version": None, "latest_version": 2},
+     ["update", "uninstall"]),
+    ({"state": "not_installed"}, ["install"]),
+    ({"state": "removed", "installed_version": 1, "latest_version": 1}, ["install"]),
+    ({"state": "unmanaged_local"}, []),
+    ({"state": "unavailable"}, []),
+])
+def test_entry_offers_update_only_when_a_newer_version_is_known(catalog, status, actions):
+    provider, _service, rows, _target, _closed = catalog
+    entry = provider.entry({**rows[0], "installation_status": status})
+    assert entry["provider"]["managed_state"] == status["state"]
+    assert entry["provider"]["actions"] == actions
+
+
+def test_uninstalled_skill_is_searchable_and_offered_install_again(catalog):
+    from hermes_wisdom_plugin.catalog_status import CatalogInstallationStatus
+    from hermes_wisdom_plugin.uninstall_review import UninstallReceipts, UninstallReviewer
+
+    provider, service, rows, _target, _closed = catalog
+    store, owner = service.installed, service.native_owner()
+
+    def status(skill_id, slug, latest):  # The runtime builds one per discovery read.
+        reader = CatalogInstallationStatus(store, owner, service.profile[1])
+        reader._find_skill_dir = lambda _slug: None
+        return reader.for_skill(skill_id, slug, latest)
+
+    service.search_skills = lambda _query: [{
+        **rows[0], "id": "skill-1", "slug": "managed-skill",
+        "installation_status": status("skill-1", "managed-skill", 2),
+    }]
+    installed = provider.search(request(query=""))["data"]["items"][0]["provider"]
+    assert installed["managed_state"] == "installed" and installed["actions"] == ["uninstall"]
+    assert provider.installed(request())["data"]["items"][0]["actions"] == ["update", "uninstall"]
+
+    reviewer = UninstallReviewer(
+        store, UninstallReceipts(store, lambda: dict(owner)), provider.host, lambda: dict(owner),
+    )
+    assert service.executor.uninstall_reviewed(reviewer.plan("skill-1")["receipt"])["uninstalled"]
+
+    after = provider.search(request(query=""))["data"]["items"][0]["provider"]
+    assert after["managed_state"] == "not_installed" and after["actions"] == ["install"]
+    assert provider.installed(request())["data"]["items"] == []
 
 
 @pytest.mark.parametrize("changes", [

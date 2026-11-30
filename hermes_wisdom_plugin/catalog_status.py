@@ -54,8 +54,16 @@ class CatalogInstallationStatus:  # pylint: disable=too-few-public-methods
         if not self._managed_available or not isinstance(skill_id, str) or not skill_id:
             return dict(_STATUS_UNAVAILABLE)
         record = self._managed.get(skill_id)
-        if record is not None:
+        if record is not None and record.get("state") == "active":
             return self._managed_status(record, latest)
+        if record is not None and not self._record_target_valid(record):
+            # A damaged history record would make every reinstall confirm refuse
+            # (``InstallExecutor._begin_install`` validates it first), so do not
+            # offer an install that cannot proceed.
+            return {**_STATUS_UNAVAILABLE, "latest_version": latest}
+        # An uninstalled record is history, not a claim: the skill is offered
+        # again exactly like one never installed here, and a reinstall replaces
+        # the stale record (``InstallExecutor._begin_install``).
         return self._unmanaged_status(slug, latest)
 
     def _managed_status(self, record: dict[str, Any], latest: int | None) -> dict[str, Any]:
@@ -66,10 +74,7 @@ class CatalogInstallationStatus:  # pylint: disable=too-few-public-methods
                 "state": "removed", "text": "Removed from this computer",
                 "installed_version": version, "latest_version": latest,
             }
-        if (
-            record.get("state") != "active" or version is None
-            or not self._record_target_available(record)
-        ):
+        if version is None or not self._record_target_available(record):
             return {**_STATUS_UNAVAILABLE, "latest_version": latest}
         text = f"Installed v{version}"
         if latest is not None and latest > version:
@@ -78,6 +83,13 @@ class CatalogInstallationStatus:  # pylint: disable=too-few-public-methods
             "state": "installed", "text": text,
             "installed_version": version, "latest_version": latest,
         }
+
+    def _record_target_valid(self, record: dict[str, Any]) -> bool:
+        try:
+            validate_managed_target(self.host, record, self.owner, require_tree=False)
+            return True
+        except (KeyError, OSError, PackagePolicyError, RuntimeError, TypeError, ValueError):
+            return False
 
     def _record_target_available(self, record: dict[str, Any]) -> bool:
         try:

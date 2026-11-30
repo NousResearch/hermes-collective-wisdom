@@ -3,12 +3,17 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from installed_test_support import installed_store
+from test_uninstall_review import _installed
 
 from hermes_wisdom_plugin.catalog_status import CatalogInstallationStatus
 from hermes_wisdom_plugin.contract import org_directory_name
 from hermes_wisdom_plugin.install_execution import InstallExecutor
+from hermes_wisdom_plugin.managed_target import validate_managed_target
+from hermes_wisdom_plugin.package import PackagePolicyError
 from hermes_wisdom_plugin.package_application import tree_hashes
+from hermes_wisdom_plugin.uninstall_review import UninstallReceipts, UninstallReviewer
 
 
 def _owner(profile: Path, *, account="account-1", organization="org-1"):
@@ -135,6 +140,74 @@ def test_local_edits_remain_installed_with_integrity_checked_separately(tmp_path
     assert catalog["installed_version"] == inspected["version"] == 1
     assert inspected["state"] == "active" and inspected["modified"] is True
     assert "modified" not in catalog and "ready_to_use" not in catalog
+
+
+def test_uninstalled_record_offers_install_again_like_a_never_installed_skill(
+    tmp_path, monkeypatch,
+):
+    """A Wisdom uninstall leaves an inactive record; the skill must not read as unavailable."""
+    executor, store, _client, owner, target = _installed(tmp_path)
+    _resolver(monkeypatch, None)
+    before = CatalogInstallationStatus(store, owner, tmp_path).for_skill(
+        "skill-1", "managed-skill", 2,
+    )
+    assert before["state"] == "installed" and before["installed_version"] == 2
+
+    reviewer = UninstallReviewer(
+        store, UninstallReceipts(store, lambda: dict(owner)), executor.host, lambda: dict(owner),
+    )
+    assert executor.uninstall_reviewed(reviewer.plan("skill-1")["receipt"])["uninstalled"]
+    assert store.installation("skill-1")["state"] == "inactive" and not target.exists()
+
+    after = CatalogInstallationStatus(store, owner, tmp_path).for_skill(
+        "skill-1", "managed-skill", 2,
+    )
+    assert after == {
+        "state": "not_installed", "text": "Not installed",
+        "installed_version": None, "latest_version": 2,
+    }
+
+    # A same-slug copy outside Wisdom is still the owner's local copy, never a claim.
+    authored = tmp_path / "skills" / "ops" / "managed-skill"
+    authored.mkdir(parents=True)
+    (authored / "SKILL.md").write_text("# Owner copy\n", encoding="utf-8")
+    _resolver(monkeypatch, authored)
+    local = CatalogInstallationStatus(store, owner, tmp_path).for_skill(
+        "skill-1", "managed-skill", 2,
+    )
+    assert local["state"] == "unmanaged_local" and local["installed_version"] is None
+
+
+def test_damaged_inactive_record_stays_unavailable_instead_of_offering_a_refused_install(
+    tmp_path, monkeypatch,
+):
+    """Install is offered only when a reinstall confirm would accept the history record."""
+    executor, store, _client, owner, _target = _installed(tmp_path)
+    _resolver(monkeypatch, None)
+    reviewer = UninstallReviewer(
+        store, UninstallReceipts(store, lambda: dict(owner)), executor.host, lambda: dict(owner),
+    )
+    assert executor.uninstall_reviewed(reviewer.plan("skill-1")["receipt"])["uninstalled"]
+    inactive = store.installation("skill-1")
+    assert inactive["state"] == "inactive"
+
+    store.record_install({**inactive, "target_path": str(tmp_path / "skills" / "elsewhere")})
+    with pytest.raises(PackagePolicyError):  # The confirm this record would meet.
+        validate_managed_target(executor.host, store.installation("skill-1"), owner,
+                                require_tree=False)
+    damaged = CatalogInstallationStatus(store, owner, tmp_path).for_skill(
+        "skill-1", "managed-skill", 2,
+    )
+    assert damaged == {
+        "state": "unavailable", "text": "Installation status unavailable",
+        "installed_version": None, "latest_version": 2,
+    }
+
+    store.record_install(inactive)
+    repaired = CatalogInstallationStatus(store, owner, tmp_path).for_skill(
+        "skill-1", "managed-skill", 2,
+    )
+    assert repaired["state"] == "not_installed"
 
 
 def test_exact_publisher_source_record_is_managed_without_canonical_reinstall(tmp_path):
