@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from importlib import import_module
 from pathlib import Path
 from pathlib import PurePosixPath
@@ -34,7 +35,9 @@ class CatalogInstallationStatus:  # pylint: disable=too-few-public-methods
         except (AttributeError, ImportError, RuntimeError):
             self._find_skill_dir = None
         try:
-            rows = installed.installations(owner=self.owner)
+            # Confirm reads by skill ID before enforcing ownership. Keep foreign
+            # records visible here too, but never expose their version or actions.
+            rows = installed.installations(owner=None)
             self._managed = {
                 row.get("skill_id"): row
                 for row in rows
@@ -54,8 +57,20 @@ class CatalogInstallationStatus:  # pylint: disable=too-few-public-methods
         if not self._managed_available or not isinstance(skill_id, str) or not skill_id:
             return dict(_STATUS_UNAVAILABLE)
         record = self._managed.get(skill_id)
-        if record is not None:
+        if record is not None and record.get("owner") != self.owner:
+            # Re-enrollment can leave an old owner's active or inactive record.
+            # Both install and uninstall refuse it; the resolver cannot override it.
+            return {**_STATUS_UNAVAILABLE, "latest_version": latest}
+        if record is not None and record.get("state") == "active":
             return self._managed_status(record, latest)
+        if record is not None and not self._record_target_valid(record):
+            # A damaged history record would make every reinstall confirm refuse
+            # (``InstallExecutor._begin_install`` validates it first), so do not
+            # offer an install that cannot proceed.
+            return {**_STATUS_UNAVAILABLE, "latest_version": latest}
+        # An uninstalled record is history, not a claim: the skill is offered
+        # again exactly like one never installed here, and a reinstall replaces
+        # the stale record (``InstallExecutor._begin_install``).
         return self._unmanaged_status(slug, latest)
 
     def _managed_status(self, record: dict[str, Any], latest: int | None) -> dict[str, Any]:
@@ -66,10 +81,7 @@ class CatalogInstallationStatus:  # pylint: disable=too-few-public-methods
                 "state": "removed", "text": "Removed from this computer",
                 "installed_version": version, "latest_version": latest,
             }
-        if (
-            record.get("state") != "active" or version is None
-            or not self._record_target_available(record)
-        ):
+        if version is None or not self._record_target_available(record):
             return {**_STATUS_UNAVAILABLE, "latest_version": latest}
         text = f"Installed v{version}"
         if latest is not None and latest > version:
@@ -78,6 +90,17 @@ class CatalogInstallationStatus:  # pylint: disable=too-few-public-methods
             "state": "installed", "text": text,
             "installed_version": version, "latest_version": latest,
         }
+
+    def _record_target_valid(self, record: dict[str, Any]) -> bool:
+        try:
+            target = validate_managed_target(
+                self.host, record, self.owner, require_tree=False,
+            )
+        except (KeyError, OSError, PackagePolicyError, RuntimeError, TypeError, ValueError):
+            return False
+        # The confirm also refuses anything left or recreated at the history
+        # record's target (``inactive managed target still exists``).
+        return not os.path.lexists(target)
 
     def _record_target_available(self, record: dict[str, Any]) -> bool:
         try:
@@ -135,7 +158,14 @@ def _safe_segment(value: object, *, fail: bool = True) -> str | None:
 
 
 class _CatalogHost:  # pylint: disable=too-few-public-methods
-    """Fixture-safe lexical fallback; runtime supplies the actual host validator."""
+    """Lexical containment check used when no host validator is supplied.
+
+    The runtime builds the catalog status without a host (``runtime._discovery``),
+    so this is the validator that status reads use. The confirm validates with
+    ``InstallationHost``; both reject the same record shapes
+    (``validate_managed_target``), the host additionally applies the profile and
+    hub name guards that a fresh install would meet.
+    """
 
     def __init__(self, skills_root: Path) -> None:
         self.skills_root = skills_root
