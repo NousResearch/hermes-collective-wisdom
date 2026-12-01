@@ -150,8 +150,8 @@ def _enrollment_view(record: dict[str, Any]) -> NativeView:
 
 def _enrollment_act(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         controller, record, action, service, invocation, authority):
-    if action != "enrollment.accept.v1" or record["plan"].get(
-            "disclosure_version") != DISCLOSURE_VERSION:
+    if (action, record["plan"].get("disclosure_version")) != (
+            "enrollment.accept.v1", DISCLOSURE_VERSION):
         raise WisdomValidationError("Disclosure changed; review it again")
     claimed = {**record, "state": "preparing", "display_ready": False}
     if not controller.state.compare_replace(record, claimed):
