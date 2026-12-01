@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -100,7 +101,15 @@ def test_admitted_slack_slash_crosses_into_host_synchronous_command_worker():
 
 
 @pytest.mark.parametrize("owner_profile, expected", [(None, "default"), ("codex", "codex")])
-def test_host_source_without_profile_retains_adapter_owner(owner_profile, expected):
+def test_host_source_without_profile_retains_adapter_owner(monkeypatch, owner_profile, expected):
+    monkeypatch.setitem(sys.modules, "hermes_constants", SimpleNamespace(
+        get_routing_process_hermes_home=lambda: "/profiles/default",
+        set_hermes_home_override=lambda _home: None,
+        reset_hermes_home_override=lambda _token: None,
+    ))
+    monkeypatch.setitem(sys.modules, "hermes_cli.profiles", SimpleNamespace(
+        get_active_profile_name=lambda: "default",
+    ))
     async def scenario():
         captures = InvocationCapture()
         adapter = SimpleNamespace(_owner_profile=owner_profile)
@@ -115,7 +124,15 @@ def test_host_source_without_profile_retains_adapter_owner(owner_profile, expect
     asyncio.run(scenario())
 
 
-def test_default_profile_cached_turn_matches_host_unset_profile():
+def test_default_profile_cached_turn_matches_host_unset_profile(monkeypatch):
+    monkeypatch.setitem(sys.modules, "hermes_constants", SimpleNamespace(
+        get_routing_process_hermes_home=lambda: "/profiles/default",
+        set_hermes_home_override=lambda _home: None,
+        reset_hermes_home_override=lambda _token: None,
+    ))
+    monkeypatch.setitem(sys.modules, "hermes_cli.profiles", SimpleNamespace(
+        get_active_profile_name=lambda: "default",
+    ))
     async def scenario():
         captures = InvocationCapture()
         adapter = SimpleNamespace(_owner_profile=None)
