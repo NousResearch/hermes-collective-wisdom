@@ -166,7 +166,8 @@ def _enrollment_act(  # pylint: disable=too-many-arguments,too-many-positional-a
         accept_enrollment(service, controller.state.root, may_apply=current)
         if not current():
             raise WisdomAuthError("Collective Wisdom enrollment owner changed")
-        review = controller.request_suggest(service, invocation, record["plan"]["skill_name"])
+        review = controller.request_suggest(
+            service, invocation, record["plan"]["skill_name"], may_apply=current)
         if not current():
             raise WisdomAuthError("Collective Wisdom enrollment owner changed")
     except Exception:

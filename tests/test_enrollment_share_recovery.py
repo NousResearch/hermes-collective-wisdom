@@ -218,6 +218,68 @@ def _assert_disclosure_intact(ui, identity, edits):
 
 
 @pytest.mark.parametrize("surface_name", ["slack", "telegram"])
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_native_preparation_authority_reaches_real_draft_commit(
+        tmp_path, monkeypatch, surface_name, cancelled):
+    """A retired callback cannot persist the draft it was still packaging."""
+    import asyncio  # pylint: disable=import-outside-toplevel
+    from restoration_support import SlackHarness, TelegramHarness  # pylint: disable=import-outside-toplevel
+    from test_contribution_review import Host, make_skill  # pylint: disable=import-outside-toplevel
+    from hermes_wisdom_plugin import contribution_review  # pylint: disable=import-outside-toplevel
+    from hermes_wisdom_plugin.contribution_review import ContributionReviewer  # pylint: disable=import-outside-toplevel
+
+    async def scenario():
+        service, client, state = _service(tmp_path, monkeypatch, "default")
+        make_skill(tmp_path)
+        monkeypatch.setattr(service, "close", lambda: None)
+        monkeypatch.setattr(service, "share_status", lambda _name: None)
+        reviewer = ContributionReviewer(state, Host(tmp_path / "skills"),
+                                        service._installation_owner)
+        monkeypatch.setattr(service, "_contribution_reviewer", lambda: reviewer)
+        ui = (SlackHarness if surface_name == "slack" else TelegramHarness)(tmp_path, service)
+        identity = ui.runtime.begin_suggest(ui.caller, "reviewed-skill")["review_id"]
+        await ui.flush()
+        disclosure = ui.record(identity)
+        edits, posts = len(ui.edits), len(ui.posts)
+        entered, release = Event(), Event()
+        package = contribution_review.prepare_package
+
+        def package_then_pause(*args, **kwargs):
+            result = package(*args, **kwargs)
+            entered.set()
+            assert release.wait(5)
+            return result
+
+        monkeypatch.setattr(contribution_review, "prepare_package", package_then_pause)
+        click = asyncio.create_task(ui.click(identity, "enrollment.accept.v1"))
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            if cancelled:
+                click.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await click
+            else:
+                _lose_route(ui)
+        finally:
+            release.set()
+        if not cancelled:
+            await click
+        for _ in range(250):
+            if ui.record(identity)["state"] == "pending":
+                break
+            await asyncio.sleep(0.02)
+        assert not state.read()["drafts"], "retired callback committed a private draft"
+        assert not state.read()["publications"]
+        assert state.identity()["state"] == "active"
+        assert len([call for call in client.calls if call[0] == "register"]) == 1
+        assert ui.record(identity) == disclosure
+        assert (len(ui.edits), len(ui.posts)) == (edits, posts)
+        ui.runtime.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("surface_name", ["slack", "telegram"])
 def test_native_continuation_refuses_route_lost_during_preparation(
         tmp_path, monkeypatch, surface_name):
     """The route was rewired while the draft was prepared: nothing edits the old message."""

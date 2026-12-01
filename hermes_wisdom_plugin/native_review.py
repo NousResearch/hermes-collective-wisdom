@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+from inspect import signature
 import json
 import logging
 import secrets
@@ -1943,6 +1944,7 @@ class NativeReviewController:
 
     def request_suggest(
         self, service: Any, invocation: NativeInvocation, skill_name: str,
+        *, may_apply: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         if not str(skill_name or "").strip():
             raise WisdomValidationError("Usage: /wisdom suggest <local-skill>")
@@ -1950,7 +1952,11 @@ class NativeReviewController:
         if existing is not None:
             return existing
         try:
-            prepared = service.suggest(str(skill_name).strip())
+            # InvocationService carries this guard into packaging and draft persistence.
+            # Lightweight service adapters without that API retain the outer recheck.
+            guard = ({"may_apply": may_apply} if may_apply is not None
+                     and "may_apply" in signature(service.suggest).parameters else {})
+            prepared = service.suggest(str(skill_name).strip(), **guard)
         except ShareCopyError as exc:
             # Nothing could be prepared; the card names the measured copy problem.
             return self._insert(service, invocation, "suggest", {
