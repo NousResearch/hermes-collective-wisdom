@@ -109,6 +109,43 @@ def test_native_enrollment_keeps_suggestion_provenance(tmp_path, surface):
 
 
 @pytest.mark.parametrize("surface", [SlackHarness, TelegramHarness])
+def test_twin_retirement_write_failure_still_restores_disclosure(tmp_path, monkeypatch, surface):
+    """A failed cleanup write must not strand the visible enrollment card preparing."""
+    async def scenario():
+        service = _NotEnrolled()
+        ui = surface(tmp_path, service)
+        identity = await _card(ui)
+        await ui.click(identity, SHARE)
+        disclosure = ui.record(identity)
+        suggest = service.suggest
+        store = ui.runtime.reviews.state
+        replace_record = store.compare_replace
+        failed = []
+
+        def prepare(name):
+            with ui.runtime._lock:
+                ui.runtime._leases[(ui.caller.platform, id(ui.adapter))] = object()
+            return suggest(name)
+
+        def faulty(expected, updated):
+            if expected["id"] != identity and updated.get("state") == "cancelled" and not failed:
+                failed.append(expected["id"])
+                raise OSError("test cleanup write failed")
+            return replace_record(expected, updated)
+
+        monkeypatch.setattr(service, "suggest", prepare)
+        monkeypatch.setattr(store, "compare_replace", faulty)
+        edits = len(ui.edits)
+        await ui.click(identity, "enrollment.accept.v1")
+        assert len(failed) == 1
+        assert ui.record(identity) == disclosure
+        assert len(ui.edits) == edits and not service.applied
+        ui.runtime.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("surface", [SlackHarness, TelegramHarness])
 def test_enrollment_continuation_rechecks_authority_after_preparation(tmp_path, surface):
     """Authority lost while the draft was being prepared refuses the resumed review."""
     async def scenario():

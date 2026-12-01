@@ -171,12 +171,12 @@ def _enrollment_act(  # pylint: disable=too-many-arguments,too-many-positional-a
         if not current():
             raise WisdomAuthError("Collective Wisdom enrollment owner changed")
     except Exception:
-        if review is not None:
-            # Preparation outlived this route (rewired, cancelled or re-owned, whether
-            # the recheck returned False or raised): the prepared twin is retired and
-            # the old message is never edited.
-            controller.state.compare_replace(review, {**review, "state": "cancelled"})
-        controller.state.compare_replace(claimed, record)
+        try:
+            if review is not None:
+                # Preparation outlived this route: retire its unposted twin.
+                controller.state.compare_replace(review, {**review, "state": "cancelled"})
+        finally:
+            controller.state.compare_replace(claimed, record)
         raise
     merged = {**review, "id": record["id"], "message_id": record["message_id"],
               "created_at": record["created_at"], "display_ready": False,
