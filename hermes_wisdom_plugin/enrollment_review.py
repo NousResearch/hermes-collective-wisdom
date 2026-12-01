@@ -1,7 +1,7 @@
 """Versioned enrollment disclosure and owner binding for pre-enrollment share cards."""
 from typing import Any
 
-from .errors import WisdomConflict, WisdomValidationError
+from .errors import WisdomAuthError, WisdomConflict, WisdomValidationError
 from .setup_lock import managed_operation_guard
 
 
@@ -37,6 +37,13 @@ def record_owner(service: Any, record: dict[str, Any]) -> dict[str, str]:
         return review_owner(service, before_enrollment=True)
     if record.get("operation") == "auto_suggest":
         captured = record.get("owner")
-        return review_owner(service, before_enrollment=(
-            isinstance(captured, dict) and "installation_id" not in captured))
+        try:
+            return review_owner(service, before_enrollment=(
+                isinstance(captured, dict) and "installation_id" not in captured))
+        except WisdomAuthError:
+            if captured is not None:
+                raise
+            # A new informational offer needs read authority, not mutation scope.
+            # Never change an existing record's captured ownership shape.
+            return service.binding()
     return service.native_owner()

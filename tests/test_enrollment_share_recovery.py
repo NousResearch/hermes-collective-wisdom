@@ -496,6 +496,34 @@ def test_native_acceptance_refuses_obsolete_disclosure_version(
 
 
 @pytest.mark.parametrize("surface_name", ["slack", "telegram"])
+def test_enrolled_read_only_owner_receives_only_informational_offer(
+        tmp_path, monkeypatch, surface_name):
+    """A current read binding can answer an offer without granting mutation authority."""
+    import asyncio  # pylint: disable=import-outside-toplevel
+    from restoration_support import SlackHarness, TelegramHarness  # pylint: disable=import-outside-toplevel
+    from test_auto_suggest_card import DISMISS, _card  # pylint: disable=import-outside-toplevel
+
+    async def scenario():
+        service, _client, state = _service(tmp_path, monkeypatch, "default")
+        service.setup(accept_disclosure=True)
+        reader = cast(Reader, service.account._read_snapshot)
+        reader.value = replace(reader.value, scopes=("wisdom:read",))
+        monkeypatch.setattr(service, "close", lambda: None)
+        ui = (SlackHarness if surface_name == "slack" else TelegramHarness)(tmp_path, service)
+        identity = await _card(ui)
+        assert ui.record(identity)["owner"] == service.binding()
+        assert "installation_id" not in ui.record(identity)["owner"]
+        with pytest.raises(WisdomAuthError):
+            ui.runtime.reviews._insert(service, ui.caller, "suggest", {})
+        await ui.click(identity, DISMISS)
+        assert ui.record(identity)["state"] == "completed"
+        assert not state.read()["drafts"] and not state.read()["publications"]
+        ui.runtime.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("surface_name", ["slack", "telegram"])
 def test_same_owner_enrollment_keeps_other_offers_answerable(tmp_path, monkeypatch, surface_name):
     """Two distinct pre-enrollment offers; enrolling through one leaves the other usable."""
     import asyncio  # pylint: disable=import-outside-toplevel
