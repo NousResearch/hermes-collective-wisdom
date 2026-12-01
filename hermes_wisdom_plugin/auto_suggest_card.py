@@ -148,6 +148,15 @@ def _enrollment_view(record: dict[str, Any]) -> NativeView:
                              "Sharing needs another approval.")
 
 
+def _restore_enrollment(controller, claimed, record, review):
+    """Restore the visible disclosure even if retiring its unposted twin fails."""
+    try:
+        if review is not None:
+            controller.state.compare_replace(review, {**review, "state": "cancelled"})
+    finally:
+        controller.state.compare_replace(claimed, record)
+
+
 def _enrollment_act(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         controller, record, action, service, invocation, authority):
     if (action, record["plan"].get("disclosure_version")) != (
@@ -171,12 +180,7 @@ def _enrollment_act(  # pylint: disable=too-many-arguments,too-many-positional-a
         if not current():
             raise WisdomAuthError("Collective Wisdom enrollment owner changed")
     except Exception:
-        try:
-            if review is not None:
-                # Preparation outlived this route: retire its unposted twin.
-                controller.state.compare_replace(review, {**review, "state": "cancelled"})
-        finally:
-            controller.state.compare_replace(claimed, record)
+        _restore_enrollment(controller, claimed, record, review)
         raise
     merged = {**review, "id": record["id"], "message_id": record["message_id"],
               "created_at": record["created_at"], "display_ready": False,
