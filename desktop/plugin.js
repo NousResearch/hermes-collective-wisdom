@@ -1395,16 +1395,20 @@ function ShareSuggestionCard({ attrs, client, sessionId, streaming }) {
   const [failed, setFailed] = useState(false)
   const choose = useCurrentMutation(client, lifecycle, async choice => client.rest(`/suggestions/${encodeURIComponent(id)}/choice`, {
     method: 'POST', body: requestBody(await freshView(), { session_id: session, choice })
-  }), value => { setFailed(false); setAnswered(value) }, CHOICE_FAILED, () => { setFailed(true); card.refetch() })
+  }), value => { setFailed(false); setAnswered({ key: lifecycle.key, value }) }, CHOICE_FAILED, () => { setFailed(true); card.refetch() })
   // After a share or a failed one, the server's card says how it ended (reloads see the same).
   const reread = async () => { setAnswered(null); await card.refetch() }
   if (!ready) return null
   // Unknown here, another chat's or no longer current: the messaging cards' stale-control line.
   if (card.error) return jsx('p', { className: 'text-xs text-(--ui-text-secondary)', children: isUnavailable(card.error) ? UNAVAILABLE_MESSAGE : STALE_CONTROL_MESSAGE })
-  const loaded = answered || card.data
+  const loaded = (answered?.key === lifecycle.key ? answered.value : null) || card.data
   if (!loaded) return null
   // A failed answer says so in the card, which stays answerable.
   const shown = failed ? { ...loaded, notice: CHOICE_FAILED } : loaded
+  if (shown.state === 'enrollment_required') {
+    return jsx(Enrollment, { client, lifecycle, viewId: shown.view_id,
+      onEnrolled: () => choose.mutate('share'), onCancel: () => choose.mutate('dismiss') }, lifecycle.key)
+  }
   if (shown.state === 'confirmed' && shown.draft_id) {
     return jsx(InCardShare, { busy: choose.isPending, card: shown, client, freshView, lifecycle, onFindings: () => openReview(shown), onKeep: () => choose.mutate('keep'), onDone: reread })
   }
@@ -1415,7 +1419,7 @@ function ShareSuggestionCard({ attrs, client, sessionId, streaming }) {
   })
 }
 
-function Enrollment({ client, lifecycle, viewId }) {
+function Enrollment({ client, lifecycle, viewId, onEnrolled, onCancel }) {
   const queryClient = useQueryClient()
   const [accepted, setAccepted] = useState(false)
   const disclosure = useQuery(queryOptions(['disclosure', lifecycle.key], () => client.rest('/enrollment/disclosure')))
@@ -1423,7 +1427,10 @@ function Enrollment({ client, lifecycle, viewId }) {
     method: 'POST', body: requestBody(viewId, { accepted, disclosure_version: disclosure.data.version })
   }), async (_result, token, isCurrent) => {
     await queryClient.invalidateQueries({ exact: true, queryKey: [...ROOT_KEY, 'bootstrap', lifecycle.key] })
-    if (isCurrent(token)) host.notify({ kind: 'success', message: 'Collective Wisdom enrolled for this profile' })
+    if (isCurrent(token)) {
+      host.notify({ kind: 'success', message: 'Collective Wisdom enrolled for this profile' })
+      onEnrolled?.()
+    }
   }, 'Enrollment was not completed')
   if (disclosure.error && isUnavailable(disclosure.error)) return jsx(ReadFailure, { error: disclosure.error, title: 'Disclosure unavailable', onRetry: () => disclosure.refetch() })
   return jsx(Section, { title: 'Enroll this profile', description: disclosure.data?.text || 'Loading disclosure…', children:
@@ -1433,6 +1440,7 @@ function Enrollment({ client, lifecycle, viewId }) {
         jsx(Checkbox, { 'aria-label': 'Accept enrollment disclosure', checked: accepted, onCheckedChange: value => setAccepted(value === true) }),
         'I reviewed and accept this disclosure for the currently connected profile.'
       ] }),
+      onCancel ? jsx(Button, { disabled: enroll.isPending, onClick: onCancel, type: 'button', variant: 'secondary', children: 'Cancel' }) : null,
       jsx(Button, { disabled: !accepted || !disclosure.data, loading: enroll.isPending, onClick: () => enroll.mutate(), type: 'button', children: 'Enroll profile' })
     ] })
   })

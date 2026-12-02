@@ -13,7 +13,7 @@ You stay in control at every step:
 - Installing the plugin uploads nothing and enrolls nothing.
 - Every share is one review of the exact files that will be published.
 - Every install is one exact version, and declared setup commands never run without a separate approval.
-- Nothing happens in the background: Collective Wisdom acts only when you run one of its commands.
+- Nothing leaves your machine in the background: a share suggestion is a local review you can decline, and sharing, installing and enrolling each wait for your explicit approval.
 
 ## Requirements
 
@@ -65,10 +65,16 @@ hermes wisdom setup
 ```
 
 Setup shows what data leaves your machine (see [Privacy and data use](#privacy-and-data-use)) and
-registers the profile with your team after you accept. Changing account or team means running setup
-again. Until a profile is set up, every other `hermes wisdom` and `/wisdom` command (except `status`,
-`help`, `top` and `share-suggest`, which work without setup) replies with this step and changes nothing. In Telegram and Slack
-the reply names the terminal command: setup is accepted only in the terminal.
+registers the profile with your team after you accept. You can wait until you choose **Share** on
+a suggestion: a current team sign-in with read entitlement can receive local suggestions before
+enrollment. Share opens the versioned disclosure in the same Desktop card or private Slack/Telegram
+chat, then resumes the exact-package review after acceptance. Cancel leaves the skill unshared.
+No installation identity or skill upload is created by a background suggestion.
+
+Changing account or team needs fresh enrollment. Other `hermes wisdom` and `/wisdom` commands
+(except `status`, `help`, `top` and `share-suggest`, which work without setup) retain the setup
+handoff, apart from private-chat `share`/`suggest` and the suggestion card's local controls.
+Catalog and installation commands still require enrollment.
 
 ## Verify
 

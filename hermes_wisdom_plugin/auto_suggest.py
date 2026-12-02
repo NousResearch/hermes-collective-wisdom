@@ -870,10 +870,18 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
                     if pending.get(name) not in _CREATED:
                         pending[name] = item["action"]
 
+    def _candidate_current(self, chosen: dict[str, Any]) -> bool:
+        """Revalidate account and exact bytes after the model returns, before rendering."""
+        if chosen.get("owner") is None:
+            return True
+        current = self.candidate(chosen["name"]) if self.profile_current() else None
+        return (current is not None and current.get("owner") == chosen["owner"]
+                and current.get("content_hash") == chosen["content_hash"])
+
     def _deliver(self, chosen: dict[str, Any], reason: str, session_id: str,
                  route: dict[str, Any]) -> bool:
         name, content_hash = chosen["name"], chosen["content_hash"]
-        if self._closed:  # Unloaded while asking: post nothing; ask again after a reload.
+        if self._closed or not self._candidate_current(chosen):
             return self._unloaded(name, content_hash)
         reserved_day = self.store.reserve_today(self._daily_limit())
         if reserved_day is None:
@@ -885,6 +893,7 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
             "id": secrets.token_urlsafe(12), "skill": name,
             "description": clean_text(chosen.get("description")), "reason": reason,
             "content_hash": content_hash, "session_id": session_id, "route": route,
+            **({"owner": chosen["owner"]} if chosen.get("owner") is not None else {}),
             "state": "pending", "created_at": self.clock(), "reserved_day": reserved_day,
             "expires_at": self.clock() + PENDING_TTL_SECONDS,
         }

@@ -939,6 +939,32 @@ def test_enrollment_displays_existing_shared_disclosure():
     assert WISDOM_DISCLOSURE in response.json()["text"]
 
 
+@pytest.mark.parametrize("version", ["wisdom-desktop-v0", "", "WISDOM-DESKTOP-V1"])
+def test_enrollment_confirm_refuses_an_obsolete_disclosure_at_the_http_boundary(
+    tmp_path, version
+):
+    """The route itself pins the disclosure version; no service call precedes the 409."""
+    class EnrollingService(Service):
+        def setup(self, *, accept_disclosure, may_apply=None):
+            self.calls.append(("setup", accept_disclosure, may_apply))
+            return {"configured": True}
+
+    service = EnrollingService(tmp_path)
+    workflow = DesktopWorkflowApi()
+    app = FastAPI()
+    app.include_router(build_router(lambda: service, workflow=workflow))
+    view_id = _request(app, "POST", "/views").json()["view_id"]
+    response = _request(app, "POST", "/enrollment/confirm", json={
+        "view_id": view_id, "accepted": True, "disclosure_version": version})
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Disclosure changed; review it again"
+    assert not [call for call in service.calls if call[0] == "setup"]
+    current = _request(app, "POST", "/enrollment/confirm", json={
+        "view_id": view_id, "accepted": True, "disclosure_version": "wisdom-desktop-v1"})
+    assert current.status_code == 200 and current.json()["configured"] is True
+    assert [call[:2] for call in service.calls if call[0] == "setup"] == [("setup", True)]
+
+
 @pytest.mark.parametrize(
     "setup_error",
     [

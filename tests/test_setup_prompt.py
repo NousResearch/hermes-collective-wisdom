@@ -167,8 +167,7 @@ def test_cli_chat_and_tui_slash_answer_with_setup(tmp_path, monkeypatch, raw):
 
 @pytest.mark.parametrize("platform", ["telegram", "slack"])
 @pytest.mark.parametrize("raw, method", [
-    ("share local-skill", "begin_suggest"), ("browse", "begin_catalog"),
-    ("install skill", "install_direct"),
+    ("browse", "begin_catalog"), ("install skill", "install_direct"),
 ])
 def test_gateway_private_chat_answers_with_terminal_setup_not_a_card(
     tmp_path, monkeypatch, platform, raw, method,
@@ -185,6 +184,22 @@ def test_gateway_private_chat_answers_with_terminal_setup_not_a_card(
     try:
         assert _resolve(runtime.slash(raw)) == SETUP_PROMPT
         assert not opened
+    finally:
+        runtime.close()
+
+
+@pytest.mark.parametrize("platform", ["telegram", "slack"])
+def test_private_share_reaches_in_chat_enrollment_review(tmp_path, monkeypatch, platform):
+    """Share is intent to review, not authority to enroll or publish."""
+    runtime = _runtime(tmp_path)
+    invocation = _native_invocation(platform)
+    monkeypatch.setattr(runtime.native, "consume_request", lambda _raw: invocation)
+    opened = []
+    monkeypatch.setattr(runtime.native, "begin_suggest", lambda *args: (
+        opened.append(args) or {"state": "queued", "review_id": "r1"}))
+    try:
+        _resolve(runtime.slash("share local-skill"))
+        assert opened == [(invocation, "local-skill")]
     finally:
         runtime.close()
 

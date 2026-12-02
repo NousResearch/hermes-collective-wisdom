@@ -131,6 +131,124 @@ function shareHandler({ scan = cleanScan, confirm, choice, read, publication = {
 
 const restPaths = loaded => loaded.calls.rest.map(([path]) => path)
 
+for (const boundary of ['profile', 'connection']) {
+  test(`answered card clears on ${boundary} replacement`, async () => {
+    const loaded = await harness().loadPlugin((path, options, owner) => {
+      if (path.startsWith(`/suggestions/${ID}?`)) return pendingCard
+      return cardHandler({ choice: () => settled('Old answer must clear') })(path, options, owner)
+    }, withArea)
+    const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false })
+    await harness().click(buttons(mounted).find(item => item.textContent === 'Not now'))
+    assert.match(mounted.container.textContent, /Old answer must clear/)
+    await harness().act(async () => boundary === 'profile' ? loaded.profile.set('B') : loaded.connectionId.set('remote-b'))
+    await harness().settle()
+    assert.doesNotMatch(mounted.container.textContent, /Old answer must clear/)
+    assert.match(mounted.container.textContent, /Share it with your team/)
+    await mounted.cleanup()
+    loaded.dispose()
+  })
+}
+
+const needsEnrollment = { ...pendingCard, state: 'enrollment_required', view_id: 'enroll-view' }
+
+test('first Share opens disclosure in the card then resumes exact review without publishing', async () => {
+  let enrolled = false
+  const handler = shareHandler({ read: () => pendingCard, choice: body => {
+    if (body.choice === 'keep') return settled('Nothing was shared.')
+    return enrolled ? confirmed : needsEnrollment
+  }, confirm: () => assert.fail('publication needs another explicit Share') })
+  const loaded = await harness().loadPlugin((path, options, owner) => {
+    if (path === '/enrollment/disclosure') return { version: 'wisdom-desktop-v1', text: 'Versioned data disclosure' }
+    if (path === '/enrollment/confirm') {
+      assert.deepEqual(JSON.parse(JSON.stringify(options.body)), { view_id: 'enroll-view', accepted: true, disclosure_version: 'wisdom-desktop-v1' })
+      enrolled = true
+      return { configured: true }
+    }
+    return handler(path, options, owner)
+  }, withArea)
+  const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false })
+  await harness().click(buttons(mounted).find(item => item.textContent === 'Share'))
+  assert.match(mounted.container.textContent, /Versioned data disclosure/)
+  assert.equal(restPaths(loaded).includes('/publication/review'), false)
+  const enroll = buttons(mounted).find(item => item.textContent === 'Enroll profile')
+  assert.ok(enroll?.disabled, 'unchecked disclosure cannot enroll')
+  await harness().click(mounted.container.querySelector('[aria-label="Accept enrollment disclosure"]'))
+  await harness().click(buttons(mounted).find(item => item.textContent === 'Enroll profile'))
+  assert.match(mounted.container.textContent, /📤 Share skill/)
+  assert.equal(restPaths(loaded).includes('/publication/confirm'), false)
+  await harness().click(buttons(mounted).find(item => item.textContent === 'Cancel'))
+  assert.match(mounted.container.textContent, /Nothing was shared/)
+  assert.deepEqual(loaded.calls.navigate, [])
+  await mounted.cleanup()
+  loaded.dispose()
+})
+
+test('canceling in-card disclosure never enrolls or prepares a draft', async () => {
+  const loaded = await harness().loadPlugin((path, options, owner) => {
+    if (path === '/enrollment/disclosure') return { version: 'wisdom-desktop-v1', text: 'Versioned data disclosure' }
+    if (path === '/enrollment/confirm') assert.fail('cancel must not enroll')
+    return cardHandler({ read: () => needsEnrollment, choice: body => {
+      assert.equal(body.choice, 'dismiss')
+      return settled('Nothing was shared.')
+    } })(path, options, owner)
+  }, withArea)
+  const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false })
+  assert.match(mounted.container.textContent, /Versioned data disclosure/)
+  await harness().click(buttons(mounted).find(item => item.textContent === 'Cancel'))
+  assert.equal(restPaths(loaded).includes('/enrollment/confirm'), false)
+  assert.equal(restPaths(loaded).includes('/publication/review'), false)
+  await mounted.cleanup()
+  loaded.dispose()
+})
+
+for (const boundary of ['profile', 'connection']) {
+  test(`visible enrollment disclosure clears on ${boundary} replacement`, async () => {
+    const loaded = await harness().loadPlugin((path, options, owner) => {
+      if (path === '/enrollment/disclosure') return { version: 'wisdom-desktop-v1', text: 'Old disclosure must clear' }
+      if (path.startsWith(`/suggestions/${ID}?`)) return pendingCard
+      return cardHandler({ choice: () => needsEnrollment })(path, options, owner)
+    }, withArea)
+    const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false })
+    await harness().click(buttons(mounted).find(item => item.textContent === 'Share'))
+    assert.match(mounted.container.textContent, /Old disclosure must clear/)
+    await harness().act(async () => boundary === 'profile' ? loaded.profile.set('B') : loaded.connectionId.set('remote-b'))
+    await harness().settle()
+    assert.doesNotMatch(mounted.container.textContent, /Old disclosure must clear/)
+    assert.match(mounted.container.textContent, /Share it with your team/)
+    await mounted.cleanup()
+    loaded.dispose()
+  })
+}
+
+for (const boundary of ['profile', 'connection', 'reconnect']) {
+  test(`in-card disclosure ${boundary} change discards late enrollment success`, async () => {
+    let resolveEnrollment
+    const delayed = new Promise(resolve => { resolveEnrollment = resolve })
+    const loaded = await harness().loadPlugin((path, options, owner) => {
+      if (path === '/enrollment/disclosure') return { version: 'wisdom-desktop-v1', text: 'Versioned data disclosure' }
+      if (path === '/enrollment/confirm') return delayed
+      return cardHandler({ read: () => needsEnrollment, choice: () => assert.fail('stale acceptance cannot resume Share') })(path, options, owner)
+    }, withArea)
+    const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false })
+    await harness().click(mounted.container.querySelector('[aria-label="Accept enrollment disclosure"]'))
+    await harness().click(buttons(mounted).find(item => item.textContent === 'Enroll profile'))
+    assert.equal(restPaths(loaded).filter(path => path === '/enrollment/confirm').length, 1)
+    await harness().act(async () => {
+      if (boundary === 'profile') loaded.profile.set('B')
+      else if (boundary === 'connection') loaded.connectionId.set('remote-b')
+      else loaded.gateway.set('connecting')
+    })
+    await harness().settle()
+    resolveEnrollment({ configured: true })
+    await harness().settle()
+    assert.equal(restPaths(loaded).some(path => path.endsWith('/choice')), false)
+    assert.deepEqual(loaded.calls.notify, [])
+    assert.equal(restPaths(loaded).includes('/publication/review'), false)
+    await mounted.cleanup()
+    loaded.dispose()
+  })
+}
+
 test('Share runs the share review and publishes inside the card without leaving the chat', async () => {
   let shared = false
   const confirms = []

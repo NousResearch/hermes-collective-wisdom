@@ -582,7 +582,7 @@ class NativeSurfaceRuntime:  # pylint: disable=too-many-instance-attributes,too-
             invocation,
             lambda service: self.reviews.request_card(
                 service, invocation, AUTO_SUGGEST_OPERATION, card_plan(suggestion)),
-            completion=completion,
+            completion=completion, expected_owner=suggestion.get("owner"),
         )
         return {**result, "completion": completion}
 
@@ -905,6 +905,8 @@ class NativeSurfaceRuntime:  # pylint: disable=too-many-instance-attributes,too-
         try:
             service = self.service_factory()
             try:
+                if "installation_id" not in expected_owner:
+                    return service.binding() == expected_owner
                 return service.native_owner() == expected_owner
             finally:
                 service.close()
@@ -1031,9 +1033,12 @@ class NativeSurfaceRuntime:  # pylint: disable=too-many-instance-attributes,too-
     ) -> dict[str, str]:
         service = self.service_factory()
         try:
-            if expected_owner is not None and service.native_owner() != expected_owner:
+            if expected_owner is not None and not self._post_owner_current(expected_owner):
                 raise PermissionError("Collective Wisdom model-tool ownership changed")
             record = build(service)
+            if expected_owner is not None and any(
+                    record["owner"].get(key) != value for key, value in expected_owner.items()):
+                raise PermissionError("Collective Wisdom review ownership changed")
         finally:
             service.close()
         route = (invocation.platform, id(invocation.adapter))
@@ -1077,7 +1082,7 @@ class NativeSurfaceRuntime:  # pylint: disable=too-many-instance-attributes,too-
     def begin_suggest(self, invocation: NativeInvocation, skill_name: str):
         return self._begin(
             invocation,
-            lambda service: self.reviews.request_suggest(service, invocation, skill_name),
+            lambda service: self.reviews.request_share(service, invocation, skill_name),
         )
 
     def begin_catalog(self, invocation: NativeInvocation, command: str, target: str = ""):

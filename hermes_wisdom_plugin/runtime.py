@@ -380,7 +380,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         accept_disclosure: bool,
         may_apply: Callable[[], bool] | None = None,
     ):
-        """Create state only after explicit terminal acceptance and scope checks."""
+        """Create state only after explicit disclosure acceptance and scope checks."""
         if not accept_disclosure:
             raise WisdomValidationError("Collective Wisdom requires disclosure acceptance")
         _require_current(may_apply)
@@ -1926,10 +1926,10 @@ class CommandRuntime:  # pylint: disable=too-many-instance-attributes
             from .commands import run_slash  # pylint: disable=import-outside-toplevel
             # Dormant reviews (settings, suggestions, recommendations) never open.
             return run_slash(parsed, object())
-        if self._setup_prompt_needed(command):
+        if (not (invocation is not None and command in {"share", "suggest"})
+                and self._setup_prompt_needed(command)):
             from .commands import SETUP_PROMPT  # pylint: disable=import-outside-toplevel
-            # Native chats point to the terminal: enrollment binds this profile's
-            # account and is accepted only in its owner's terminal (see setup).
+            # Other commands retain the local-only setup handoff.
             return SETUP_PROMPT
         if command in PRIVATE_LOCAL_COMMANDS:
             return self._slash_private_ranking(command, args, invocation, gateway_command)
