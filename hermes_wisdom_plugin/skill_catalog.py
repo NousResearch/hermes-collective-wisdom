@@ -142,12 +142,16 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
 
 
     @contextmanager
-    def opened(self):
-        """Recheck the exact enrolled owner before and after every read."""
+    def opened(self, *, inventory=False):
+        """Recheck the exact owner, including proven pre-enrollment absence."""
         with self.services() as service:
-            owner = service.native_owner()
+            def resolve():
+                return (getattr(service, "inventory_owner", service.native_owner)()
+                        if inventory else service.native_owner())
+
+            owner = resolve()
             yield service, owner
-            if service.native_owner() != owner:
+            if resolve() != owner:
                 raise WisdomAuthError("Catalog owner changed")
 
     @endpoint()
@@ -290,11 +294,11 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
     @endpoint("limit", "cursor")
     def installed(self, request):
         """Read only local provider records; no remote installation listing or writes."""
-        with self.opened() as (service, owner):
+        with self.opened(inventory=True) as (service, owner):
             scope = self._scope(request, owner, "installed")
             if request.get("cursor") is not None:
                 return self._page(request, scope)
-            rows = service.installed.installations(owner=owner)
+            rows = [] if owner is None else service.installed.installations(owner=owner)
             return self._page(request, scope, [self.installation(row, owner) for row in rows
                                                 if row.get("state") == "active"
                                                 and (row.get("target_provenance") or {}).get("kind")
