@@ -127,7 +127,7 @@ def test_host_without_side_question_registers_only_the_slash_dispatch_hook(
         assert manifest.get("provides_hooks") == list(release_scope.ACTIVE.hooks)
         assert manifest.get("provides_tools") == list(release_scope.ACTIVE.model_tools)
         assert manifest.get("capabilities") == [
-            "llm.session_fork", "llm.side_question", "skills.catalog",
+            "llm.session_fork", "llm.side_question", "conversation.cards", "skills.catalog",
         ]
         entries["unload"]()
     finally:
