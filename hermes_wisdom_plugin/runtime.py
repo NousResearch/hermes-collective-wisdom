@@ -422,6 +422,14 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         self.check_owner()
         return result
 
+    def inventory_owner(self):
+        """Allow an empty local inventory only before any enrollment or install."""
+        if current_profile() != self.profile:
+            raise WisdomAuthError("Hermes profile changed; reload the plugin")
+        if self.setup_pending() and not self.installed.installations():
+            return None
+        return self.native_owner()
+
     def _installation_owner(self):
         self.require_setup()
         self._install_credentials()
