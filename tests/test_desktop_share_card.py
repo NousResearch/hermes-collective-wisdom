@@ -304,7 +304,7 @@ def test_cancel_on_the_in_card_review_keeps_the_draft_once(tmp_path):
 
 
 @pytest.mark.parametrize(("publication", "title", "detail"), [
-    ({"state": "done", "publication_state": "published"}, "Published", "Available to your team."),
+    ({"state": "done", "publication_state": "published"}, "Shared", "Available to your team."),
     ({"state": "done", "publication_state": "pending_moderation"}, "Waiting for team review",
      "Submitted for review; not available to your team yet. Check publication status for "
      "the decision."),
@@ -321,16 +321,16 @@ def test_reloaded_card_shows_how_the_in_card_share_ended(tmp_path, publication, 
     assert card["items"] == [{"title": title, "detail": detail}]
 
 
-def test_reloaded_card_sends_a_gateway_review_to_the_findings_page(tmp_path):
+def test_reloaded_card_resumes_gateway_review_in_place(tmp_path):
     service = _Service(tmp_path)
     _pending(service)
     http = _app(service)
     _choose(http, "share")
     service.publication = {"state": "pending", "phase": "policy_review_required",
-                           "review_required": "gateway_advisory"}
+                           "review_required": "gateway_advisory", "operation_id": "op-1"}
     card = _card(http).json()
     assert card["state"] == "review_required" and card["draft_id"] == "local:draft-1"
-    assert card["items"][0]["detail"] == "This skill needs a security review before it is shared."
+    assert card["operation_id"] == "op-1"
 
 
 @pytest.mark.parametrize("error", [
