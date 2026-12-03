@@ -224,9 +224,13 @@ Cadence:
    group `suggestions`; the candidates tab stays off). Share prepares the private draft and
    the card walks its share review in place, through the Contribute page's own review routes:
    skill, description, files and checks with Cancel and **Share**; Share publishes and the card
-   settles to the outcome, Cancel keeps the draft (choice `keep`). Only scanner warnings leave
-   the chat: the card says the skill needs a security review and offers **View and acknowledge
-   findings**, which opens the draft on the Collective Wisdom page. A skill that cannot be
+   settles to **Shared** with a catalog link, or to the retained outcome. Cancel keeps the draft
+   (choice `keep`). Each file expands to its exact inert contents. Local scanner warnings and
+   Gateway advisories render their findings and only their required acknowledgement inline;
+   clean checks add no checkbox. One **Share** binds the displayed package and findings to the
+   existing publication receipt before confirming. **Open in Wisdom** is optional. Cancel after a
+   Gateway advisory retains the private upload and offers **Resume review** in the same card.
+   A skill that cannot be
    shared as written says why in the card, with Retry. A reloaded chat shows the same state
    (review, kept, or the retained publication outcome). When injection is denied or unavailable,
    nothing is recorded as dismissed and no further attempt is made that day.

@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { spawn } from 'node:child_process'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
 
 // Loaded after plugin.test.mjs shares its harness through globalThis.__wisdomHarness.
 const harness = () => globalThis.__wisdomHarness
@@ -101,13 +106,67 @@ test("Don't ask again calls the choice route and settles the card", async () => 
   loaded.dispose()
 })
 
+test('rendered card composes real HTTP review, Gateway advisory and publication without navigation', async t => {
+  const python = process.env.WISDOM_DESKTOP_TEST_PYTHON
+  if (!python) return t.skip('set WISDOM_DESKTOP_TEST_PYTHON to the plugin dev interpreter for real HTTP composition')
+  const root = await mkdtemp(join(tmpdir(), 'wisdom-card-'))
+  const child = spawn(python, ['tests/desktop_share_bridge.py', root], { env: { ...process.env, PYTHONPATH: `${process.cwd()}:${process.cwd()}/tests`, PYTHONDONTWRITEBYTECODE: '1' }, stdio: ['pipe', 'pipe', 'pipe'] })
+  const pending = []
+  let errors = ''
+  child.stderr.on('data', chunk => { errors += chunk.toString() })
+  const lines = createInterface({ input: child.stdout })
+  lines.on('line', line => pending.shift()?.resolve(JSON.parse(line)))
+  child.on('exit', code => { for (const waiter of pending.splice(0)) waiter.reject(new Error(`bridge exit ${code}: ${errors}`)) })
+  const request = (path, options = {}) => new Promise((resolve, reject) => {
+    pending.push({ resolve, reject })
+    child.stdin.write(`${JSON.stringify({ path, method: options.method || 'GET', body: options.body })}\n`)
+  }).then(response => {
+    if (response.status >= 400) throw Object.assign(new Error(JSON.stringify(response.body)), { status: response.status })
+    return response.body
+  })
+  const loaded = await harness().loadPlugin((path, options, owner) => path.startsWith('/suggestions/') || path === '/views' || path.startsWith('/drafts/') || path.startsWith('/publication/') ? request(path, options) : harness().baseHandler(path, options, owner), withArea)
+  let mounted
+  const waitFor = async predicate => {
+    for (let attempt = 0; attempt < 160; attempt++) {
+      await harness().settle()
+      if (predicate()) return
+    }
+    assert.fail(`composed card did not settle: ${mounted?.container.textContent}; ${errors}`)
+  }
+  try {
+    mounted = await mountDirective(loaded, { attrs: { id: 'sugg-composed-1' }, sessionId: 'desktop-session-1', streaming: false })
+    await waitFor(() => buttons(mounted).some(item => item.textContent === 'Share'))
+    await harness().click(buttons(mounted).find(item => item.textContent === 'Share'))
+    await waitFor(() => mounted.container.querySelector('details'))
+    const inspected = mounted.container.querySelector('details pre').textContent
+    assert.match(inspected, /Incident review/)
+    assert.equal(mounted.container.querySelectorAll('[role="checkbox"]').length, 0)
+    await harness().click(buttons(mounted).find(item => item.textContent === 'Share'))
+    await waitFor(() => mounted.container.textContent.includes('Looks like an API key assignment.'))
+    assert.match(mounted.container.textContent, /Contains an email address/)
+    assert.ok(buttons(mounted).find(item => item.textContent === 'Share').disabled)
+    await harness().click(mounted.container.querySelector('[aria-label="Acknowledge displayed Gateway warnings for this exact package"]'))
+    await harness().click(buttons(mounted).find(item => item.textContent === 'Share'))
+    await waitFor(() => mounted.container.textContent.includes('View in team catalog'))
+    assert.match(mounted.container.textContent, /Shared/)
+    assert.deepEqual(loaded.calls.navigate, [])
+  } finally {
+    if (mounted) await mounted.cleanup()
+    loaded.dispose()
+    child.stdin.end()
+    child.kill()
+    lines.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 // The in-card share review: the Contribute page's exact review routes, answered in the card.
 const HASHES = { content: `sha256:${'3'.repeat(64)}`, author_description: `sha256:${'4'.repeat(64)}`, package_manifest: `sha256:${'5'.repeat(64)}` }
 const FILES = [{ path: 'SKILL.md', content_utf8: '# incident' }, { path: 'skill.manifest.json', content_utf8: '{"name":"incident"}' }]
 const HANDLING = { open: 'Shared with your team right away. The server scans it again before publishing.', moderated: 'A team reviewer approves it before it is available.', managed: "Your team's policy decides how it is published." }
 const confirmed = { state: 'confirmed', draft_id: 'local:d1', skill: 'incident', handling: HANDLING, title: 'Hermes Collective Wisdom', summary: 'incident: you chose Share.', items: [], actions: [], notice: '' }
 const cleanScan = { local_scan: { allowed: true, findings: [] }, security_check: { upload_allowed: true, local_status: 'pass', findings: [] } }
-const warningScan = { local_scan: { allowed: false, guard: { allowed: false, findings: [{ severity: 'high', category: 'network', path: 'SKILL.md', message: 'curl with a token' }] } }, security_check: { upload_allowed: true, local_status: 'warning_required', findings: [] } }
+const warningScan = { local_scan: { allowed: false, guard: { allowed: false, findings: [{ pattern_id: 'network-rule', severity: 'high', category: 'network', file: 'SKILL.md', description: 'curl with a token' }] } }, security_check: { upload_allowed: false, local_status: 'warning_required', findings: [] } }
 
 function shareHandler({ scan = cleanScan, confirm, choice, read, publication = {} } = {}) {
   const views = []
@@ -118,7 +177,7 @@ function shareHandler({ scan = cleanScan, confirm, choice, read, publication = {
   return Object.assign((path, options, owner) => {
     if (path === '/views') { views.push(views.length); return { view_id: `view-${views.length}` } }
     if (path.startsWith('/drafts/local%3Ad1?view_id=')) return { draft_id: 'local:d1', author_description: 'Review incident notes.', files: FILES, expected_hashes: HASHES }
-    if (path === '/drafts/local%3Ad1/review') return { draft_id: 'local:d1', files: FILES, hashes: HASHES, ...scan }
+    if (path === '/drafts/local%3Ad1/review') return { draft_id: 'local:d1', files: FILES, hashes: HASHES, professionalism_check: { state: 'unavailable' }, ...scan }
     if (path === '/publication/review') return {
       receipt: 'pub-receipt', draft_id: 'local:d1', slug: 'incident', skill_name: 'incident', hashes: HASHES,
       description: 'Review incident notes.', files: FILES, professionalism_check: { state: 'unavailable' },
@@ -253,7 +312,7 @@ test('Share runs the share review and publishes inside the card without leaving 
   let shared = false
   const confirms = []
   const loaded = await harness().loadPlugin(shareHandler({
-    read: () => (shared ? { ...settled('incident'), title: 'Hermes Collective Wisdom', items: [{ title: 'Published', detail: 'Available to your team.' }] } : pendingCard),
+    read: () => (shared ? { ...settled('incident'), title: 'Hermes Collective Wisdom', portal_url: 'https://portal.example/orgs/team/wisdom/skills/incident', items: [{ title: 'Shared', detail: 'Available to your team.' }] } : pendingCard),
     choice: body => { assert.equal(body.choice, 'share'); return confirmed },
     confirm: body => { confirms.push(body); shared = true; return { state: 'done', publication_state: 'published', skill_name: 'incident', managed_enrollment: { state: 'managed' } } }
   }), withArea)
@@ -264,7 +323,12 @@ test('Share runs the share review and publishes inside the card without leaving 
   assert.match(card.textContent, /Review incident notes\./)
   assert.match(card.textContent, /Skillincident/)
   assert.match(card.textContent, /Files2 files/)
-  assert.match(card.textContent, /Checks🔒 Passed/)
+  assert.match(card.textContent, /Professionalism reviewAssessment: unavailable/)
+  const files = [...card.querySelectorAll('details')]
+  assert.deepEqual(files.map(item => item.querySelector('summary').textContent), FILES.map(file => file.path))
+  assert.deepEqual(files.map(item => item.querySelector('pre').textContent), FILES.map(file => file.content_utf8))
+  assert.ok(files.every(item => !item.open), 'exact files start collapsed')
+  assert.equal(card.querySelectorAll('[role="checkbox"]').length, 0, 'clean checks require no acknowledgement')
   assert.match(card.textContent, /Shared with your team right away/)
   assert.deepEqual(buttons(mounted).map(item => [item.textContent, item.dataset.variant]), [['Cancel', 'secondary'], ['Share', 'default']])
   assert.ok(restPaths(loaded).includes('/publication/review'))
@@ -275,7 +339,8 @@ test('Share runs the share review and publishes inside the card without leaving 
   const reviewView = loaded.calls.rest.find(([path]) => path === '/publication/review')[1].body.view_id
   assert.equal(confirms[0].view_id, reviewView, 'confirmed through the view that froze the receipt')
   assert.equal(loaded.calls.notify.at(-1)?.message, '✅ incident shared')
-  assert.match(mounted.container.textContent, /Published/)
+  assert.match(mounted.container.textContent, /Shared/)
+  assert.equal(mounted.container.querySelector('a').getAttribute('href'), 'https://portal.example/orgs/team/wisdom/skills/incident')
   assert.match(mounted.container.textContent, /Available to your team\./)
   assert.equal(buttons(mounted).length, 0)
   assert.deepEqual(loaded.calls.navigate, [])
@@ -283,26 +348,66 @@ test('Share runs the share review and publishes inside the card without leaving 
   loaded.dispose()
 })
 
-test('scanner warnings show one line and one button that opens the findings page', async () => {
-  const loaded = await harness().loadPlugin(shareHandler({ scan: warningScan, confirm: () => assert.fail('no publish') }), withArea)
-  const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false, source: '' })
-  assert.match(mounted.container.textContent, /This skill needs a security review before it is shared\./)
-  assert.deepEqual(buttons(mounted).map(item => item.textContent), ['View and acknowledge findings'])
-  assert.doesNotMatch(mounted.container.textContent, /curl with a token/)
+test('local warnings are shown and acknowledged in the card with one final Share', async () => {
+  const accepted = []
+  const handler = shareHandler({ scan: warningScan, publication: { ...warningScan, warning_acceptance: { accepted: true } }, confirm: body => { accepted.push(body); return { state: 'done', publication_state: 'published' } } })
+  const loaded = await harness().loadPlugin(handler, withArea)
+  const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false })
+  assert.match(mounted.container.textContent, /curl with a token/)
   assert.equal(restPaths(loaded).includes('/publication/review'), false)
+  const share = () => buttons(mounted).find(item => item.textContent === 'Share')
+  assert.ok(share()?.disabled, 'warnings require acknowledgement')
+  await harness().click(mounted.container.querySelector('[aria-label="Acknowledge displayed scanner warnings for this exact package"]'))
+  assert.equal(share().disabled, false)
+  await harness().click(share())
+  assert.equal(accepted.length, 1)
+  assert.equal(loaded.calls.rest.find(([path]) => path === '/publication/review')[1].body.accept_warnings, true)
   assert.deepEqual(loaded.calls.navigate, [])
-  await harness().click(buttons(mounted)[0])
-  assert.deepEqual(loaded.calls.navigate, ['/collective-wisdom'])
   await mounted.cleanup()
   loaded.dispose()
 })
 
-test('a Gateway review that needs acknowledgement after reload also opens the findings page', async () => {
-  const loaded = await harness().loadPlugin(shareHandler({ read: () => ({ state: 'review_required', draft_id: 'local:d1', skill: 'incident', title: 'Hermes Collective Wisdom', summary: 'incident', items: [{ title: 'Security review needed', detail: 'This skill needs a security review before it is shared.' }], actions: [], notice: '' }) }), withArea)
-  const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false, source: '' })
-  assert.deepEqual(buttons(mounted).map(item => item.textContent), ['View and acknowledge findings'])
-  await harness().click(buttons(mounted)[0])
-  assert.deepEqual(loaded.calls.navigate, ['/collective-wisdom'])
+const gatewayCard = { ...confirmed, state: 'review_required', operation_id: 'op-1' }
+const gatewayReview = { ...cleanScan, draft_id: 'local:d1', operation_id: 'op-1', hashes: HASHES, files: FILES, author_description: 'Review incident notes.', professionalism_check: { state: 'unavailable' }, gateway_evidence_hash: 'evidence-1', server_checks: { security_check: { status: 'advisory', findings: [{ path: 'SKILL.md', detail: 'Gateway secret-like finding' }] } } }
+
+function gatewayHandler({ changed = false, confirm = () => ({ state: 'done', publication_state: 'published' }), choice } = {}) {
+  const base = shareHandler({ read: () => gatewayCard, choice, confirm })
+  return (path, options, owner) => {
+    if (path.startsWith('/publication/op-1/gateway-review?')) return gatewayReview
+    if (path === '/publication/review') {
+      assert.equal(options.body.draft_id, 'op-1')
+      assert.equal(options.body.accept_warnings, true)
+      return { ...gatewayReview, receipt: 'gateway-receipt', publication_mode: 'open', policy_version: 'p1', gateway_evidence_hash: changed ? 'evidence-2' : 'evidence-1', warning_acceptance: { accepted: true } }
+    }
+    return base(path, options, owner)
+  }
+}
+
+test('a reloaded Gateway advisory stays in-card and binds acknowledgement to the displayed evidence', async () => {
+  const accepted = []
+  const loaded = await harness().loadPlugin(gatewayHandler({ confirm: body => { accepted.push(body); return { state: 'done', publication_state: 'published' } } }), withArea)
+  const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false })
+  assert.match(mounted.container.textContent, /Gateway secret-like finding/)
+  assert.ok(buttons(mounted).find(item => item.textContent === 'Share')?.disabled)
+  await harness().click(mounted.container.querySelector('[aria-label="Acknowledge displayed Gateway warnings for this exact package"]'))
+  assert.equal(restPaths(loaded).includes('/publication/confirm'), false)
+  await harness().click(buttons(mounted).find(item => item.textContent === 'Share'))
+  assert.equal(accepted.length, 1)
+  assert.equal(accepted[0].receipt, 'gateway-receipt')
+  assert.deepEqual(loaded.calls.navigate, [])
+  await mounted.cleanup()
+  loaded.dispose()
+})
+
+test('changed Gateway evidence cannot be confirmed using the old acknowledgement', async () => {
+  const loaded = await harness().loadPlugin(gatewayHandler({ changed: true, confirm: () => assert.fail('changed evidence must not publish') }), withArea)
+  const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false })
+  const checkbox = mounted.container.querySelector('[aria-label="Acknowledge displayed Gateway warnings for this exact package"]')
+  assert.ok(checkbox, 'Gateway findings have an in-card acknowledgement')
+  await harness().click(checkbox)
+  await harness().click(buttons(mounted).find(item => item.textContent === 'Share'))
+  assert.equal(restPaths(loaded).includes('/publication/confirm'), false)
+  assert.deepEqual(loaded.calls.navigate, [])
   await mounted.cleanup()
   loaded.dispose()
 })
@@ -363,7 +468,7 @@ test('a review the card cannot confirm names why and offers no Share', async () 
   const loaded = await harness().loadPlugin(shareHandler({ publication: { security_check: { upload_allowed: false } }, confirm: () => assert.fail('no publish') }), withArea)
   const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false, source: '' })
   assert.match(mounted.container.textContent, /This skill is not cleared for sharing\./)
-  assert.match(mounted.container.textContent, /Not ready to share/)
+  assert.match(mounted.container.textContent, /Local security: blocked/)
   assert.equal(buttons(mounted).find(item => item.textContent === 'Share').disabled, true)
   await mounted.cleanup()
   loaded.dispose()
@@ -385,6 +490,105 @@ test('streaming, malformed attrs and missing chats render nothing and call nothi
   loaded.dispose()
 })
 
+for (const field of ['file', 'description', 'pattern_id']) {
+  test(`host scanner ${field} changes revoke the displayed acknowledgement`, async () => {
+    const base = shareHandler({ scan: warningScan, confirm: () => assert.fail('changed host finding must not publish') })
+    const loaded = await harness().loadPlugin(async (path, options, owner) => {
+      const value = await base(path, options, owner)
+      if (path === '/publication/review') return { ...value, ...warningScan, warning_acceptance: { accepted: true }, local_scan: { allowed: false, findings: [{ ...warningScan.local_scan.guard.findings[0], [field]: 'changed' }] } }
+      return value
+    }, withArea)
+    const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false })
+    await harness().click(mounted.container.querySelector('[role="checkbox"]'))
+    await harness().click(buttons(mounted).find(item => item.textContent === 'Share'))
+    assert.equal(restPaths(loaded).includes('/publication/confirm'), false)
+    await mounted.cleanup()
+    loaded.dispose()
+  })
+}
+
+for (const caseName of ['missing findings', 'changed local findings', 'changed package']) {
+  test(`${caseName} blocks in-card warning publication`, async () => {
+    const scan = caseName === 'missing findings' ? { ...warningScan, local_scan: { allowed: false, findings: [] } } : warningScan
+    const base = shareHandler({ scan, publication: { ...warningScan, warning_acceptance: { accepted: true } }, confirm: () => assert.fail('unreviewed warnings must not publish') })
+    const loaded = await harness().loadPlugin(async (path, options, owner) => {
+      const value = await base(path, options, owner)
+      if (path === '/publication/review' && caseName === 'changed local findings') return { ...value, local_scan: { allowed: false, findings: [{ message: 'A new warning' }] } }
+      if (path === '/publication/review' && caseName === 'changed package') return { ...value, hashes: { ...HASHES, content: 'changed-content' } }
+      return value
+    }, withArea)
+    const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false })
+    const checkbox = mounted.container.querySelector('[role="checkbox"]')
+    if (caseName === 'missing findings') {
+      assert.ok(!checkbox, 'missing details cannot be acknowledged')
+      assert.ok(buttons(mounted).find(item => item.textContent === 'Share')?.disabled)
+    } else {
+      await harness().click(checkbox)
+      await harness().click(buttons(mounted).find(item => item.textContent === 'Share'))
+    }
+    assert.equal(restPaths(loaded).includes('/publication/confirm'), false)
+    await mounted.cleanup()
+    loaded.dispose()
+  })
+}
+
+for (const boundary of ['profile', 'connection', 'reconnect']) {
+  test(`in-card warning consent resets after ${boundary} replacement`, async () => {
+    const loaded = await harness().loadPlugin(gatewayHandler(), withArea)
+    const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false })
+    await harness().click(mounted.container.querySelector('[role="checkbox"]'))
+    assert.equal(mounted.container.querySelector('[role="checkbox"]').getAttribute('aria-checked'), 'true')
+    await harness().act(async () => {
+      if (boundary === 'profile') loaded.profile.set('B')
+      else if (boundary === 'connection') loaded.connectionId.set('remote-b')
+      else loaded.gateway.set('connecting')
+    })
+    await harness().settle()
+    if (boundary === 'reconnect') {
+      await harness().act(async () => loaded.gateway.set('open'))
+      await harness().settle()
+    }
+    assert.equal(mounted.container.querySelector('[role="checkbox"]').getAttribute('aria-checked'), 'false')
+    assert.equal(restPaths(loaded).includes('/publication/confirm'), false)
+    await mounted.cleanup()
+    loaded.dispose()
+  })
+
+  test(`warning acceptance stops before publication after ${boundary} changes during review`, async () => {
+    let resolveReview
+    const pending = new Promise(resolve => { resolveReview = resolve })
+    const base = gatewayHandler({ confirm: () => assert.fail('stale review cannot publish') })
+    const loaded = await harness().loadPlugin((path, options, owner) => path === '/publication/review' ? pending : base(path, options, owner), withArea)
+    const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false })
+    await harness().click(mounted.container.querySelector('[role="checkbox"]'))
+    await harness().click(buttons(mounted).find(item => item.textContent === 'Share'))
+    await harness().act(async () => {
+      if (boundary === 'profile') loaded.profile.set('B')
+      else if (boundary === 'connection') loaded.connectionId.set('remote-b')
+      else loaded.gateway.set('connecting')
+    })
+    resolveReview({ ...gatewayReview, receipt: 'gateway-receipt', publication_mode: 'open', policy_version: 'p1' })
+    await harness().settle()
+    assert.equal(restPaths(loaded).includes('/publication/confirm'), false)
+    await mounted.cleanup()
+    loaded.dispose()
+  })
+}
+
+test('cancel on Gateway findings never acknowledges or shares and Open in Wisdom is optional', async () => {
+  const loaded = await harness().loadPlugin(gatewayHandler({ choice: body => { assert.equal(body.choice, 'keep'); return settled('Nothing was shared.') }, confirm: () => assert.fail('cancel cannot publish') }), withArea)
+  const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false })
+  const optional = mounted.container.querySelector('a')
+  assert.equal(optional.textContent, 'Open in Wisdom')
+  assert.deepEqual(loaded.calls.navigate, [])
+  await harness().click(buttons(mounted).find(item => item.textContent === 'Cancel'))
+  assert.match(mounted.container.textContent, /Nothing was shared/)
+  assert.equal(restPaths(loaded).includes('/publication/review'), false)
+  assert.equal(restPaths(loaded).includes('/publication/confirm'), false)
+  await mounted.cleanup()
+  loaded.dispose()
+})
+
 test('foreign-session or expired card shows the stale-control line; settled cards have no actions', async () => {
   const loaded = await harness().loadPlugin(cardHandler({ read: () => { throw Object.assign(new Error('404 not found'), { status: 404 }) } }), withArea)
   const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'other-chat', streaming: false })
@@ -397,4 +601,80 @@ test('foreign-session or expired card shows the stale-control line; settled card
   assert.equal(buttons(card).length, 0)
   await card.cleanup()
   done.dispose()
+})
+
+test('in-card publish never reverts to pending Share this skill while post-publish card refetch is in flight', async () => {
+  let reads = 0
+  let resolveSettledRead
+  const settledRead = new Promise(resolve => { resolveSettledRead = resolve })
+  const handler = shareHandler({
+    read: () => {
+      reads += 1
+      return reads === 1 ? pendingCard : settledRead
+    },
+    choice: () => confirmed,
+    confirm: () => ({ state: 'done', publication_state: 'published', publication_result: { skill_id: 'skill-1', version: 1 } })
+  })
+  const loaded = await harness().loadPlugin(handler, withArea)
+  const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false })
+  await harness().click(buttons(mounted).find(item => item.textContent === 'Share'))
+  assert.match(mounted.container.textContent, /📤 Share skill/)
+  await harness().click(buttons(mounted).find(item => item.textContent === 'Share'))
+  // While the post-publish GET /suggestions/{id} refetch is still in flight, the card must NEVER flash back to pending.
+  assert.doesNotMatch(mounted.container.textContent, /Share this skill\?/)
+  assert.doesNotMatch(mounted.container.textContent, /Not now/)
+  assert.doesNotMatch(mounted.container.textContent, /Don't ask again/)
+  const shareBtn = buttons(mounted).find(item => item.textContent === 'Share')
+  if (shareBtn) assert.equal(shareBtn.disabled, true, 'Share button must stay disabled while settling')
+  resolveSettledRead({
+    state: 'settled', title: 'Hermes Collective Wisdom', summary: 'incident',
+    items: [{ title: 'Shared', detail: 'Published v1.' }], actions: [], notice: '',
+    portal_url: 'https://portal.nousresearch.com/orgs/nousresearch-155/wisdom/skills/skill-1'
+  })
+  await harness().settle()
+  assert.match(mounted.container.textContent, /Shared/)
+  assert.match(mounted.container.textContent, /View in team catalog/)
+  assert.equal(buttons(mounted).length, 0)
+  await mounted.cleanup()
+  loaded.dispose()
+})
+
+test('cold plugin startup serializes the first REST call so concurrent requests never hit core hot-mount 404', async () => {
+  let mounted = false
+  let releaseFirst
+  let startedFirst = false
+  const firstMount = new Promise(resolve => { releaseFirst = resolve })
+  let sawConcurrent404 = false
+  const loaded = await harness().loadPlugin(async (path, options, owner) => {
+    if (!mounted) {
+      if (path === '/views' || path === '/suggestions/desktop-card' || path === '/bootstrap') {
+        if (!startedFirst) {
+          startedFirst = true
+          await firstMount
+          mounted = true
+          return harness().baseHandler(path, options, owner)
+        }
+        sawConcurrent404 = true
+        throw Object.assign(new Error('404: {"detail":"Not Found"}'), { status: 404 })
+      }
+    }
+    return harness().baseHandler(path, options, owner)
+  }, withArea)
+  // Trigger WisdomPage (/views + /bootstrap) immediately while checkIn is still mounting the cold backend.
+  const page = loaded.calls.registrations.find(item => item.id === 'page')
+  const { React, QueryClient, QueryClientProvider, createRoot, act, settle } = harness()
+  const container = document.createElement('div')
+  document.body.append(container)
+  const client = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false }, mutations: { gcTime: 0, retry: false } } })
+  const root = createRoot(container)
+  await act(async () => { root.render(React.createElement(QueryClientProvider, { client }, page.render())) })
+  assert.equal(sawConcurrent404, false, 'concurrent requests must wait for the first cold REST call to finish hot-mounting')
+  releaseFirst()
+  await settle()
+  assert.equal(sawConcurrent404, false)
+  assert.doesNotMatch(container.textContent, /404|Collective Wisdom unavailable/)
+  assert.match(container.textContent, /Collective Wisdom/)
+  await act(async () => { root.unmount() })
+  container.remove()
+  loaded.dispose()
 })

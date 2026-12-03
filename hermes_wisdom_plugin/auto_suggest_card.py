@@ -220,7 +220,7 @@ def _desktop_record(store: SuggestionStore, row: dict[str, Any]) -> dict[str, An
 
 def _view_json(view: NativeView) -> dict[str, Any]:
     # Retry on a "Skill needs attention" card prepares the draft again, like Share.
-    choices = {**DESKTOP_CHOICES, "suggest.refresh": "share"}
+    choices = {**DESKTOP_CHOICES, "suggest.refresh": "share", "suggest.resume": "resume"}
     return {
         "title": view.title, "summary": view.summary, "notice": view.notice,
         "prompt": view.prompt,
@@ -236,22 +236,28 @@ def _confirmed_card(row: dict[str, Any], publication: dict[str, Any] | None) -> 
     """After Share: the draft's review in the card, or how it ended (kept or submitted)."""
     name = _safe(clean_text(row.get("skill"), 64))
     draft = {"draft_id": str(row.get("draft_id") or ""), "skill": name}
-    if isinstance(publication, dict) and publication.get("phase") == "policy_review_required":
-        # Gateway's findings need an acknowledgement, which the Collective Wisdom page holds.
-        return {"state": "review_required", **draft, **_view_json(NativeView(
-            "Hermes Collective Wisdom", name, [NativeItem(
-                "Security review needed", "This skill needs a security review before it is "
-                "shared.")]))}
-    if isinstance(publication, dict):
-        title, detail = publication_copy(publication)
-        return {"state": "settled", **_view_json(NativeView(
-            "Hermes Collective Wisdom", name, [NativeItem(title, detail)]))}
     if row.get("kept"):
-        # The messaging "Draft kept" card; on Desktop the draft resumes from Contribute.
+        if row.get("uploaded_private"):
+            return {"state": "settled", **_view_json(NativeView(
+                "Hermes Collective Wisdom", name, [NativeItem(
+                    "Not shared", "The private upload is retained. Nothing was shared with "
+                    "your team. Resume review here to continue.")],
+                actions=[NativeAction("Resume review", "suggest.resume")]))}
         return {"state": "settled", **_view_json(NativeView(
             "Hermes Collective Wisdom", name, [NativeItem(
                 "Draft kept", "This skill is still a local draft. Nothing was shared. "
                 "Resume it from Contribute in Collective Wisdom.")]))}
+    if isinstance(publication, dict) and publication.get("phase") == "policy_review_required":
+        return {"state": "review_required", **draft,
+                "operation_id": str(publication.get("operation_id") or ""),
+                **_view_json(NativeView("Hermes Collective Wisdom", name))}
+    if isinstance(publication, dict):
+        title, detail = publication_copy(publication)
+        if title == "Published":
+            title = "Shared"
+        return {"state": "settled", "portal_url": publication.get("portal_url"),
+                **_view_json(NativeView(
+                    "Hermes Collective Wisdom", name, [NativeItem(title, detail)]))}
     # The Desktop plugin walks the draft's share review inside this card.
     return {"state": "confirmed", **draft, "handling": dict(_SHARE_HANDLING),
             **_view_json(NativeView("Hermes Collective Wisdom",
