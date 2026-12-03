@@ -602,3 +602,39 @@ test('foreign-session or expired card shows the stale-control line; settled card
   await card.cleanup()
   done.dispose()
 })
+
+test('in-card publish never reverts to pending Share this skill while post-publish card refetch is in flight', async () => {
+  let reads = 0
+  let resolveSettledRead
+  const settledRead = new Promise(resolve => { resolveSettledRead = resolve })
+  const handler = shareHandler({
+    read: () => {
+      reads += 1
+      return reads === 1 ? pendingCard : settledRead
+    },
+    choice: () => confirmed,
+    confirm: () => ({ state: 'done', publication_state: 'published', publication_result: { skill_id: 'skill-1', version: 1 } })
+  })
+  const loaded = await harness().loadPlugin(handler, withArea)
+  const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false })
+  await harness().click(buttons(mounted).find(item => item.textContent === 'Share'))
+  assert.match(mounted.container.textContent, /📤 Share skill/)
+  await harness().click(buttons(mounted).find(item => item.textContent === 'Share'))
+  // While the post-publish GET /suggestions/{id} refetch is still in flight, the card must NEVER flash back to pending.
+  assert.doesNotMatch(mounted.container.textContent, /Share this skill\?/)
+  assert.doesNotMatch(mounted.container.textContent, /Not now/)
+  assert.doesNotMatch(mounted.container.textContent, /Don't ask again/)
+  const shareBtn = buttons(mounted).find(item => item.textContent === 'Share')
+  if (shareBtn) assert.equal(shareBtn.disabled, true, 'Share button must stay disabled while settling')
+  resolveSettledRead({
+    state: 'settled', title: 'Hermes Collective Wisdom', summary: 'incident',
+    items: [{ title: 'Shared', detail: 'Published v1.' }], actions: [], notice: '',
+    portal_url: 'https://portal.nousresearch.com/orgs/nousresearch-155/wisdom/skills/skill-1'
+  })
+  await harness().settle()
+  assert.match(mounted.container.textContent, /Shared/)
+  assert.match(mounted.container.textContent, /View in team catalog/)
+  assert.equal(buttons(mounted).length, 0)
+  await mounted.cleanup()
+  loaded.dispose()
+})
