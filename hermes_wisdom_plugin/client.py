@@ -718,9 +718,10 @@ class WisdomClient:
             "content_hash": content_hash,
             "author_description": description,
         }
-        # The local skill's Hermes category, for the team library's grouping. Gateway normalizes it
-        # and keeps a skill's previous category when a draft carries none. Needs a Gateway whose
-        # WisdomDraftSubmitRequest accepts ``category`` (CONTRACT_PIN after the category change).
+        # The local skill's Hermes category, for the team library's grouping. Gateway normalizes it;
+        # each publication sets the team copy's category, so a skill shared from outside any folder
+        # becomes uncategorized. Needs a Gateway whose WisdomDraftSubmitRequest accepts
+        # ``category`` (CONTRACT_PIN after the category change).
         if category:
             payload["category"] = category
         if professionalism_review is not None:

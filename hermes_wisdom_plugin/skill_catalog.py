@@ -91,12 +91,14 @@ def _failure_for(exc):
 
 
 def _usage(row):
-    """Team usage for "most used": a 30-day count when Gateway reports one, else installs."""
-    for key in ("usage_30d", "install_count"):
-        value = row.get(key)
-        if type(value) is int and 0 <= value <= 9007199254740991:
-            return value
-    return None
+    """Team usage for "most used": how many members used the skill in the last 30 days.
+
+    Gateway reports ``members_30d`` as null below its privacy minimum, which stays null here. A
+    Gateway that predates member counts sends no ``members_30d``; its install count stands in.
+    Both count people, never self-reported invocations, so one member can't top the ranking.
+    """
+    value = row["members_30d"] if "members_30d" in row else row.get("install_count")
+    return value if type(value) is int and 0 <= value <= 9007199254740991 else None
 
 
 def _category(row):

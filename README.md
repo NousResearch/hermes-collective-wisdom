@@ -94,8 +94,9 @@ not the Skills Hub installer. Setup commands remain a separate approval.
 Your own skills can be shared to Team from the same screen. The share review is the one
 `hermes wisdom share` shows: the version, every file and the local checks, with scanner warnings to
 acknowledge. Confirming submits exactly the reviewed package once; confirming the same review again
-reports its result instead of sharing twice. Team rows carry the team's usage (installs, or 30-day
-use when the service reports it) and the service's category, for the Skills filters and sorting.
+reports its result instead of sharing twice. Team rows carry how many teammates used each skill in
+the last 30 days (hidden below three; installs on an older service) and the service's category, for
+the Skills filters and sorting.
 
 A signed-out account, personal account or team without access has no Team source. A Gateway
 outage is shown as unavailable, not an empty library. Older hosts, or hosts where the capability

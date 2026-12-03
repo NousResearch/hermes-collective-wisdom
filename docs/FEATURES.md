@@ -41,8 +41,9 @@ Gateway reconciliation runs after the writer hold is released. Pending outcomes 
 revision and no terminal outcome, and completed operations replay without touching reused paths.
 Native Wisdom effects enter the same facade when available.
 
-Search and inspect rows carry `usage` (Gateway's `usage_30d` when present, else the skill's team
-`install_count`) and `category` (Gateway's optional `category`, else null). Rows never offer
+Search and inspect rows carry `usage`, how many members used the skill in the last 30 days
+(Gateway's `members_30d`, null below its privacy minimum; a Gateway without it gives the team
+`install_count`), and `category` (Gateway's optional `category`, else null). Rows never offer
 `share`.
 
 Availability reports `shares: true` when the enrolled account holds the `wisdom:publish` scope that

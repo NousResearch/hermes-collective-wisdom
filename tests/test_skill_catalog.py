@@ -75,12 +75,15 @@ def test_search_maps_existing_catalog_and_pages_past_twenty(catalog):
 def test_rows_carry_team_usage_and_gateway_category(catalog):
     provider, _service, rows, _target, _closed = catalog
     rows[0].update(install_count=7, category="devops")
-    rows[1].update(install_count=7, usage_30d=12, category="x" * 65)
+    rows[1].update(install_count=7, members_30d=12, category="x" * 65)
     rows[2].update(install_count=True, category="line\nbreak")
-    first, second, third = provider.search(request(query="", limit=3))["data"]["items"]
+    # Below Gateway's privacy minimum the member count is null: hidden, not the install count.
+    rows[3].update(install_count=9, members_30d=None)
+    first, second, third, hidden = provider.search(request(query="", limit=4))["data"]["items"]
     assert (first["usage"], first["category"]) == (7, "devops")
     assert (second["usage"], second["category"]) == (12, None)
     assert (third["usage"], third["category"]) == (None, None)
+    assert hidden["usage"] is None
     assert "share" not in first["provider"]["actions"]
 
 
