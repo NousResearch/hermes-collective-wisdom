@@ -22,7 +22,7 @@ into plugin state. Ownership and entitlement are rechecked at effect boundaries.
 
 Domain owners use the **injected public PluginState namespace**:
 
-- `DirectState`: enrollment, setup reviews/progress and publication records.
+- `DirectState`: team connection, setup reviews/progress and publication records.
 - `InstalledState`: installed versions and shared install/update operations.
 - `QualificationState`: local snapshots, usage/refinement and candidates.
 - `ReviewState`: exact explicit native review records.

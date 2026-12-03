@@ -84,7 +84,7 @@ SETUP_EXEMPT_COMMANDS = frozenset({"setup", "help", "status"}) | PRIVATE_RANKING
 SETUP_PROMPT = (
     "Collective Wisdom isn't set up for this profile yet.\n\n"
     "Run `hermes wisdom setup` in your terminal. It shows what data leaves this machine "
-    "and, after you accept, enrolls this profile with your team. Nothing has been changed."
+    "and, after you accept, connects this profile to your Nous team. Nothing has been changed."
 )
 _CHECK_LABELS = (
     ("security_check", "Security check"),
@@ -103,7 +103,7 @@ _PUBLIC_STATUS_STATES = {
     "active": "ready",
     "configured": "ready",
     "ready": "ready",
-    "not_configured": "not configured",
+    "not_configured": "Not connected yet",
     "degraded": "attention required",
     "unavailable": "unavailable",
 }
@@ -168,7 +168,7 @@ def build_parser(  # pylint: disable=too-many-statements,too-many-locals
         )
         return command
 
-    setup = add("setup", "Validate entitlement and initialize this profile")
+    setup = add("setup", "Connect to your Nous team")
     setup.add_argument(
         "--accept-disclosure",
         action="store_true",
@@ -312,7 +312,7 @@ def build_parser(  # pylint: disable=too-many-statements,too-many-locals
         help="Acknowledge exact current local scanner warnings during review",
     )
     install.add_argument("--update-mode", choices=["MANUAL", "AUTO_WITH_NOTICE", "REQUIRED"])
-    add("installed", "Inspect this enrolment's managed installations")
+    add("installed", "Inspect this team connection's managed installations")
     add("check", "Check one managed skill for an authoritative update").add_argument(
         "skill_id"
     )
@@ -405,7 +405,7 @@ def run_cli(  # pylint: disable=too-many-branches,too-many-return-statements,too
                         "noninteractive setup requires --accept-disclosure"
                     )
                 print(WISDOM_DISCLOSURE)
-                answer = input("Enable Collective Wisdom for this profile? [y/N] ")
+                answer = input("Connect to your Nous team? [y/N] ")
                 if answer.strip().lower() not in {"y", "yes"}:
                     return 7
                 accepted = True
@@ -1383,10 +1383,10 @@ def _render_status(value: object) -> str:
     configured = data.get("configured") is True
     state = _PUBLIC_STATUS_STATES.get(
         str(data.get("state") or "").casefold(),
-        "ready" if configured else "not configured",
+        "ready" if configured else "Not connected yet",
     )
     if not configured and state == "ready":
-        state = "not configured"
+        state = "Not connected yet"
     return "\n".join(
         (
             "Collective Wisdom status",

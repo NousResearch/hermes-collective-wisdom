@@ -131,7 +131,7 @@ class UpdateReviewer:  # pylint: disable=too-many-instance-attributes
         if not isinstance(installation, dict) or installation.get("state") != "active":
             any_owner = self.store.installation(skill_id)
             if isinstance(any_owner, dict) and any_owner.get("owner") != owner:
-                raise WisdomAuthError("managed installation belongs to another enrolment")
+                raise WisdomAuthError("managed installation belongs to another team connection")
             if not isinstance(slug, str) or not slug:
                 raise PackagePolicyError(
                     "no active managed installation was found; use the catalog skill name "
@@ -158,7 +158,7 @@ class UpdateReviewer:  # pylint: disable=too-many-instance-attributes
                 "update_mode": "MANUAL", "state": "active", "owner": owner,
             }
         if installation.get("owner") != owner:
-            raise WisdomAuthError("managed installation belongs to another enrolment")
+            raise WisdomAuthError("managed installation belongs to another team connection")
         if require_tree and removed_outside_wisdom(self.host, installation, owner):
             raise RemovedOutsideWisdom(str(installation.get("slug")), installation.get("version"))
         validate_update_target(
@@ -491,7 +491,7 @@ class UpdateReviewer:  # pylint: disable=too-many-instance-attributes
             # yet recorded. Use the receipt's exact path/baseline, never rediscover it.
             any_owner = self.store.installation(plan["skill_id"])
             if any_owner is not None and any_owner.get("owner") != owner:
-                raise WisdomAuthError("managed installation belongs to another enrolment")
+                raise WisdomAuthError("managed installation belongs to another team connection")
             validate_update_target(self.host, previous, owner, require_tree=False)
             self._reject_local_collision(plan["skill_id"], Path(previous["target_path"]))
             return copy.deepcopy(previous)
@@ -571,7 +571,7 @@ class UpdateReviewer:  # pylint: disable=too-many-instance-attributes
             raise WisdomValidationError("Invalid update review")
         owner = self._owner()
         if plan.get("owner") != owner:
-            raise WisdomAuthError("Update review does not belong to this enrolment")
+            raise WisdomAuthError("Update review does not belong to this team connection")
         skill_id = plan.get("skill_id")
         if not isinstance(skill_id, str) or not skill_id:
             raise WisdomValidationError("Invalid update review")

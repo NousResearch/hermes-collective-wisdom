@@ -93,7 +93,7 @@ class UpdateExecutor:  # pylint: disable=too-many-instance-attributes
             raise PackagePolicyError("update recovery operation was not found")
         payload = self._payload(row)
         if payload.get("owner") != self._owner():
-            raise WisdomAuthError("update recovery belongs to another enrolment")
+            raise WisdomAuthError("update recovery belongs to another team connection")
         self._validate_identity(payload, skill_id)
         self._matches_plan(payload, self.receipts.load(payload["receipt"], allow_started=True))
         return {
@@ -106,7 +106,7 @@ class UpdateExecutor:  # pylint: disable=too-many-instance-attributes
     def _execute(self, receipt: str, plan: dict, may_apply) -> dict[str, Any]:
         owner = self._owner()
         if plan.get("owner") != owner:
-            raise WisdomAuthError("Update receipt belongs to another enrolment")
+            raise WisdomAuthError("Update receipt belongs to another team connection")
         self._assert_owner(owner)
         skill_id = _required_text(plan, "skill_id")
         pending = self.store.pending_operations(skill_id)
@@ -143,7 +143,7 @@ class UpdateExecutor:  # pylint: disable=too-many-instance-attributes
         operation_id = str(row["id"])
         owner = self._owner()
         if payload.get("owner") != owner:
-            raise WisdomAuthError("update recovery belongs to another enrolment")
+            raise WisdomAuthError("update recovery belongs to another team connection")
         if row["stage"] == "outcome_recorded":
             return self._finish(operation_id, payload)
 

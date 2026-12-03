@@ -1040,7 +1040,7 @@ def build_router(  # pylint: disable=too-many-locals
         lambda: {
             "version": "wisdom-desktop-v1",
             "text": (
-                WISDOM_DISCLOSURE + " Enrolling does not upload local skill contents. "
+                WISDOM_DISCLOSURE + " Connecting does not upload local skill contents. "
                 "Install, setup, and publication remain separate approvals."
             ),
         },

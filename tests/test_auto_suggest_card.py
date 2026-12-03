@@ -53,6 +53,8 @@ def test_native_share_enrolls_in_place_then_keeps_exact_warning_review(tmp_path,
             await ui.click(identity, SHARE)
         assert ui.record(identity)["operation"] == "enrollment"
         assert "data" in ui.view(identity).to_text().lower()
+        assert ui.view(identity).title == "Connect to your Nous team"
+        assert "Connecting does not upload skill files." in ui.view(identity).to_text()
         assert _rendered_labels(ui, ui.edits[-1] if entry == "suggestion" else ui.posts[-1]) == [
             "Accept and continue", "Cancel"]
         assert service.registrations == 0 and not service.applied
@@ -75,6 +77,7 @@ def test_native_enrollment_cancel_does_not_create_identity(tmp_path, surface):
         await ui.click(identity, SHARE)
         assert ui.record(identity)["operation"] == "enrollment"
         await ui.click(identity, "cancel")
+        assert "Connection cancelled. Nothing was shared." in ui.view(identity).to_text()
         assert not service.enrolled and not service.applied
         ui.runtime.close()
     asyncio.run(scenario())

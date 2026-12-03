@@ -952,7 +952,7 @@ class SetupService:
         record = self.state.setup_review(receipt)
         owner = self._owner()
         if not isinstance(record, dict) or record.get("owner") != owner:
-            raise WisdomAuthError("Setup receipt does not belong to this enrolment")
+            raise WisdomAuthError("Setup receipt does not belong to this team connection")
         plan = record.get("plan")
         if not isinstance(plan, dict) or plan.get("owner") != owner:
             raise WisdomValidationError("Invalid installed_setup receipt binding")
@@ -1078,7 +1078,7 @@ class SetupService:
         if operation is None or operation.get("skill_id") != skill_id:
             raise PackagePolicyError("setup recovery operation was not found")
         if operation.get("owner") != self._owner():
-            raise WisdomAuthError("setup recovery belongs to another enrolment")
+            raise WisdomAuthError("setup recovery belongs to another team connection")
         return {
             "kind": "wisdom_setup", "skill_id": skill_id,
             "operation_id": operation_id, "receipt": operation["receipt"],
@@ -2273,7 +2273,7 @@ class PublicationService:  # pylint: disable=too-many-public-methods
         operation = matches[0]
         operation_id = str(operation["id"])
         if self.enrollment is None:
-            raise WisdomConflict("Publisher managed enrollment is unavailable")
+            raise WisdomConflict("Publisher managed update registration is unavailable")
         linked = self.enrollment.link_existing(operation, may_apply=may_apply)
         return self._done(self.state.update_publication(
             operation_id, managed_enrollment=linked,

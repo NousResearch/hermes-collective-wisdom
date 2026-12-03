@@ -273,7 +273,7 @@ need their own Agent-plugin enablement and account authority. The plugin does
 not bypass that host import gate.
 
 The renderer's connection/profile values segregate caches, not authority. Fresh
-account/enrollment reads and shared workflow receipts govern effects. Complete
+account/team-connection reads and shared workflow receipts govern effects. Complete
 private draft save/re-review and read-only update checks reuse the shared workflow
 service with live-view binding. Dashboard UI and setup execution/uncertain-operation
 recovery controls remain deferred. Earlier proposed host additions above are

@@ -43,21 +43,21 @@ Native Wisdom effects enter the same facade when available.
 
 Known ineligibility hides the source; Gateway failure reports unavailable. Disable makes installs
 ordinary local skills. Re-enable claims only unchanged owned trees, leaving edited copies, missing
-trees and replacements alone. Author-source enrollment is metadata-only, not a catalog claim.
+trees and replacements alone. Author-source registration for managed updates is metadata-only, not a catalog claim.
 An edited catalog update returns a refused outcome with archive/rename guidance; automatic
 second-target preservation is deferred. Setup approval remains independent of installation.
 
-Re-enrolling a profile for another account or team, then returning to the original account,
+Connecting a profile to another account or team, then returning to the original account,
 or rotating an installation ID after an identity conflict can leave records owned by the prior
-enrollment. Those skills show **Installation status unavailable**, with no catalog actions,
-regardless of whether their files remain on disk. The current enrollment cannot install, update
+team connection. Those skills show **Installation status unavailable**, with no catalog actions,
+regardless of whether their files remain on disk. The current team connection cannot install, update
 or uninstall them, and its installed listing excludes them. Existing files are not removed and
-may still load as local skills. Adoption or reconciliation of prior-enrollment records is not
+may still load as local skills. Adoption or reconciliation of records from a prior team connection is not
 supported.
 
 ## Supported workflows
 
-- Enroll, inspect entitlement, and accept the explicit data-use disclosure.
+- Connect to your Nous team, inspect entitlement, and accept the explicit data-use disclosure.
 - Browse and inspect the organization catalog.
 - Install a checked exact version with one explicit Install action; inspect details
   optionally, choose whether to run separately disclosed setup commands when present,
@@ -135,11 +135,11 @@ after reading local skill facts, then again after the model verdict. It creates 
 installation identity and uploads no skill bytes. Existing capability grants,
 attended-session cadence, daily limit, opt-outs and Never suppression still apply.
 
-Share on an unenrolled suggestion opens the versioned enrollment disclosure in the
-same Desktop card or private Slack/Telegram chat. Accepting enrolls the profile and
+Share on a suggestion from a profile not yet connected opens the versioned data-use disclosure in the
+same Desktop card or private Slack/Telegram chat. Accepting connects the profile to your Nous team and
 resumes the exact-package share review. Cancel leaves the skill unshared. Scanner
 acknowledgements and publication remain separate explicit approvals. A retry of an
-uncertain enrollment uses the retained installation identity, not a new identity.
+uncertain connection uses the retained installation identity, not a new identity.
 
 `hermes_wisdom_plugin/auto_suggest.py` and `auto_suggest_card.py`. Registered only
 when the release scope has `auto_suggest` and the host offers `ctx.fork_session`
@@ -290,7 +290,7 @@ choice) is recorded with a timestamp in the plugin state key `wisdom-auto-sugges
 The plugin uses the host-injected PluginState namespace. Each retained domain owns a
 small JSON record:
 
-- direct enrollment/setup/publication records;
+- direct team-connection/setup/publication records.
 - qualification counters and candidates;
 - notice cursor and bounded offer markers;
 - explicit native review records;

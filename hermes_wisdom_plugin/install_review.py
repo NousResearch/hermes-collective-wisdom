@@ -652,7 +652,7 @@ class InstallReviewer:  # pylint: disable=too-few-public-methods
             raise WisdomAuthError("Install review has no owner binding")
         owner = self._owner_snapshot()
         if owner != expected_owner:
-            raise WisdomAuthError("Install review does not belong to this enrolment")
+            raise WisdomAuthError("Install review does not belong to this team connection")
         skill_id = plan.get("skill_id")
         slug = plan.get("slug")
         if not isinstance(skill_id, str) or not skill_id or not isinstance(slug, str):

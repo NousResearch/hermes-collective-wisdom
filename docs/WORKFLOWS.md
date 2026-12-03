@@ -3,7 +3,7 @@
 Start with the [README](../README.md). This reference describes current plugin-only
 behavior. Local tests do not prove deployed-service or live connector acceptance.
 
-## Enrollment and ownership
+## Team connection and ownership
 
 `hermes wisdom setup` accepts the current disclosure and creates an owner-bound
 installation through the Gateway. The plugin stores only the returned identity and
@@ -12,16 +12,16 @@ operation rechecks profile, account, organization, installation, route, and
 entitlement. Switching any owner component invalidates pending authority.
 
 Local share suggestions need a current team account with read entitlement, not an
-enrolled installation. They follow the attended-session review cadence and existing
+installation connected to the team. They follow the attended-session review cadence and existing
 capability grants. Local inspection and the model verdict create no installation
 identity and upload no skill bytes.
 
 Share on a suggestion in Desktop or a private Slack/Telegram chat opens the current
-versioned enrollment disclosure in place when needed. Cancel leaves the skill
-unshared. Acceptance enrolls the bound profile, then resumes the exact-package
+versioned data-use disclosure in place when needed. Cancel leaves the skill
+unshared. Acceptance connects the bound profile to your Nous team, then resumes the exact-package
 review. Warning acknowledgements and final Share remain explicit. An uncertain
-enrollment retains its installation identity for an explicit retry. The Wisdom
-page and `hermes wisdom setup` also support enrolling before sharing.
+connection retains its installation identity for an explicit retry. The Wisdom
+page and `hermes wisdom setup` also support connecting before sharing.
 
 ## Catalog, installation, and updates
 
@@ -122,7 +122,7 @@ genuinely uncertain write, the plugin keeps only the small evidence needed to av
 duplicate submission and reconciles authoritative status before another effect.
 Current Share authorization timing is unchanged.
 
-Enrollment recovery resolves the exact current local source by name and requires a
+Managed update registration recovery resolves the exact current local source by name and requires a
 unique retained published proof for that source fingerprint and owner. It neither
 republishes nor selects an older historical operation.
 
@@ -131,7 +131,7 @@ consent. Package scripts are not executed during preparation or review.
 
 ## Installed-skill setup
 
-Installed setup is separate from enrollment and file installation:
+Installed setup is separate from connecting to your team and file installation:
 
 ```bash
 hermes wisdom installed-setup inspect <skill-id> --version 1 --json

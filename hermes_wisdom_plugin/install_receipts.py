@@ -66,7 +66,7 @@ class InstallReceipts:
         owner = self.owner()
         record = self.store.review(self._key(receipt))
         if not isinstance(record, dict) or record.get("owner") != owner:
-            raise WisdomAuthError("Install receipt does not belong to this enrolment")
+            raise WisdomAuthError("Install receipt does not belong to this team connection")
         plan = record.get("plan")
         if (
             not isinstance(plan, dict) or plan.get("owner") != owner

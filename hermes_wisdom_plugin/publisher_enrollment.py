@@ -89,13 +89,15 @@ class PublisherEnrollment:  # pylint: disable=too-few-public-methods
         self._current(may_apply)
         self._assert_owner(owner)
         if self._source_snapshot(source, source_hash) != baseline:
-            raise WisdomConflict("published source changed before managed enrollment completed")
+            raise WisdomConflict(
+                "published source changed before managed update registration completed")
         record["update_mode"] = mode
         with managed_operation_guard(Path(self.installed.root), proof["skill_id"]):
             self._assert_owner(owner)
             self._current(may_apply)
             if self._source_snapshot(source, source_hash) != baseline:
-                raise WisdomConflict("published source changed before managed enrollment completed")
+                raise WisdomConflict(
+                    "published source changed before managed update registration completed")
             validate_managed_target(self.host, record, owner)
             self.installed.record_publisher_install(record, previous=previous)
         return {
@@ -375,7 +377,8 @@ class PublisherEnrollment:  # pylint: disable=too-few-public-methods
         if not isinstance(baseline, dict) or not baseline:
             raise PackagePolicyError("published source bytes are unavailable or unsafe")
         if source_fingerprint(source) != expected_hash or tree_hashes(source) != baseline:
-            raise WisdomConflict("published source changed while managed enrollment was prepared")
+            raise WisdomConflict(
+                "published source changed while managed update registration was prepared")
         return baseline
 
     def _owner(self):
@@ -384,14 +387,14 @@ class PublisherEnrollment:  # pylint: disable=too-few-public-methods
             "profile_name", "profile_home", "account_id", "organization_id",
             "base_url", "installation_id",
         }:
-            raise WisdomAuthError("publisher managed enrollment owner is unavailable")
+            raise WisdomAuthError("publisher managed update registration owner is unavailable")
         if not all(isinstance(value, str) and value for value in owner.values()):
-            raise WisdomAuthError("publisher managed enrollment owner is unavailable")
+            raise WisdomAuthError("publisher managed update registration owner is unavailable")
         return copy.deepcopy(owner)
 
     def _assert_owner(self, expected):
         if self._owner() != expected:
-            raise WisdomAuthError("publisher managed enrollment owner changed")
+            raise WisdomAuthError("publisher managed update registration owner changed")
 
     @staticmethod
     def _current(may_apply):
