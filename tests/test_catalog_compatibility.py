@@ -40,7 +40,6 @@ def _gap_review(case, outcome):
     response = adapter.review(request(action="install", id="skill-1", version="1"))
     assert response["ok"], response
     review = response["data"]
-    adapter.mutations.target = review["target_relative_path"]
     return review
 
 
@@ -50,7 +49,7 @@ def test_catalog_gap_confirm_refuses_without_acknowledgement_then_installs(revie
     review = _gap_review(reviews, outcome)
     refused = adapter.confirm(_confirmation(review))
     assert refused["error"]["code"] == "acknowledgement_required"
-    assert not service.installed.pending_operations() and not adapter.mutations.calls
+    assert not service.installed.pending_operations()
     assert not (host.skills_root / review["target_relative_path"]).exists()
     accepted = adapter.confirm(_confirmation(
         review, acknowledgements=review["acknowledgements_required"]))
@@ -72,5 +71,5 @@ def test_catalog_gap_without_projected_consent_cannot_bypass_native_gate(reviews
     service.installed.state.set("installed-core", state)
     refused = adapter.confirm(_confirmation(review))
     assert refused["ok"] is False, refused
-    assert not service.installed.pending_operations() and not adapter.mutations.calls
+    assert not service.installed.pending_operations()
     assert not (host.skills_root / review["target_relative_path"]).exists()

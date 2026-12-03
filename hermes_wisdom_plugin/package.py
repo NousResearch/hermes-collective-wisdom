@@ -573,6 +573,9 @@ def _bounded_snapshot(  # pylint: disable=too-many-branches,too-many-locals,too-
             for item in iterator:
                 path = Path(item.path)
                 rel = path.relative_to(root).as_posix()
+                if omitted is not None and rel == '.hermes-catalog.json':
+                    # Installer provenance is not authored content or part of its digest.
+                    continue
                 # Validate first: a name that is not UTF-8 cannot be measured.
                 pure, _key = _validate_package_path(rel, source="package", blocked=False)
                 metadata_total += len(rel.encode("utf-8")) + 128

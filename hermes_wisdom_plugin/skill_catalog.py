@@ -19,6 +19,7 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from functools import wraps
 
+from .catalog_deadline import deadline_scope, remaining as deadline_remaining
 from .catalog_validation import validate_effect
 from .errors import (
     WisdomAuthError, WisdomConflict, WisdomNotFound, WisdomUnavailable, WisdomValidationError,
@@ -29,7 +30,7 @@ from .package_application import tree_hashes
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._~-]{0,191}", re.ASCII)
 _OPAQUE = re.compile(r"[A-Za-z0-9_-]{16,256}", re.ASCII)
-_CONTEXT_FIELDS = {"profile_key", "plugin_key", "generation", "request_id", "deadline_ms"}
+_CONTEXT_FIELDS = {"profile_key", "plugin_key", "request_id", "deadline_ms"}
 _MAX_PAGES = 128
 
 
@@ -63,7 +64,10 @@ def endpoint(*fields):
         def call(self, request):  # pylint: disable=too-many-return-statements
             try:
                 self.validate(request, fields)
-                return {"ok": True, "data": method(self, request)}
+                with deadline_scope(request['context']['deadline_ms']):
+                    result = method(self, request)
+                    deadline_remaining(60)
+                    return {"ok": True, "data": result}
             except WisdomValidationError as exc:
                 code = exc.code if exc.code in {"review_expired", "review_changed",
                                                "acknowledgement_required", "ownership_conflict"} \
@@ -112,7 +116,7 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
                 or context.get("plugin_key") != self.plugin_key):
             raise WisdomValidationError("invalid context")
         if any(type(context[key]) is not str or not _OPAQUE.fullmatch(context[key])
-               for key in ("profile_key", "generation", "request_id")):
+               for key in ("profile_key", "request_id")):
             raise WisdomValidationError("invalid context identity")
         self._validate_fields(request, fields, context)
         cursor = request.get("cursor")
@@ -193,7 +197,7 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
 
     def _scope(self, request, owner, method):
         context = request["context"]
-        return digest([owner, context["profile_key"], context["generation"],
+        return digest([owner, context["profile_key"],
                        method, request.get("query", "")])
 
     def entry(self, row):

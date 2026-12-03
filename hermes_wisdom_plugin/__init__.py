@@ -307,8 +307,13 @@ def register(ctx: Any) -> None:
         plugin_id=str(getattr(ctx, "plugin_id", "") or "collective-wisdom"),
     )
     from .catalog_registration import register_catalog  # pylint: disable=import-outside-toplevel
-    register_catalog(ctx, runtime)
-    runtime.catalog_mutations = getattr(ctx, "skill_catalog_mutations", None)
+    runtime.catalog_enabled = register_catalog(ctx, runtime) is not None
+    if runtime.catalog_enabled:
+        from .catalog_provenance import adopt  # pylint: disable=import-outside-toplevel
+        from .installed_state import InstalledState  # pylint: disable=import-outside-toplevel
+        from .install_host import InstallationHost  # pylint: disable=import-outside-toplevel
+        adopt(InstalledState(ctx.state, ctx.state.data_dir),
+              InstallationHost(profile[1]), runtime.plugin_id)
     lifecycle = LifecycleBridge(
         ctx.state.data_dir, profile, state=ctx.state, llm=ctx.llm, get_config=config_value,
     )

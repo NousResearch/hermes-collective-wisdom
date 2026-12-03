@@ -46,8 +46,7 @@ def register_catalog(ctx, runtime):
         finally:
             runtime._close_service(service)  # pylint: disable=protected-access
 
-    provider = Provider(services, runtime.plugin_id, InstallationHost(runtime.profile[1]),
-                        mutations=getattr(ctx, "skill_catalog_mutations", None))
+    provider = Provider(services, runtime.plugin_id, InstallationHost(runtime.profile[1]))
     provider.label = _cached_label()
     handle = registrar(provider)
     if handle is not None:

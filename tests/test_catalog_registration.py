@@ -9,13 +9,12 @@ from test_skill_catalog import catalog, request  # pylint: disable=unused-import
 from test_catalog_reviews import reviews  # pylint: disable=unused-import
 
 
-@pytest.mark.parametrize("field,value", [("review_token", ""), ("review_token", 3),
-                                           ("operation_id", "bad/identifier")])
+@pytest.mark.parametrize("field,value", [("review_token", ""), ("review_token", 3)])
 def test_bad_authority_is_rejected_before_service(reviews, field, value):
     adapter, _service, _reviewer, _host, _client, _clock = reviews
     adapter.services = lambda: pytest.fail("invalid authority opened credentials")
-    method = adapter.operation if field == "operation_id" else adapter.reviewed
-    assert method(request(**{field: value}))["error"]["code"] == "invalid_request"
+    message = request(action="install", id="skill-1", acknowledgements=[], **{field: value})
+    assert adapter.confirm(message)["error"]["code"] == "invalid_request"
 
 
 def test_registration_is_optional_and_requires_grant(tmp_path):

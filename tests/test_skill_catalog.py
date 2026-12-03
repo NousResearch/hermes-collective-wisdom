@@ -12,7 +12,7 @@ from hermes_wisdom_plugin.errors import WisdomAuthError, WisdomUnavailable
 
 
 CONTEXT = {"profile_key": "profile_fixture_01", "plugin_key": "collective-wisdom",
-           "generation": "generation_fixture_01", "request_id": "request_fixture_01",
+           "request_id": "request_fixture_01",
            "deadline_ms": 9999999999999}
 
 

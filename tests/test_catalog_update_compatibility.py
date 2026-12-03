@@ -7,7 +7,6 @@ from types import SimpleNamespace
 import pytest
 from installed_test_support import installed_store
 from review_test_support import _spec
-from test_catalog_mutations import Permits
 from test_catalog_reviews import _confirmation
 from test_skill_catalog import request
 from test_update_review import Client, _reviewer
@@ -40,8 +39,8 @@ def update(tmp_path, monkeypatch):
         yield SimpleNamespace(installed=store, native_owner=reviewer.owner,
                               _update_services=lambda: (reviewer, executor))
 
-    api = Permits(target.relative_to(reviewer.host.skills_root).as_posix())
-    adapter = CatalogProvider(services, "collective-wisdom", reviewer.host, mutations=api)
+    api = None
+    adapter = CatalogProvider(services, "collective-wisdom", reviewer.host)
     return adapter, reviewer, executor, store, target, client, api
 
 
@@ -50,13 +49,12 @@ def _review(adapter):
     assert response["ok"], response
     review = response["data"]
     confirm = _confirmation(review)
-    confirm["admission"]["expected_installation_revision"] = review["installation_revision"]
     return review, confirm
 
 
 @pytest.mark.parametrize("needs_setup", [False, True])
 def test_update_review_discloses_setup_and_requires_acknowledgement(update, needs_setup):
-    adapter, reviewer, executor, store, target, client, api = update
+    adapter, reviewer, executor, store, target, client, _api = update
     if needs_setup:
         client.files[2] = client._version_two(_spec(tools=[{"name": "review-probe"}]))
         native = reviewer.plan("skill-1")
@@ -72,7 +70,7 @@ def test_update_review_discloses_setup_and_requires_acknowledgement(update, need
         result = adapter.confirm(confirm)
         assert not result["ok"], result
         assert result["error"]["code"] == "acknowledgement_required"
-        assert not api.calls and (target / "SKILL.md").read_bytes() == before
+        assert (target / "SKILL.md").read_bytes() == before
         assert store.installation("skill-1")["version"] == 1
         assert client.remote["installed_version"] == 1
         assert not store.pending_operations()
@@ -93,7 +91,7 @@ def test_update_review_discloses_setup_and_requires_acknowledgement(update, need
 
 @pytest.mark.parametrize("outcome", ["partial", "compatible_after_setup"])
 def test_update_without_projected_consent_cannot_use_preaccepted_native_plan(update, outcome):
-    adapter, _reviewer_value, _executor, store, target, client, api = update
+    adapter, _reviewer_value, _executor, store, target, client, _api = update
     client.files[2] = client._version_two(_spec(**(
         {"tools": [{"name": "review-probe"}]} if outcome == "compatible_after_setup"
         else {"known_limitations": ["limited output"]})))
@@ -109,7 +107,7 @@ def test_update_without_projected_consent_cannot_use_preaccepted_native_plan(upd
     result = adapter.confirm(confirm)
     assert not result["ok"], result
     assert result["error"]["code"] == "acknowledgement_required"
-    assert not api.calls and not store.pending_operations()
+    assert not store.pending_operations()
     assert store.installation("skill-1")["version"] == 1
     assert client.remote["installed_version"] == 1
     assert (target / "SKILL.md").read_bytes() == before
