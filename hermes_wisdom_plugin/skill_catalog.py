@@ -91,9 +91,10 @@ def _failure_for(exc):
 
 
 def _usage(row):
-    """Team usage for "most used": how many members used the skill in the last 30 days.
+    """Team usage for "most used": how many teammates used the skill in the last 30 days.
 
-    Gateway reports ``members_30d`` as null below its privacy minimum, which stays null here. A
+    Gateway counts the other members (never the reader) and reports ``members_30d`` as null below
+    its privacy minimum, which stays null here. A
     Gateway that predates member counts sends no ``members_30d``; its install count stands in.
     Both count people, never self-reported invocations, so one member can't top the ranking.
     """
