@@ -638,3 +638,43 @@ test('in-card publish never reverts to pending Share this skill while post-publi
   await mounted.cleanup()
   loaded.dispose()
 })
+
+test('cold plugin startup serializes the first REST call so concurrent requests never hit core hot-mount 404', async () => {
+  let mounted = false
+  let releaseFirst
+  let startedFirst = false
+  const firstMount = new Promise(resolve => { releaseFirst = resolve })
+  let sawConcurrent404 = false
+  const loaded = await harness().loadPlugin(async (path, options, owner) => {
+    if (!mounted) {
+      if (path === '/views' || path === '/suggestions/desktop-card' || path === '/bootstrap') {
+        if (!startedFirst) {
+          startedFirst = true
+          await firstMount
+          mounted = true
+          return harness().baseHandler(path, options, owner)
+        }
+        sawConcurrent404 = true
+        throw Object.assign(new Error('404: {"detail":"Not Found"}'), { status: 404 })
+      }
+    }
+    return harness().baseHandler(path, options, owner)
+  }, withArea)
+  // Trigger WisdomPage (/views + /bootstrap) immediately while checkIn is still mounting the cold backend.
+  const page = loaded.calls.registrations.find(item => item.id === 'page')
+  const { React, QueryClient, QueryClientProvider, createRoot, act, settle } = harness()
+  const container = document.createElement('div')
+  document.body.append(container)
+  const client = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false }, mutations: { gcTime: 0, retry: false } } })
+  const root = createRoot(container)
+  await act(async () => { root.render(React.createElement(QueryClientProvider, { client }, page.render())) })
+  assert.equal(sawConcurrent404, false, 'concurrent requests must wait for the first cold REST call to finish hot-mounting')
+  releaseFirst()
+  await settle()
+  assert.equal(sawConcurrent404, false)
+  assert.doesNotMatch(container.textContent, /404|Collective Wisdom unavailable/)
+  assert.match(container.textContent, /Collective Wisdom/)
+  await act(async () => { root.unmount() })
+  container.remove()
+  loaded.dispose()
+})
