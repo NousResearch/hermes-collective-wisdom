@@ -337,6 +337,15 @@ def test_catalog_uninstall_gateway_refusal_is_terminal(tmp_path):
     assert len(client.deactivate_calls) == 1
 
 
+def test_native_uninstall_gateway_refusal_is_unchanged(tmp_path):
+    from hermes_wisdom_plugin.errors import WisdomConflict
+    _provider, executor, store, client, _target = _uninstall_provider(tmp_path)
+    client.deactivate_error = WisdomConflict('refused', status=409)
+    with pytest.raises(WisdomConflict):
+        executor.uninstall('skill-1')
+    assert len(store.pending_operations()) == 1
+
+
 def test_unexpected_confirm_error_after_journal_reports_unknown(tmp_path, monkeypatch):
     provider, service, executor, _host = fixture(tmp_path)
     review = provider.review(request(action='install', id='skill-1', version='1'))['data']
