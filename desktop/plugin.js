@@ -1670,8 +1670,22 @@ export default {
   defaultEnabled: false,
   register(ctx) {
     let active = true
-    const client = { active: () => active, rest: (...args) => {
-      if (!active) return Promise.reject(Object.assign(new Error('Collective Wisdom plugin is disabled.'), { stale: true }))
+    let warmed = false
+    let warming = null
+    // Serialize only until the first REST call succeeds so concurrent startup calls
+    // (/suggestions/desktop-card, /views, /bootstrap) cannot race core's cold hot-mount.
+    const client = { active: () => active, rest: async (...args) => {
+      if (!active) throw Object.assign(new Error('Collective Wisdom plugin is disabled.'), { stale: true })
+      while (!warmed) {
+        if (warming) {
+          await warming
+          if (!active) throw Object.assign(new Error('Collective Wisdom plugin is disabled.'), { stale: true })
+        } else {
+          const first = Promise.resolve().then(() => ctx.rest(...args))
+          warming = first.then(() => { warmed = true; warming = null }, () => { warming = null })
+          return first
+        }
+      }
       return ctx.rest(...args)
     } }
     // /notices/end-turn consumes a human offer without session/message binding.
