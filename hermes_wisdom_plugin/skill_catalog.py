@@ -19,6 +19,7 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from functools import wraps
 
+from .catalog_deadline import deadline_scope
 from .catalog_validation import validate_effect
 from .errors import (
     WisdomAuthError, WisdomConflict, WisdomNotFound, WisdomUnavailable, WisdomValidationError,
@@ -29,7 +30,7 @@ from .package_application import tree_hashes
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._~-]{0,191}", re.ASCII)
 _OPAQUE = re.compile(r"[A-Za-z0-9_-]{16,256}", re.ASCII)
-_CONTEXT_FIELDS = {"profile_key", "plugin_key", "generation", "request_id", "deadline_ms"}
+_CONTEXT_FIELDS = {"profile_key", "plugin_key", "request_id", "deadline_ms"}
 _MAX_PAGES = 128
 
 
@@ -56,33 +57,50 @@ def _actions(state, status):
     return ["uninstall"] if current else ["update", "uninstall"]
 
 
+class OutcomeUnknown(Exception):
+    """A confirmation failed after its native journal may already have had effects."""
+
+
+_RETRYABLE = {"review_expired", "review_changed", "acknowledgement_required", "ownership_conflict"}
+_FAILURES = (  # first match wins; every message is provider-authored
+    (OutcomeUnknown, "outcome_unknown",
+     "The outcome is not known yet. Review the skill again to resume."),
+    (WisdomValidationError, "invalid_request",
+     "The catalog request is invalid or its review changed."),
+    ((PackagePolicyError, WisdomConflict), "review_changed",
+     "The reviewed facts changed; review the skill again."),
+    (WisdomAuthError, "sign_in_required", "Sign in to an enabled team and complete Wisdom setup."),
+    (WisdomNotFound, "not_found", "This team skill is unavailable."),
+    (WisdomUnavailable, "provider_unavailable", "The team library is temporarily unavailable."),
+)
+
+
+def expected_failure(exc):
+    """True for the service failures the catalog vocabulary names."""
+    return any(isinstance(exc, kinds) for kinds, _code, _message in _FAILURES)
+
+
+def _failure_for(exc):
+    """Map a service exception onto the catalog error vocabulary without its raw text."""
+    for kinds, code, message in _FAILURES:
+        if isinstance(exc, kinds):
+            if isinstance(exc, WisdomValidationError) and exc.code in _RETRYABLE:
+                code = exc.code
+            return failure(code, message)
+    return failure("provider_error", "Couldn't read the team library. Please try again.")
+
+
 def endpoint(*fields):
     """Validate the consumed request before any scoped service or credential read."""
     def decorate(method):
         @wraps(method)
-        def call(self, request):  # pylint: disable=too-many-return-statements
+        def call(self, request):
             try:
                 self.validate(request, fields)
-                return {"ok": True, "data": method(self, request)}
-            except WisdomValidationError as exc:
-                code = exc.code if exc.code in {"review_expired", "review_changed",
-                                               "acknowledgement_required", "ownership_conflict"} \
-                    else "invalid_request"
-                return failure(code, "The catalog request is invalid or its review changed.")
-            except (PackagePolicyError, WisdomConflict):
-                return failure("review_changed",
-                               "The reviewed facts changed; review the skill again.")
-            except WisdomAuthError:
-                return failure("sign_in_required",
-                               "Sign in to an enabled team and complete Wisdom setup.")
-            except WisdomNotFound:
-                return failure("not_found", "This team skill is unavailable.")
-            except WisdomUnavailable:
-                return failure("provider_unavailable",
-                               "The team library is temporarily unavailable.")
-            except Exception:  # pylint: disable=broad-exception-caught
-                return failure("provider_error",
-                               "Couldn't read the team library. Please try again.")
+                with deadline_scope(request['context']['deadline_ms']):
+                    return {"ok": True, "data": method(self, request)}
+            except Exception as exc:  # pylint: disable=broad-exception-caught
+                return _failure_for(exc)
         return call
     return decorate
 
@@ -112,7 +130,7 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
                 or context.get("plugin_key") != self.plugin_key):
             raise WisdomValidationError("invalid context")
         if any(type(context[key]) is not str or not _OPAQUE.fullmatch(context[key])
-               for key in ("profile_key", "generation", "request_id")):
+               for key in ("profile_key", "request_id")):
             raise WisdomValidationError("invalid context identity")
         self._validate_fields(request, fields, context)
         cursor = request.get("cursor")
@@ -193,7 +211,7 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
 
     def _scope(self, request, owner, method):
         context = request["context"]
-        return digest([owner, context["profile_key"], context["generation"],
+        return digest([owner, context["profile_key"],
                        method, request.get("query", "")])
 
     def entry(self, row):

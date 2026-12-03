@@ -130,7 +130,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         self._direct_state = None
         self._qualification = None
         self._closed = False
-        self.catalog_mutations = None
+        self.catalog_enabled = False
 
     def notification_config(self) -> dict[str, Any]:
         """Read current profile notification settings through the public host API."""
@@ -452,16 +452,13 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         return reviewer, executor
 
     def catalog_available(self):
-        """Feature presentation follows live ownership, not the optional facade's existence."""
-        from .catalog_presence import catalog_live  # pylint: disable=import-outside-toplevel
-        return catalog_live(getattr(self, "catalog_mutations", None), self.plugin_id)
+        """Use reviewed uninstall on a catalog-capable, consented host."""
+        return getattr(self, 'catalog_enabled', False)
 
     def _catalog_executor(self, executor):
-        """One optional core facade also covers independently loaded Desktop services."""
-        api = getattr(self, "catalog_mutations", None)
-        if api is not None:
-            from .catalog_native import NativeCatalog  # pylint: disable=import-outside-toplevel
-            executor.admitter = NativeCatalog(api, self.plugin_id, executor.host)
+        if self.catalog_available():
+            from .catalog_provenance import bind  # pylint: disable=import-outside-toplevel
+            bind(executor, self.plugin_id, self._get_config)
 
     def _setup_services(self):
         from .direct_services import SetupService  # pylint: disable=import-outside-toplevel
@@ -1864,7 +1861,7 @@ class CommandRuntime:  # pylint: disable=too-many-instance-attributes
                 get_config=self.get_config, set_config=self.set_config,
                 state=self.state, plugin_id=self.plugin_id,
             )
-            service.catalog_mutations = getattr(self, "catalog_mutations", None)
+            service.catalog_enabled = getattr(self, "catalog_enabled", False)
             self._services.add(service)
             return service
 
@@ -2081,7 +2078,8 @@ class CommandRuntime:  # pylint: disable=too-many-instance-attributes
         }}
         request = {"package": str(Path(__file__).resolve().parent), "sys_path": sys.path,
                    "root": str(self.root), "profile": [self.profile[0], str(self.profile[1])],
-                   "binding": binding, "command": parsed, "config": live_config}
+                   "binding": binding, "command": parsed, "config": live_config,
+                   "catalog_enabled": getattr(self, "catalog_enabled", False) is True}
         payload = json.dumps(request)
         environment = os.environ.copy()
         # Host multi-profile callbacks may bind a ContextVar rather than an env
@@ -2144,6 +2142,7 @@ def worker_main(request) -> str:
         state=plugin_state("collective-wisdom"),
         config=request.get("config"),
     )
+    service.catalog_enabled = request.get("catalog_enabled") is True
     try:
         if service.binding() != request["binding"]:
             return _UNAVAILABLE

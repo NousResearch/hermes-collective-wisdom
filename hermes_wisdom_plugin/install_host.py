@@ -15,6 +15,7 @@ from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
 
+from .catalog_deadline import check as deadline_check
 from .compatibility import LocalCapabilities
 from .contract import SystemSpecification
 from .package import PackagePolicyError, PackageSecurityDecision
@@ -316,6 +317,7 @@ class InstallationHost:
 
         if not isinstance(directory, Path):
             raise TypeError("directory must be a Path")
+        deadline_check()
         self._check_profile()
         try:
             guard = self._module("tools.skills_guard")
@@ -350,6 +352,7 @@ class InstallationHost:
             raise
         except Exception as exc:  # pylint: disable=broad-exception-caught
             raise PackagePolicyError("Hermes host skill scan is unavailable") from exc
+        deadline_check()  # a late scan must not be followed by catalog effects
         self._check_profile()
         return decision
 

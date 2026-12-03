@@ -36,10 +36,11 @@ def _load_backend():
     except Exception:
         sys.modules.pop(name, None)
         raise
-    return import_module(f"{name}.desktop_api"), import_module(f"{name}.runtime")
+    return tuple(import_module(f"{name}.{module}")
+                 for module in ("desktop_api", "runtime", "catalog_registration"))
 
 
-_api, _runtime = _load_backend()
+_api, _runtime, _catalog = _load_backend()
 InvocationService = _runtime.InvocationService
 current_profile = _runtime.current_profile
 build_router = _api.build_router
@@ -75,7 +76,7 @@ def _service() -> InvocationService:
         set_config=_context.set_config,
         state=_context.state,
     )
-    service.catalog_mutations = getattr(_context, "skill_catalog_mutations", None)
+    service.catalog_enabled = _catalog.catalog_supported(_context)
     return service
 
 

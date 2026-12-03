@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .contract import org_directory_name
-from .catalog_completion import finish_native
+from .catalog_provenance import marker_lock, write_marker
 from .errors import (
     WisdomAuthError,
     WisdomConflict,
@@ -62,8 +62,12 @@ def _install_record(
     return record
 
 
-class InstallExecutor:  # pylint: disable=too-many-instance-attributes
+class InstallExecutor:
     """Apply reviewed installs through one guarded synchronous operation."""
+
+    # Catalog-capable hosts publish an in-directory provenance marker (catalog_provenance.bind).
+    marker_plugin = None
+    marker_edits = "allow"
 
     def __init__(
         self,
@@ -73,7 +77,6 @@ class InstallExecutor:  # pylint: disable=too-many-instance-attributes
         reviewer: Any,
         host: Any,
         owner: Callable[[], dict],
-        *, catalog=None,
     ) -> None:
         self.client = client
         self.store = store
@@ -81,8 +84,6 @@ class InstallExecutor:  # pylint: disable=too-many-instance-attributes
         self.reviewer = reviewer
         self.host = host
         self.owner = owner
-        self.catalog = catalog
-        self.admitter = None
 
     _require_current = staticmethod(_require_current)
     _payload = staticmethod(_operation_payload)
@@ -134,11 +135,6 @@ class InstallExecutor:  # pylint: disable=too-many-instance-attributes
             raise PackagePolicyError(
                 "another install receipt is already pending for this skill"
             )
-        if self.admitter is not None:
-            self.admitter.resume(
-                self, operation, self.receipts.load(receipt, allow_started=True),
-                "install", {"accept_partial": payload.get("accepted_partial", False)})
-            payload = self._payload(self.store.operation(operation["id"]))
         self.receipts.start(receipt, str(operation["id"]))
         return self._resume_install(operation, payload, may_apply, call_gateway=False)
 
@@ -178,11 +174,7 @@ class InstallExecutor:  # pylint: disable=too-many-instance-attributes
             "baseline": dict(verified.baseline),
             "accepted_partial": bool(accept_partial),
         }
-        operation_id = (self.admitter.admit(self, plan, "install", {
-            "accept_partial": accept_partial,
-        }, payload=payload) if self.admitter is not None and self.catalog is None else None)
-        operation_id = self.store.begin("install", skill_id, payload, stage="prepared",
-                                        **({"operation_id": operation_id} if operation_id else {}))
+        operation_id = self.store.begin("install", skill_id, payload, stage="prepared")
         self.receipts.start(receipt, operation_id)
         operation = self.store.operation(operation_id)
         if operation is None:
@@ -210,19 +202,14 @@ class InstallExecutor:  # pylint: disable=too-many-instance-attributes
                 if (operation.get("kind") != "uninstall"
                         or self._payload(operation).get("receipt") != receipt):
                     raise PackagePolicyError("another managed operation is pending for this skill")
-                if self.admitter is not None:
-                    self.admitter.resume(self, operation, plan, "uninstall", {})
-                    operation = self.store.operation(operation["id"])
                 receipts.start(receipt, operation["id"])
                 result = self._resume_uninstall(
                     operation, self._payload(operation), may_apply, call_gateway=False,
                 )
             else:
                 UninstallReviewer(self.store, receipts, self.host, self.owner).verify(plan)
-                admitted = (self.admitter.admit(self, plan, "uninstall", {})
-                            if self.admitter is not None and self.catalog is None else None)
                 result = self._uninstall(plan["skill_id"], may_apply, receipt=receipt,
-                                         uninstall_receipts=receipts, operation_id=admitted)
+                                         uninstall_receipts=receipts)
             if result.get("uninstalled") is True:
                 receipts.complete(receipt, result)
             return result
@@ -234,10 +221,6 @@ class InstallExecutor:  # pylint: disable=too-many-instance-attributes
         may_apply: Callable[[], bool] | None = None,
     ) -> dict:
         """Move a managed tree to recoverable storage and reconcile removal."""
-        if self.catalog is not None or (
-            self.admitter is not None and self.admitter.available()
-        ):
-            raise PackagePolicyError("catalog removal requires an exact uninstall review")
         self._require_current(may_apply)
         with managed_operation_guard(Path(self.store.root), skill_id):
             return self._uninstall(skill_id, may_apply)
@@ -246,7 +229,7 @@ class InstallExecutor:  # pylint: disable=too-many-instance-attributes
         self,
         skill_id: str,
         may_apply: Callable[[], bool] | None,
-        *, receipt=None, uninstall_receipts=None, operation_id=None,
+        *, receipt=None, uninstall_receipts=None,
     ) -> dict:
         owner = self._owner()
         self._require_current(may_apply)
@@ -270,6 +253,16 @@ class InstallExecutor:  # pylint: disable=too-many-instance-attributes
             if isinstance(result, dict):
                 return result
             raise PackagePolicyError("managed installation is already inactive")
+        payload = self._uninstall_payload(skill_id, installation, owner, receipt)
+        operation_id = self.store.begin("uninstall", skill_id, payload, stage="prepared")
+        if uninstall_receipts is not None:
+            uninstall_receipts.start(receipt, operation_id)
+        operation = self.store.operation(operation_id)
+        if operation is None:
+            raise PackagePolicyError("uninstall operation is unavailable")
+        return self._resume_uninstall(operation, payload, may_apply, call_gateway=True)
+
+    def _uninstall_payload(self, skill_id, installation, owner, receipt):
         already_removed = removed_outside_wisdom(self.host, installation, owner)
         target = validate_managed_target(
             self.host, installation, owner, require_tree=not already_removed,
@@ -284,27 +277,13 @@ class InstallExecutor:  # pylint: disable=too-many-instance-attributes
             "version": int(installation.get("version") or 0),
             "content_hash": installation.get("content_hash"),
         }
-        self._uninstall_metadata(payload, installation, already_removed)
-        operation_id = self.store.begin("uninstall", skill_id, payload, stage="prepared",
-                                        **({"operation_id": operation_id} if operation_id else {}))
-        if uninstall_receipts is not None:
-            uninstall_receipts.start(receipt, operation_id)
-        operation = self.store.operation(operation_id)
-        if operation is None:
-            raise PackagePolicyError("uninstall operation is unavailable")
-        return self._resume_uninstall(operation, payload, may_apply, call_gateway=True)
-
-    def _uninstall_metadata(self, payload, installation, already_removed):
-        """Keep catalog-specific admission separate from the native sequence."""
         if already_removed:
             # Deleted outside Wisdom: there are no bytes to move to trash.
             payload["already_removed"] = True
         for key in ("manifest_hash", "target_provenance"):
             if key in installation:
                 payload[key] = installation[key]
-        if self.catalog is not None and getattr(self.catalog, "native", None) is not None:
-            payload["catalog_native"] = self.catalog.native
-
+        return payload
 
     def installed(self) -> list[dict]:
         """Merge owner-local integrity and pending state with current Gateway facts."""
@@ -376,9 +355,7 @@ class InstallExecutor:  # pylint: disable=too-many-instance-attributes
             "ready_to_use": None,
         }
 
-    # Same terminal and pending recovery stages as update, kept together for audit.
-    # pylint: disable=too-many-return-statements
-    def _resume_install(
+    def _resume_install(  # pylint: disable=too-many-return-statements
         self, operation, payload, may_apply, *, call_gateway, verified=None
     ) -> dict:
         operation_id = str(operation["id"])
@@ -392,11 +369,7 @@ class InstallExecutor:  # pylint: disable=too-many-instance-attributes
             staging, target, owner, operation_id, payload["slug"]
         )
         if stage == "outcome_recorded":
-            result = payload.get("result")
-            if not isinstance(result, dict):
-                raise PackagePolicyError("install recovery outcome is missing")
-            self._require_current(may_apply)
-            return finish_native(self, operation_id, payload, result)
+            return self._finish_recorded(operation_id, payload, may_apply)
         if stage != "prepared":
             raise PackagePolicyError(f"unsupported install recovery stage: {stage}")
 
@@ -417,7 +390,14 @@ class InstallExecutor:  # pylint: disable=too-many-instance-attributes
             self._require_current(may_apply)
             return current
 
-        self._install_local(operation_id, payload, owner, staging, target, authorize, may_apply)
+        if _tree_hashes(target) != payload["baseline"]:
+            verified = authorize()
+            if not staging.exists():
+                _write_staging(staging, verified.files, payload["baseline"])
+            self._publish(staging, target, payload, authorize)
+        self._assert_owner(owner)
+        self._require_current(may_apply)
+        self.store.record_install(self._install_record(payload, owner))
 
         if not call_gateway:
             known, remote = self._inspect_remote(payload["skill_id"], owner)
@@ -447,45 +427,44 @@ class InstallExecutor:  # pylint: disable=too-many-instance-attributes
             raise
         except Exception as exc:  # pylint: disable=broad-exception-caught
             if _permanent_gateway_error(exc):
-                if self.catalog is not None:
-                    return self.catalog.reject(operation_id, payload, self.store, self.receipts)
-                self._quarantine_rejected(operation_id, payload, target, owner)
-                raise
+                return self._refuse_install(operation_id, payload, target, owner, exc)
             return self._pending_result(payload, operation_id, exc)
         return self._complete_install(
             operation_id, payload, owner, target,
             _field(server, "effective_update_mode"), may_apply,
         )
 
-    def _install_local(self, operation_id, payload, owner, staging, target, authorize, may_apply):
-        """Keep catalog-specific admission separate from the native sequence."""
-        if self.catalog is not None:
-            if not payload.get("catalog_local_committed"):
-                verified = authorize()
-                if not payload.get("catalog_files"):
-                    if not staging.exists():
-                        _write_staging(staging, verified.files, payload["baseline"])
-                # Scanner/network authorization has finished before core takes its hold.
-                scan_path = staging if staging.exists() else target
-                _require_scan(self.host.scan(scan_path), verified.plan.get("local_scan"),
-                              _accepted_scan_warning(verified.plan))
-                with self.catalog.commit(operation_id, payload, self.store,
-                                         paths={"target": target, "staging": staging}) as files:
-                    files.apply(lambda: self._require_current(may_apply))
-                    self.store.record_install(self._install_record(payload, owner))
-            elif _tree_hashes(target) != payload["baseline"]:
-                raise PackagePolicyError("managed bytes changed during Gateway reconciliation")
-        else:
-            if _tree_hashes(target) != payload["baseline"]:
-                verified = authorize()
-                if not staging.exists():
-                    _write_staging(staging, verified.files, payload["baseline"])
-                _install_package(staging, target, payload["baseline"], authorize)
-            self._assert_owner(owner)
-            self._require_current(may_apply)
-            self.store.record_install(self._install_record(payload, owner))
+    def _finish_recorded(self, operation_id, payload, may_apply):
+        result = payload.get("result")
+        if not isinstance(result, dict):
+            raise PackagePolicyError("install recovery outcome is missing")
+        self._require_current(may_apply)
+        self.receipts.complete(payload["receipt"], result)
+        self.store.finish(operation_id, result, stage="complete")
+        return result
 
+    def _publish(self, staging, target, payload, authorize):
+        """Catalog publication scans first, then renames with its marker under the lock."""
+        if not self.marker_plugin:
+            _install_package(staging, target, payload["baseline"], authorize)
+            return
+        authorize(staging)
+        write_marker(staging, self.marker_plugin, payload["skill_id"], self.marker_edits)
+        with marker_lock(self.host):
+            _install_package(staging, target, payload["baseline"], lambda _path: None)
 
+    def _refuse_install(self, operation_id, payload, target, owner, error):
+        """Native quarantines and raises; a catalog journal records the terminal refusal."""
+        if not self.marker_plugin:
+            self._quarantine_rejected(operation_id, payload, target, owner)
+            raise error
+        result = {'installed': False, 'rejected': True, 'skill_id': payload['skill_id'],
+                  'path': payload['target_path']}
+        payload['result'] = result
+        self.store.checkpoint(operation_id, payload=payload, stage='outcome_recorded')
+        self.receipts.complete(payload['receipt'], result)
+        self.store.finish(operation_id, result, stage='complete')
+        return result
 
     def _complete_install(self, operation_id, payload, owner, target, mode, may_apply):
         result = self._success_result(payload, target, mode)
@@ -495,16 +474,10 @@ class InstallExecutor:  # pylint: disable=too-many-instance-attributes
         })
         self.store.checkpoint(operation_id, payload=payload, stage="outcome_recorded")
         self._require_current(may_apply)
-        if self.catalog is not None:
-            self.catalog.retain(operation_id, self.store)
         self.receipts.complete(payload["receipt"], result)
         self.store.finish(operation_id, result, stage="complete")
-        if self.catalog is not None:
-            self.catalog.settle(operation_id, self.store)
         return result
 
-    # The durable removal stages intentionally remain one auditable sequence.
-    # pylint: disable=too-many-return-statements
     def _resume_uninstall(
         self, operation, payload, may_apply, *, call_gateway
     ) -> dict:
@@ -521,7 +494,7 @@ class InstallExecutor:  # pylint: disable=too-many-instance-attributes
                 stage, operation_id, payload, may_apply
             )
 
-        self._uninstall_local(operation_id, payload, owner, target, trash, may_apply)
+        self._archive_uninstall(payload, owner, target, trash, may_apply)
 
         if not call_gateway:
             known, remote = self._inspect_remote(payload["skill_id"], owner)
@@ -555,28 +528,15 @@ class InstallExecutor:  # pylint: disable=too-many-instance-attributes
         )
 
     def _refuse_uninstall(self, operation_id, payload, error):
-        """Only catalog reconciliation retains a refused removal as terminal."""
-        if self.catalog is None:
+        """Native removal raises; a catalog journal records the terminal Gateway refusal."""
+        if not self.marker_plugin:
             raise error
-        from .uninstall_review import UninstallReceipts  # pylint: disable=import-outside-toplevel
-        return self.catalog.reject(operation_id, payload, self.store,
-                                   UninstallReceipts(self.store, self.owner))
-
-    def _uninstall_local(self, operation_id, payload, owner, target, trash, may_apply):
-        """Keep catalog-specific admission separate from the native sequence."""
-        if self.catalog is not None:
-            if not payload.get("catalog_local_committed"):
-                with self.catalog.commit(operation_id, payload, self.store,
-                                         paths={"target": target, "recovery": trash}) as files:
-                    files.apply(lambda: self._require_current(may_apply))
-                    self._assert_owner(owner)
-                    self.store.deactivate_install(payload["skill_id"])
-            elif os.path.lexists(target):
-                raise PackagePolicyError("managed target changed during Gateway reconciliation")
-        else:
-            self._archive_uninstall(payload, owner, target, trash, may_apply)
-
-
+        result = {"uninstalled": False, "rejected": True, "skill_id": payload["skill_id"],
+                  "slug": payload["slug"]}
+        payload["result"] = result
+        self.store.checkpoint(operation_id, payload=payload, stage="outcome_recorded")
+        self.store.finish(operation_id, result, stage="complete")
+        return result
 
     def _archive_uninstall(self, payload, owner, target, trash, may_apply) -> None:
         if target.exists() and not trash.exists():
@@ -584,7 +544,8 @@ class InstallExecutor:  # pylint: disable=too-many-instance-attributes
             _same_filesystem(target, trash.parent)
             self._assert_owner(owner)
             self._require_current(may_apply)
-            _durable_replace(target, trash)
+            with marker_lock(self.host):
+                _durable_replace(target, trash)
         elif not trash.exists() and not (
             payload.get("already_removed") is True and not os.path.lexists(target)
         ):
@@ -600,11 +561,7 @@ class InstallExecutor:  # pylint: disable=too-many-instance-attributes
         if not isinstance(result, dict):
             raise PackagePolicyError("uninstall recovery outcome is missing")
         self._require_current(may_apply)
-        if self.catalog is not None:
-            self.catalog.retain(operation_id, self.store, failed=result.get("rejected") is True)
         self.store.finish(operation_id, result, stage="complete")
-        if self.catalog is not None:
-            self.catalog.settle(operation_id, self.store, failed=result.get("rejected") is True)
         return result
 
     def _inspect_remote(self, skill_id, owner) -> tuple[bool, dict | None]:
@@ -631,11 +588,7 @@ class InstallExecutor:  # pylint: disable=too-many-instance-attributes
         self.store.deactivate_install(payload["skill_id"], result)
         self.store.checkpoint(operation_id, payload=payload, stage="outcome_recorded")
         self._require_current(may_apply)
-        if self.catalog is not None:
-            self.catalog.retain(operation_id, self.store)
         self.store.finish(operation_id, result, stage="complete")
-        if self.catalog is not None:
-            self.catalog.settle(operation_id, self.store)
         return result
 
     def _quarantine_rejected(
@@ -650,7 +603,8 @@ class InstallExecutor:  # pylint: disable=too-many-instance-attributes
         if target.exists() and not trash.exists():
             _same_filesystem(target, trash.parent)
             self._assert_owner(owner)
-            _durable_replace(target, trash)
+            with marker_lock(self.host):
+                _durable_replace(target, trash)
         self.store.deactivate_install(payload["skill_id"])
         result = {
             "installed": False,

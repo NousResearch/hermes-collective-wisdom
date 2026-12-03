@@ -8,11 +8,10 @@
 from __future__ import annotations
 
 import shutil
-from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
-from .catalog_completion import finish_native
+from .catalog_provenance import marker_lock, strip_marker, write_marker
 from .errors import WisdomAuthError, WisdomConflict, WisdomNotFound, WisdomValidationError
 from .install_execution import (
     _accepted_scan_warning,
@@ -51,10 +50,11 @@ class UpdateExecutor:  # pylint: disable=too-many-instance-attributes
     _require_current = staticmethod(_require_current)
     _payload = staticmethod(_operation_payload)
     _install_record = staticmethod(_install_record)
+    # Catalog-capable hosts publish an in-directory provenance marker (catalog_provenance.bind).
+    marker_plugin = None
+    marker_edits = "allow"
 
-    def __init__(self, client, store, receipts, reviewer, host, owner, *, catalog=None) -> None:
-        self.catalog = catalog
-        self.admitter = None
+    def __init__(self, client, store, receipts, reviewer, host, owner) -> None:
         self.client, self.store, self.receipts = client, store, receipts
         self.reviewer, self.host, self.owner = reviewer, host, owner
 
@@ -117,30 +117,11 @@ class UpdateExecutor:  # pylint: disable=too-many-instance-attributes
                 raise PackagePolicyError("another managed operation is pending for this skill")
             self._matches_plan(payload, plan)
             self._require_current(may_apply)
-            if self.admitter is not None:
-                self.admitter.resume(self, row, plan, "update", dict(plan.get("policy") or {}))
-                payload = self._payload(self.store.operation(row["id"]))
             self._ready_operation(row, payload, receipt)
             return self._resume(row, payload, may_apply)
         completed = self.receipts.outcome(receipt)
         if completed is not None:
             return completed
-        return self._begin_update(plan, owner, receipt, skill_id, may_apply)
-
-    def _begin_update(self, plan, owner, receipt, skill_id, may_apply):
-        """Keep catalog-specific admission separate from the native sequence."""
-        if self.catalog is None and self.admitter is not None:
-            # Native choices enter the same facade before the zero-write refusal.
-            native_payload = {**dict(plan), "owner": owner, "receipt": receipt}
-            native_id = self.admitter.admit(self, plan, "update", dict(plan.get("policy") or {}),
-                                            payload=native_payload)
-        else:
-            native_payload, native_id = dict(plan), None
-        if self.catalog is not None and self.catalog.refuse_local_edits(plan):
-            operation_id = self.store.begin(
-                "update", skill_id, native_payload, stage="prepared",
-                **({"operation_id": native_id} if native_id else {}))
-            return self.catalog.refuse(operation_id, native_payload, self.store, self.receipts)
         verified = self.reviewer.verify(plan)
         if not verified.plan.get("allowed"):
             raise PackagePolicyError("reviewed update is not allowed")
@@ -151,20 +132,13 @@ class UpdateExecutor:  # pylint: disable=too-many-instance-attributes
             raise PackagePolicyError("reviewed edited-copy action does not authorize replacement")
         self._require_current(may_apply)
         payload = {**dict(verified.plan), "owner": owner, "receipt": receipt}
-        if "catalog_native" in native_payload:
-            payload["catalog_native"] = native_payload["catalog_native"]
-        operation_id = native_id
-        operation_id = self.store.begin("update", skill_id, payload, stage="prepared",
-                                        **({"operation_id": operation_id} if operation_id else {}))
+        operation_id = self.store.begin("update", skill_id, payload, stage="prepared")
         operation = self.store.operation(operation_id)
         if not isinstance(operation, dict):
             raise PackagePolicyError("update recovery journal is missing")
         self._ready_operation(operation, payload, receipt)
         return self._resume(operation, payload, may_apply, verified)
 
-
-    # Resume intentionally lists journal phases and terminal refusal exits in one sequence.
-    # pylint: disable=too-many-return-statements
     def _resume(self, row, payload, may_apply, verified=None):  # pylint: disable=too-many-branches
         operation_id = str(row["id"])
         owner = self._owner()
@@ -176,36 +150,20 @@ class UpdateExecutor:  # pylint: disable=too-many-instance-attributes
         paths = self._paths(operation_id, payload)
         target = Path(payload["target_path"])
         staging, recovery = paths["staging_path"], paths["recovery_path"]
-        if payload.get("catalog_refused"):
-            if not payload.get("catalog_local_committed"):
-                return self._catalog_refusal(operation_id, payload, owner, paths, may_apply)
-            return self.catalog.reject(operation_id, payload, self.store, self.receipts)
-        if self._catalog_reconciling(payload, target):
-            return self._reconcile(operation_id, payload, owner, target, recovery, may_apply)
         old = payload["local_snapshot"]
         new = payload["baseline"]
         target_hashes, recovery_hashes = _tree_hashes(target), _tree_hashes(recovery)
         if target_hashes not in (old, new, None) or recovery_hashes not in (old, None):
             raise PackagePolicyError("update recovery found unrecognized managed bytes")
 
-        recorded_stage = str(row["stage"])
-        if recorded_stage in {"local_committed", "outcome_recorded"}:
-            stage = recorded_stage
-        elif recovery_hashes == old and target_hashes is None:
-            stage = "old_preserved"
-        elif recovery_hashes == old and target_hashes == new:
-            stage = "files_committed"
-        else:
-            stage = recorded_stage
         if verified is None:
+            stage = _observed_stage(str(row["stage"]), old, new, target_hashes, recovery_hashes)
             try:
                 verified = self.reviewer.verify(payload, recovery_phase=stage)
             except UpdateAuthorityRejected:
-                if self.catalog is not None:
-                    return self._catalog_refusal(operation_id, payload, owner, paths, may_apply)
                 return self._reject(operation_id, payload, owner)
         self._require_current(may_apply)
-        if target_hashes != new and not (self.catalog is not None and payload.get("catalog_files")):
+        if target_hashes != new:
             self._prepare_staging(staging, verified, payload)
 
         def before_preserve() -> None:
@@ -219,67 +177,28 @@ class UpdateExecutor:  # pylint: disable=too-many-instance-attributes
             )
             before_preserve()
 
-        hold = (self.catalog.commit(operation_id, payload, self.store,
-                                    paths={"target": target, "staging": staging,
-                                           "recovery": recovery})
-                if self.catalog is not None else nullcontext())
-        with hold as files:
-            if self.catalog is not None:
-                # CatalogFiles validates operation-bound identity inside the writer hold.
-                scan_path = target if files.phase == "files_committed" else staging
-                self._approve_catalog_staging(payload, scan_path, approve_staged)
-                files.apply(before_preserve)
-            else:
-                _replace_package((staging, target, recovery), (old, new),
-                                 approve_staged, before_preserve)
-            self._preserve_copy(payload, recovery, operation_id, owner)
-            self._record_local_installation(payload, owner)
-            self.store.checkpoint(operation_id, stage="local_committed")
-        return self._reconcile(operation_id, payload, owner, target, recovery, may_apply)
-
-
-    def _catalog_refusal(self, operation_id, payload, owner, paths, may_apply):
-        """Never invoke legacy quarantine for a catalog operation, including recovery."""
-        payload["catalog_refused"] = True
-        self.store.checkpoint(operation_id, payload)
-        if not payload.get("catalog_files"):
-            # No catalog write intent exists, hence no filesystem effect is authorized.
-            return self.catalog.reject(operation_id, payload, self.store, self.receipts)
-        with self.catalog.commit(operation_id, payload, self.store, paths={
-            "target": Path(payload["target_path"]), "staging": paths["staging_path"],
-            "recovery": paths["recovery_path"],
-        }) as files:
-            def current():
-                self._assert_owner(owner)
-                self._require_current(may_apply)
-            if files.refuse(current):
-                self._record_local_installation(payload, owner)
-        return self.catalog.reject(operation_id, payload, self.store, self.receipts)
-
-    def _catalog_reconciling(self, payload, target):
-        """A committed local phase can only reconcile, never swap files again."""
-        if self.catalog is None or not payload.get("catalog_local_committed"):
-            return False
-        if _tree_hashes(target) != payload["baseline"]:
-            raise PackagePolicyError("managed bytes changed during Gateway reconciliation")
-        return True
-
-    def _record_local_installation(self, payload, owner):
-        """Keep catalog-specific admission separate from the native sequence."""
+        self._swap((staging, target, recovery), (old, new), (approve_staged, before_preserve),
+                   payload["skill_id"])
+        self._preserve_copy(payload, recovery, operation_id, owner)
         installation = self.store.installation(payload["skill_id"], owner=owner)
-        if (not isinstance(installation, dict)
-                or installation.get("version") != payload["version"]):
+        if not isinstance(installation, dict) or installation.get("version") != payload["version"]:
             self._assert_owner(owner)
             self.store.record_install(self._install_record(payload, owner))
+        self.store.checkpoint(operation_id, stage="local_committed")
+        return self._reconcile(operation_id, payload, owner, target, recovery, may_apply)
 
-
-    def _approve_catalog_staging(self, payload, staging, approve_staged):
-        """Keep catalog-specific admission separate from the native sequence."""
-        if self.catalog is not None:
-            if payload["preservation"]["action"] != "none":
-                raise PackagePolicyError("catalog update needs separate preservation authority")
-            approve_staged(staging)
-
+    def _swap(self, paths, trees, checks, skill_id):
+        """Catalog publication scans first, then swaps with its marker under the lock."""
+        approve_staged, before_preserve = checks
+        if not self.marker_plugin:
+            _replace_package(paths, trees, approve_staged, before_preserve)
+            return
+        staging, target, _recovery = paths
+        approve_staged(staging if staging.exists() else target)
+        if staging.exists():
+            write_marker(staging, self.marker_plugin, skill_id, self.marker_edits)
+        with marker_lock(self.host):
+            _replace_package(paths, trees, lambda _path: None, before_preserve)
 
     def _prepare_staging(self, staging: Path, verified, payload: dict) -> None:
         if verified is None or not verified.files:
@@ -305,8 +224,6 @@ class UpdateExecutor:  # pylint: disable=too-many-instance-attributes
                 mode = _field(server, "effective_update_mode")
             except Exception as exc:  # pylint: disable=broad-exception-caught
                 if _terminal_rejection(exc):
-                    if self.catalog is not None and payload.get("catalog_local_committed"):
-                        return self.catalog.reject(operation_id, payload, self.store, self.receipts)
                     self._reject(operation_id, payload, owner)
                     raise
                 return self._pending(payload, operation_id,
@@ -337,6 +254,11 @@ class UpdateExecutor:  # pylint: disable=too-many-instance-attributes
         return self._record_outcome(operation_id, payload, result)
 
     def _reject(self, operation_id: str, payload: dict, owner: dict) -> dict[str, Any]:
+        if self.marker_plugin:
+            return self._record_outcome(operation_id, payload, {
+                'updated': False, 'rejected': True, 'skill_id': payload['skill_id'],
+                'path': payload['target_path'],
+            })
         target = Path(payload["target_path"])
         paths = self._paths(operation_id, payload)
         staging, recovery, quarantine = (
@@ -398,7 +320,9 @@ class UpdateExecutor:  # pylint: disable=too-many-instance-attributes
         result = payload.get("result")
         if not isinstance(result, dict):
             raise PackagePolicyError("completed update outcome is missing")
-        return finish_native(self, operation_id, payload, result)
+        self.receipts.complete(payload["receipt"], result)
+        self.store.finish(operation_id, result, stage="complete")
+        return result
 
     def _preserve_copy(self, payload, recovery, operation_id, owner):
         preservation = payload["preservation"]
@@ -426,9 +350,11 @@ class UpdateExecutor:  # pylint: disable=too-many-instance-attributes
             shutil.copytree(recovery, pending, copy_function=shutil.copy2)
             _require_tree(pending, payload["local_snapshot"])
             _fsync_tree(pending)
+        strip_marker(pending)
         _same_filesystem(pending, destination.parent)
         self._assert_owner(owner)
-        _durable_replace(pending, destination)
+        with marker_lock(self.host):
+            _durable_replace(pending, destination)
         _require_tree(destination, payload["local_snapshot"])
 
     def _paths(self, operation_id: str, payload: dict) -> dict[str, Path]:
@@ -513,3 +439,13 @@ def _terminal_rejection(exc: Exception) -> bool:
     code = getattr(exc, "code", None)
     return (isinstance(exc, (WisdomAuthError, WisdomNotFound)) or code in _TERMINAL_CODES
             or (isinstance(exc, WisdomValidationError) and code in _TERMINAL_CODES))
+
+
+def _observed_stage(recorded, old, new, target_hashes, recovery_hashes):
+    """Recover the swap phase from the observed trees when the journal lagged behind."""
+    if recorded not in {"local_committed", "outcome_recorded"} and recovery_hashes == old:
+        if target_hashes is None:
+            return "old_preserved"
+        if target_hashes == new:
+            return "files_committed"
+    return recorded

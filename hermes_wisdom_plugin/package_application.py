@@ -23,6 +23,8 @@ def tree_hashes(root: Path) -> dict[str, str] | None:
             path.is_file() or path.is_dir()
         ):
             return None
+        if path == root / ".hermes-catalog.json":
+            continue
         if path.is_file():
             digest = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
             actual[path.relative_to(root).as_posix()] = (
