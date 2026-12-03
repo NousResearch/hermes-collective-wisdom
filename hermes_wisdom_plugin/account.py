@@ -12,7 +12,8 @@ from pathlib import Path
 
 from .client import WisdomGatewayCredentials
 from .entitlement import DEFAULT_SCOPE, EntitlementClaims
-from .errors import WisdomAuthError
+from .catalog_deadline import check as deadline_check
+from .errors import WisdomAuthError, WisdomUnavailable
 from .gateway_endpoint import host_config_loader, resolve_gateway_base_url
 
 _UNAVAILABLE = "Collective Wisdom credentials are unavailable"
@@ -95,6 +96,8 @@ class HermesAccountAdapter:
             snapshot = reader()
             _require_current_snapshot(snapshot, _clock())
             return cls(snapshot, reader, clock=_clock)
+        except WisdomUnavailable:
+            raise  # an expired catalog deadline is not a sign-in problem
         except Exception:  # pylint: disable=broad-exception-caught
             raise WisdomAuthError(_UNAVAILABLE) from None
 
@@ -239,6 +242,8 @@ class HermesAccountAdapter:
                 access_token=snapshot.access_token,
                 organization_id=snapshot.organization_id,
             )
+        except WisdomUnavailable:
+            raise
         except Exception:  # pylint: disable=broad-exception-caught
             raise WisdomAuthError(_UNAVAILABLE) from None
 
@@ -276,6 +281,7 @@ def _read_current_host_account() -> _HostAccountSnapshot:  # pylint: disable=too
     expiry = _finite_number(claims.get("exp")) if isinstance(claims, Mapping) else None
     if (not from_pool and expiry is not None and expiry <= time.time()
             and _nonblank(state.get("refresh_token")) and not is_guest_state(state)):
+        deadline_check()  # the host refresh has its own network budget
         host_auth.resolve_nous_runtime_credentials()
         state = get_provider_auth_state("nous")
         if not isinstance(state, Mapping):

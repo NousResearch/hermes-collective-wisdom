@@ -550,6 +550,7 @@ class WisdomClient:
             f"{credentials.base_url}/v1/sync/{path}"
             if sync_root else self._url(credentials, path)
         )
+        from .catalog_deadline import remaining  # pylint: disable=import-outside-toplevel
         try:
             response = self.session.request(
                 method,
@@ -561,8 +562,8 @@ class WisdomClient:
                 params=params,
                 # Package closure reads, scans and copies outlast metadata requests.
                 timeout=(
-                    (self.timeout, max(self.timeout, 120.0))
-                    if files is not None or package_io else self.timeout
+                    (remaining(self.timeout), remaining(max(self.timeout, 120.0)))
+                    if files is not None or package_io else remaining(self.timeout)
                 ),
                 stream=True,
                 allow_redirects=False,

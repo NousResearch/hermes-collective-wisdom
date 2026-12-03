@@ -4,14 +4,13 @@
 # pylint: disable=unidiomatic-typecheck
 from __future__ import annotations
 
-import copy
 import time
 import uuid
 from pathlib import Path
 
-from .catalog_mutations import CatalogMutation
 from .contract import org_directory_name
 from .errors import WisdomAuthError, WisdomConflict, WisdomValidationError
+from .setup_lock import managed_operation_guard
 from .skill_catalog import WisdomCatalog, digest, endpoint, failure
 from .uninstall_review import UninstallReceipts, UninstallReviewer
 
@@ -183,7 +182,7 @@ class CatalogReviews(WisdomCatalog):
         return service._update_services()[0].receipts  # pylint: disable=protected-access
 
     @endpoint("action", "id", "version")
-    def review(self, request):  # pylint: disable=too-many-locals
+    def review(self, request):
         """Build a native exact-byte review, then bind its entire JSON and generic findings."""
         action = request.get("action")
         if action not in {"install", "update", "uninstall"}:
@@ -195,32 +194,69 @@ class CatalogReviews(WisdomCatalog):
         if action == "uninstall" and version is not None:
             raise WisdomValidationError("uninstall cannot select a version")
         with self.opened() as (service, owner):
-            if action == "install":
-                reviewer = service._installation_services()[0]  # pylint: disable=protected-access
-                reference = request["id"] + ("@v" + version if version else "")
-                plan = reviewer.plan(reference, accept_warnings=True)
-            elif action == "update":
-                reviewer = service._update_services()[0]  # pylint: disable=protected-access
-                plan = reviewer.plan(request["id"], accept_warnings=True, accept_partial=True,
-                                     accept_sensitive=True)
-                if version is not None and str(plan["version"]) != version:
-                    raise WisdomConflict("Review the current update version")
-            else:
-                reviewer = UninstallReviewer(service.installed, self.receipts(service, action),
-                                             self.host, service.native_owner)
-                plan = reviewer.plan(request["id"])
-            token, review_id = uuid.uuid4().hex, uuid.uuid4().hex
-            review = project_review(plan, action, self.source, self.host, review_id=review_id,
-                                    token=token, now=self.clock())
+            plan = self._pending_plan(service, owner, action, request["id"])
+            if plan is None:
+                plan = self._new_plan(service, action, request["id"], version)
+            elif version is not None and str(plan["version"]) != version:
+                raise WisdomConflict("Pending operation version differs")
             if plan["skill_id"] != request["id"]:
                 raise WisdomValidationError("review identity changed")
-            if review["confirmable"]:
-                service.installed.save_review(_PREFIX + token, {
-                    "review": review, "owner": owner, "native_receipt_id": plan["receipt"],
-                    "plan_digest": digest(plan), "action": action,
-                    "implementation_revision": self.implementation_revision,
-                })
-            return review
+            return self._save_review(service, owner, plan, action)
+
+    def _pending_plan(self, service, owner, action, skill_id):
+        """A retained native journal is re-reviewed and resumed, never begun again."""
+        pending = service.installed.pending_operations(skill_id)
+        if not pending:
+            return None
+        operation = pending[0]
+        payload = operation["payload"]
+        if operation["kind"] != action or payload.get("owner") != owner:
+            raise WisdomConflict("Another operation is pending for this skill")
+        receipts = self.receipts(service, action)
+        if action == "uninstall" and payload.get("receipt") is None:
+            return self._bind_native_removal(service, receipts, operation["id"])
+        return receipts.load(payload["receipt"], allow_started=True)
+
+    def _bind_native_removal(self, service, receipts, operation_id):
+        """A receipt-less native removal gains review authority under the executor's lock."""
+        operation = service.installed.operation(operation_id)
+        with managed_operation_guard(Path(service.installed.root), operation["skill_id"]):
+            operation = service.installed.operation(operation_id)
+            if operation["status"] != "pending" or operation["payload"].get("receipt"):
+                raise WisdomConflict("The pending removal changed; review it again")
+            executor = service._installation_services()[1]  # pylint: disable=protected-access
+            trash = executor._trash_path(  # pylint: disable=protected-access
+                operation_id, operation["payload"]["slug"])
+            return UninstallReviewer(service.installed, receipts, self.host,
+                                     service.native_owner).bind_pending(operation, trash)
+
+    def _new_plan(self, service, action, skill_id, version):
+        if action == "install":
+            reviewer = service._installation_services()[0]  # pylint: disable=protected-access
+            return reviewer.plan(skill_id + ("@v" + version if version else ""),
+                                 accept_warnings=True)
+        if action == "update":
+            reviewer = service._update_services()[0]  # pylint: disable=protected-access
+            plan = reviewer.plan(skill_id, accept_warnings=True, accept_partial=True,
+                                 accept_sensitive=True)
+            if version is not None and str(plan["version"]) != version:
+                raise WisdomConflict("Review the current update version")
+            return plan
+        return UninstallReviewer(service.installed, self.receipts(service, action),
+                                 self.host, service.native_owner).plan(skill_id)
+
+    def _save_review(self, service, owner, plan, action):
+        """New consent may resume only the same retained native receipt."""
+        token, review_id = uuid.uuid4().hex, uuid.uuid4().hex
+        review = project_review(plan, action, self.source, self.host, review_id=review_id,
+                                token=token, now=self.clock())
+        if review["confirmable"]:
+            service.installed.save_review(_PREFIX + token, {
+                "review": review, "owner": owner, "native_receipt_id": plan["receipt"],
+                "plan_digest": digest(plan), "action": action,
+                "implementation_revision": self.implementation_revision,
+            })
+        return review
 
     def record(self, service, token):
         """Read exact owner/implementation authority without enforcing fresh-action expiry."""
@@ -257,31 +293,21 @@ class CatalogReviews(WisdomCatalog):
         return None
 
     def project_operation(self, service, row):
-        """Prefer immutable saved terminal wire data over current install prerequisites."""
-        saved = service.installed.review("catalog_operation:" + row["id"])
-        if saved is not None:
-            return saved
-        payload = row["payload"]
-        mutation = CatalogMutation(None, None, row["kind"],
-                                   self.source + ":" + row["skill_id"], payload, self.host)
-        return mutation.operation(row["id"], service.installed.installation(row["skill_id"]))
-
-    @endpoint("review_token")
-    def reviewed(self, request):
-        """Return stored authority; completed/pending journal reads precede freshness."""
-        with self.opened() as (service, _owner):
-            record = self.record(service, request["review_token"])
-            receipt_service = self.receipts(service, record["action"])
-            plan, native = receipt_service._read(  # pylint: disable=protected-access
-                record["native_receipt_id"])
-            if native.get("operation_id"):
-                operation = service.installed.operation(native["operation_id"])
-                return {"kind": "completed" if operation["status"] == "done" else "pending",
-                        "review": copy.deepcopy(record["review"]), "operation":
-                        self.project_operation(service, operation)}
-            if self.clock() * 1000 >= record["review"]["expires_at_ms"]:
-                raise WisdomValidationError("review expired", code="review_expired")
-            if digest(plan) != record["plan_digest"]:
-                raise WisdomValidationError("review changed", code="review_changed")
-            return {"kind": "unstarted", "review": copy.deepcopy(record["review"]),
-                    "operation": None}
+        """Report the provider-owned native journal, including pending reconciliation."""
+        payload = row['payload']
+        record = service.installed.installation(row['skill_id'])
+        done = row['status'] == 'done'
+        failed = (row.get('result') or payload.get('result') or {}).get('rejected') is True
+        action = row['kind']
+        outcome = None
+        if done:
+            outcome = 'refused' if failed else {
+                'install': 'installed', 'update': 'updated', 'uninstall': 'uninstalled',
+            }[action]
+        return {'operation_id': row['id'], 'identifier': self.source + ':' + row['skill_id'],
+                'action': action,
+                'state': 'failed' if failed else 'completed' if done else 'pending',
+                'outcome': outcome,
+                'managed_state': 'removed' if action == 'uninstall' else 'installed',
+                'message': '' if done else 'Gateway reconciliation pending.',
+                'installation_revision': digest(record) if record else None}

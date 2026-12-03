@@ -18,7 +18,6 @@ from hermes_wisdom_plugin.install_review import InstallReviewer
 def reviews(tmp_path):
     from hermes_wisdom_plugin.catalog_provider import CatalogProvider
     from hermes_wisdom_plugin.install_execution import InstallExecutor
-    from test_catalog_mutations import Permits
 
     owner = {"profile_name": "default", "profile_home": str(tmp_path), "account_id": "account-1",
              "organization_id": "org-1", "base_url": "https://gateway.example",
@@ -36,8 +35,7 @@ def reviews(tmp_path):
         yield service
 
     clock = [1000.0]
-    adapter = CatalogProvider(services, "collective-wisdom", host, clock=lambda: clock[0],
-                              mutations=Permits("_wisdom/org-1/safe-skill"))
+    adapter = CatalogProvider(services, "collective-wisdom", host, clock=lambda: clock[0])
     return adapter, service, reviewer, host, client, clock
 
 
@@ -68,11 +66,11 @@ def test_generic_review_has_fifteen_minute_expiry_and_owner_binding(reviews):
     review = adapter.review(request(action="install", id="skill-1", version="1"))["data"]
     assert review["expires_at_ms"] == 1900000
     clock[0] = 1900
-    result = adapter.reviewed(request(review_token=review["review_token"]))
+    result = adapter.confirm(_confirmation(review))
     assert result["error"]["code"] == "review_expired"
     original = service.native_owner()
     service.native_owner = lambda: {**original, "account_id": "another-user"}
-    result = adapter.reviewed(request(review_token=review["review_token"]))
+    result = adapter.confirm(_confirmation(review))
     assert result["error"]["code"] == "sign_in_required"
 
 
@@ -102,31 +100,21 @@ def test_findings_and_file_plan_match_frozen_wire_shape(reviews):
     assert review["target_relative_path"].startswith("_wisdom/")
 
 
-def _confirmation(review, *, acknowledgements=None, admission=True):
-    return request(action=review["action"], id="skill-1", review_token=review["review_token"],
-                   acknowledgements=acknowledgements or [], admission={
-                       "registration_id": "registration_001", "generation": "generation_fixture_01",
-                       "review_id": review["review_id"], "reservation_id": "reservation_0001",
-                       "expected_path_revision": 0, "expected_installation_revision": None,
-                   } if admission else None)
+def _confirmation(review, *, acknowledgements=None, **_kwargs):
+    return request(action=review['action'], id='skill-1', review_token=review['review_token'],
+                   acknowledgements=[] if acknowledgements is None else acknowledgements)
 
 
 def test_confirm_install_and_expired_replay_use_one_operation(reviews):
     adapter, service, _reviewer, _host, client, clock = reviews
     client.record_install = lambda **_values: SimpleNamespace(effective_update_mode="MANUAL")
     review = adapter.review(request(action="install", id="skill-1", version="1"))["data"]
-    adapter.mutations.target = review["target_relative_path"]
     result = adapter.confirm(_confirmation(review))
     assert result["ok"], result
     operation = result["data"]
     assert operation["state"] == "completed" and operation["outcome"] == "installed"
-    assert (adapter.reviewed(request(review_token=review["review_token"]))["data"]["operation"]
-        == operation)
-    assert adapter.operation(request(operation_id=operation["operation_id"]))["data"] == operation
-    calls = list(adapter.mutations.calls)
     clock[0] += 10000
     assert adapter.confirm(_confirmation(review, admission=False))["data"] == operation
-    assert adapter.mutations.calls == calls
     assert len(service.installed._read()["operations"]) == 1
 
 
@@ -136,20 +124,16 @@ def test_confirm_rejects_acknowledgement_drift_before_mutation(reviews):
     review = adapter.review(request(action="install", id="skill-1", version="1"))["data"]
     result = adapter.confirm(_confirmation(review))
     assert result["error"]["code"] == "acknowledgement_required"
-    assert not service.installed.pending_operations() and not adapter.mutations.calls
+    assert not service.installed.pending_operations()
 
 
 @pytest.mark.parametrize("values", [
     {"action": None}, {"acknowledgements": None}, {"acknowledgements": [True]},
-    {"admission": {"expected_path_revision": True}},
-    {"admission": {"generation": 17}}, {"admission": {"surprise": "unknown"}},
 ])
 def test_confirm_shape_rejected_before_opening_services(reviews, values):
     adapter, _service, _reviewer, _host, _client, _clock = reviews
     review = adapter.review(request(action="install", id="skill-1", version="1"))["data"]
     message = _confirmation(review)
-    if isinstance(values.get("admission"), dict):
-        values = {"admission": {**message["admission"], **values["admission"]}}
     message.update(values)
 
     def forbidden():
@@ -185,17 +169,6 @@ def test_changed_managed_bytes_map_to_safe_review_changed(reviews):
         assert "private" not in response["error"]["message"]
 
 
-def test_unknown_and_foreign_operations_are_indistinguishable_not_found(reviews):
-    adapter, service, _reviewer, _host, _client, _clock = reviews
-    missing = adapter.operation(request(operation_id="unknown_operation_00001"))
-    foreign = service.installed.begin("install", "skill-1", {
-        "owner": {**service.native_owner(), "account_id": "another-owner"},
-    })
-    before = service.installed.operation(foreign)
-    assert adapter.operation(request(operation_id=foreign)) == missing
-    assert missing["error"]["code"] == "not_found"
-    assert service.installed.operation(foreign) == before
-    assert "another-owner" not in str(missing)
 
 
 def test_projection_normalizes_host_allow_verdict_to_catalog_safe():

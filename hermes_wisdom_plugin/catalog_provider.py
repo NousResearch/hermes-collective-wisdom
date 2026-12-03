@@ -3,19 +3,17 @@
 # pylint: disable=unidiomatic-typecheck,protected-access
 from __future__ import annotations
 
-from .catalog_mutations import CatalogMutation
+from .catalog_provenance import bind
 from .catalog_reviews import CatalogReviews
-from .errors import WisdomNotFound, WisdomValidationError
+from .errors import WisdomValidationError
 from .setup_lock import managed_operation_guard
-from .skill_catalog import endpoint, digest, _ID
+from .skill_catalog import OutcomeUnknown, endpoint, digest, expected_failure, _ID
 
 
 class CatalogProvider(CatalogReviews):
     """Bind catalog confirmation to the existing durable Wisdom executor."""
 
-    def __init__(self, *args, mutations=None, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.mutations = mutations
+    get_config = None  # the registering context's plugin settings reader
 
     @endpoint("ids", "cursor")
     def check(self, request):
@@ -56,16 +54,7 @@ class CatalogProvider(CatalogReviews):
                               "installation_revision": local["installation_revision"]})
             return self._page(request, scope, items)
 
-    @endpoint("operation_id")
-    def operation(self, request):
-        """Read retained owner-bound operation data without network retry or effects."""
-        with self.opened() as (service, owner):
-            row = service.installed.operation(request["operation_id"])
-            if row is None or row["payload"].get("owner") != owner:
-                raise WisdomNotFound("unknown operation")
-            return self.project_operation(service, row)
-
-    @endpoint("action", "id", "review_token", "acknowledgements", "admission")
+    @endpoint("action", "id", "review_token", "acknowledgements")
     def confirm(self, request):  # pylint: disable=too-many-locals,too-many-return-statements
         """Replay terminal authority first; otherwise consume exactly one native receipt."""
         with self.opened() as (service, _owner):
@@ -77,43 +66,40 @@ class CatalogProvider(CatalogReviews):
             with managed_operation_guard(service.installed.root,
                                          "catalog-confirm:" + request["id"], wait=True):
                 receipts = self.receipts(service, record["action"])
-                plan, native = receipts._read(record["native_receipt_id"])
+                _plan, native = receipts._read(record["native_receipt_id"])
                 row = service.installed.operation(native["operation_id"]) \
                     if native.get("operation_id") else None
                 if row is not None and row["status"] == "done":
                     return self.project_operation(service, row)
-                if row is None:
-                    refused = self.authorize(service, record, request["acknowledgements"])
-                    if refused is not None:
-                        raise WisdomValidationError(refused["error"]["message"],
-                                                    code=refused["error"]["code"])
-                admission = request.get("admission")
-                if (self.mutations is None or not isinstance(admission, dict)
-                        or admission.get("review_id") != review["review_id"]
-                        or admission.get("generation") != request["context"]["generation"]
-                        or admission.get("expected_installation_revision")
-                        != review["installation_revision"]):
-                    raise WisdomValidationError("This review has no current admission.",
-                                                code="ownership_conflict")
-                action = record["action"]
-                executor = (service._update_services()[1] if action == "update"
-                            else service._installation_services()[1])
-                # A done row returned above, so a row here is a durable pending operation
-                # that core re-admitted as recovery; it must take the journal recovery hold.
-                executor.catalog = CatalogMutation(self.mutations, admission, action,
-                                                   review["identifier"], plan, self.host,
-                                                   recovery=row is not None)
+                refused = self.authorize(service, record, request["acknowledgements"])
+                if refused is not None:
+                    raise WisdomValidationError(refused["error"]["message"],
+                                                code=refused["error"]["code"])
                 receipt = record["native_receipt_id"]
-                if action == "uninstall":
-                    executor.uninstall_reviewed(receipt, receipts=receipts)
-                elif action == "install":
-                    executor.apply(receipt, accept_partial=any(
-                        finding["category"] == "compatibility"
-                        and finding["acknowledgement_required"]
-                        and finding["id"] in request["acknowledgements"]
-                        for finding in review["scan"]["findings"]))
-                else:
-                    executor.apply(receipt)
+                try:
+                    self._dispatch(service, record, request["acknowledgements"], receipts)
+                except Exception as exc:
+                    # An unexpected failure once the native journal exists may follow effects.
+                    if not expected_failure(exc) and receipts._read(receipt)[1].get(
+                            "operation_id"):
+                        raise OutcomeUnknown() from exc
+                    raise
                 _plan, native = receipts._read(receipt)
                 return self.project_operation(service, service.installed.operation(
                     native["operation_id"]))
+
+    def _dispatch(self, service, record, acknowledgements, receipts):
+        """Run the same native executor the reviewed receipt belongs to."""
+        action, receipt = record["action"], record["native_receipt_id"]
+        executor = (service._update_services()[1] if action == "update"
+                    else service._installation_services()[1])
+        bind(executor, self.plugin_key, self.get_config)
+        if action == "uninstall":
+            executor.uninstall_reviewed(receipt, receipts=receipts)
+        elif action == "install":
+            executor.apply(receipt, accept_partial=any(
+                finding["category"] == "compatibility" and finding["acknowledgement_required"]
+                and finding["id"] in acknowledgements
+                for finding in record["review"]["scan"]["findings"]))
+        else:
+            executor.apply(receipt)
