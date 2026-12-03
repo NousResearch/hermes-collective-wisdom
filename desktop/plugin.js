@@ -1343,8 +1343,7 @@ function InCardShare({ busy, card, client, freshView, lifecycle, onDone, onFindi
     })
   }, async result => {
     const shared = sharedMessage(result, name)
-    if (shared) host.notify({ kind: 'success', message: shared })
-    await onDone()
+    try { await onDone() } finally { if (shared) host.notify({ kind: 'success', message: shared }) }
   }, 'Publication was not completed', error => {
     setAccepted(false)
     if (!error?.stale) { review.refetch(); onDone() }
@@ -1423,6 +1422,7 @@ function ShareSuggestionCard({ attrs, client, sessionId, streaming }) {
   tracker.mounted = true
   const lifecycle = { ...lifecycleFor({ connectionId, profile }, gateway, 0, tracker), mounted: () => tracker.mounted }
   useEffect(() => () => { tracker.mounted = false }, [tracker])
+  const queryClient = useQueryClient()
   const [answered, setAnswered] = useState(null)
   // Attributes are model output: only an id of the shape the backend issues is used. Hosts before
   // the owning-chat prop omit sessionId; the focused chat is used and the backend still refuses
@@ -1447,9 +1447,19 @@ function ShareSuggestionCard({ attrs, client, sessionId, streaming }) {
   const [failed, setFailed] = useState(false)
   const choose = useCurrentMutation(client, lifecycle, async choice => client.rest(`/suggestions/${encodeURIComponent(id)}/choice`, {
     method: 'POST', body: requestBody(await freshView(), { session_id: session, choice })
-  }), value => { setFailed(false); setAnswered({ key: lifecycle.key, value }) }, CHOICE_FAILED, () => { setFailed(true); card.refetch() })
+  }), value => {
+    setFailed(false)
+    queryClient.setQueryData(key, value)
+    setAnswered({ key: lifecycle.key, value })
+  }, CHOICE_FAILED, () => { setFailed(true); card.refetch() })
   // After a share or a failed one, the server's card says how it ended (reloads see the same).
-  const reread = async () => { setAnswered(null); await card.refetch() }
+  // Keep the current in-card state mounted until refetch resolves so it never flashes back to pending.
+  const reread = async () => {
+    const readKey = lifecycle.key
+    const next = await card.refetch()
+    if (next?.data) setAnswered({ key: readKey, value: next.data })
+    else setAnswered(null)
+  }
   if (!ready) return null
   // Unknown here, another chat's or no longer current: the messaging cards' stale-control line.
   if (card.error) return jsx('p', { className: 'text-xs text-(--ui-text-secondary)', children: isUnavailable(card.error) ? UNAVAILABLE_MESSAGE : STALE_CONTROL_MESSAGE })
