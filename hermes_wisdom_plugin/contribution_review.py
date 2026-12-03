@@ -850,12 +850,14 @@ class ContributionReviewer:  # pylint: disable=too-few-public-methods
             if source_fingerprint(source) != source_hash:
                 raise WisdomConflict("source changed during preparation")
             self._assert_owner(expected_owner, may_apply)
+            from .share_sources import skill_category  # pylint: disable=import-outside-toplevel
             draft = {
                 "id": existing["id"] if existing else f"local:{skill_id}:{uuid.uuid4().hex}",
                 "skill_id": skill_id,
                 "slug": skill_name,
                 "source_path": str(source),
                 "source_hash": source_hash,
+                "category": skill_category(source, self.host),
                 "overlay_path": str(package.overlay),
                 "draft_commit": package.commit,
                 "state": "prepared",

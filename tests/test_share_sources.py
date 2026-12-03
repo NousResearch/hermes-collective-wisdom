@@ -8,6 +8,7 @@ from test_contribution_review import reviewer
 from hermes_wisdom_plugin.errors import WisdomNotFound
 from hermes_wisdom_plugin.install_host import InstallationHost
 from hermes_wisdom_plugin.package import PackagePolicyError, SkillRefusal
+from hermes_wisdom_plugin.share_sources import skill_category
 
 
 def _skill(root, relative, name="reviewed-skill"):
@@ -185,3 +186,16 @@ def test_host_root_discovery_refuses_profile_change(tmp_path, monkeypatch):
         get_hermes_home=lambda: tmp_path / "other"))
     with pytest.raises(PackagePolicyError, match="profile changed"):
         host.skill_search_roots()
+
+
+def test_skill_category_is_the_folder_under_the_owning_skills_root(tmp_path):
+    local, external = tmp_path / "skills", tmp_path / "team-skills"
+    host = SimpleNamespace(skills_root=local,
+                           skill_search_roots=lambda: [(1, local), (2, external)])
+    for folder in (local / "research" / "competitor-teardown", local / "top-level",
+                   external / "sales" / "call-notes"):
+        folder.mkdir(parents=True)
+    assert skill_category(local / "research" / "competitor-teardown", host) == "research"
+    assert skill_category(external / "sales" / "call-notes", host) == "sales"
+    assert skill_category(local / "top-level", host) is None
+    assert skill_category(tmp_path / "elsewhere", host) is None

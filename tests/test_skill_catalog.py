@@ -35,6 +35,7 @@ def catalog(tmp_path):
         profile=("default", tmp_path), native_owner=lambda: dict(owner), installed=store,
         search_skills=lambda query: [row for row in rows if query in row["slug"]],
         check_owner=lambda: None, list_skills=lambda: {"skills": rows}, executor=executor,
+        may_publish=lambda: True,
     )
 
     @contextmanager
@@ -69,6 +70,26 @@ def test_search_maps_existing_catalog_and_pages_past_twenty(catalog):
     assert row["identifier"] == provider.source + ":skill-0"
     assert row["repo"] is row["path"] is None and row["trust_level"] == "community"
     assert len(closed) == 3
+
+
+def test_rows_carry_team_usage_and_gateway_category(catalog):
+    provider, _service, rows, _target, _closed = catalog
+    rows[0].update(install_count=7, category="devops")
+    rows[1].update(install_count=7, usage_30d=12, category="x" * 65)
+    rows[2].update(install_count=True, category="line\nbreak")
+    first, second, third = provider.search(request(query="", limit=3))["data"]["items"]
+    assert (first["usage"], first["category"]) == (7, "devops")
+    assert (second["usage"], second["category"]) == (12, None)
+    assert (third["usage"], third["category"]) == (None, None)
+    assert "share" not in first["provider"]["actions"]
+
+
+def test_ready_source_offers_share_only_with_share_authority(catalog):
+    provider, service, _rows, _target, _closed = catalog
+    assert provider.availability(request())["data"] == {
+        "state": "ready", "message": "", "shares": True}
+    service.may_publish = lambda: False
+    assert provider.availability(request())["data"]["shares"] is False
 
 
 def test_search_cursor_is_bound_to_query_and_owner(catalog):

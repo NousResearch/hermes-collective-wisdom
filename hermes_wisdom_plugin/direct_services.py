@@ -485,6 +485,7 @@ class DirectState:
                 "phase": "intent", "created_at": now, "updated_at": now,
             }
             review["consumed_at"] = now
+            review["started_operation_id"] = operation_id
             return operation_id
 
     def consume_publication_review(
@@ -508,6 +509,7 @@ class DirectState:
                 raise WisdomConflict("Publication operation is not awaiting review")
             now = _now()
             review["consumed_at"] = now
+            review["started_operation_id"] = operation_id
             operation.update({
                 "policy": copy.deepcopy(review["policy"]), "phase": phase,
                 "resume_phase": None, "requested_action": requested_action,
@@ -520,6 +522,12 @@ class DirectState:
 
     def publication(self, operation_id: str) -> dict[str, Any] | None:
         return copy.deepcopy(self._load()["publications"].get(operation_id))
+
+    def publication_for_receipt(self, receipt: str) -> str | None:
+        """The operation a receipt started or resumed; a superseded receipt names none."""
+        row = self._load()["publication_reviews"].get(receipt)
+        operation_id = row.get("started_operation_id") if isinstance(row, dict) else None
+        return operation_id if isinstance(operation_id, str) and operation_id else None
 
     def published_for_source(
         self, owner: dict[str, str], source: Path, source_hash: str,
@@ -1380,6 +1388,8 @@ class PublicationService:  # pylint: disable=too-many-public-methods
             "description_hash": author_description_hash(draft["description"]),
             "manifest_hash": sha256_address(manifest_bytes),
         }
+        if draft.get("category"):
+            request["category"] = draft["category"]
         return dict(objects.objects), request
 
     def _operation_snapshot(self, operation: dict[str, Any]) -> dict[str, Any]:

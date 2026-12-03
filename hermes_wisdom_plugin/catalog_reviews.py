@@ -185,6 +185,8 @@ class CatalogReviews(WisdomCatalog):
     def review(self, request):
         """Build a native exact-byte review, then bind its entire JSON and generic findings."""
         action = request.get("action")
+        if action == "share":
+            return self._review_share(request)
         if action not in {"install", "update", "uninstall"}:
             raise WisdomValidationError("invalid action")
         version = request.get("version")
@@ -257,6 +259,10 @@ class CatalogReviews(WisdomCatalog):
                 "implementation_revision": self.implementation_revision,
             })
         return review
+
+    def _review_share(self, request):
+        """Only ``CatalogProvider`` shares; this review adapter alone has no share path."""
+        raise WisdomValidationError("invalid action")
 
     def record(self, service, token):
         """Read exact owner/implementation authority without enforcing fresh-action expiry."""

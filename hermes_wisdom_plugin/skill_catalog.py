@@ -90,6 +90,24 @@ def _failure_for(exc):
     return failure("provider_error", "Couldn't read the team library. Please try again.")
 
 
+def _usage(row):
+    """Team usage for "most used": a 30-day count when Gateway reports one, else installs."""
+    for key in ("usage_30d", "install_count"):
+        value = row.get(key)
+        if type(value) is int and 0 <= value <= 9007199254740991:
+            return value
+    return None
+
+
+def _category(row):
+    """Gateway's optional category label, only when it is displayable as sent."""
+    value = row.get("category")
+    if (type(value) is not str or not 1 <= len(value) <= 64
+            or any(ord(char) < 32 or 127 <= ord(char) < 160 for char in value)):
+        return None
+    return value
+
+
 def endpoint(*fields):
     """Validate the consumed request before any scoped service or credential read."""
     def decorate(method):
@@ -174,11 +192,15 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
 
     @endpoint()
     def availability(self, _request):
-        """Known ineligibility is hidden; failure is never a flag-off inference."""
+        """Known ineligibility is hidden; failure is never a flag-off inference.
+
+        ``shares`` says this source accepts the profile's own skills: the enrolled
+        account holds the same share authority ``hermes wisdom share`` requires.
+        """
         try:
             with self.opened() as (service, _owner):
                 service.list_skills()
-                return {"state": "ready", "message": ""}
+                return {"state": "ready", "message": "", "shares": service.may_publish()}
         except WisdomAuthError:
             return {"state": "hidden", "message": ""}
         except WisdomValidationError as exc:
@@ -231,6 +253,7 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
             "description": row.get("author_description") or "", "source": self.source,
             "identifier": self.source + ":" + skill_id, "trust_level": "community",
             "repo": None, "path": None, "tags": list(row.get("tags") or []),
+            "category": _category(row), "usage": _usage(row),
             "provider": {"id": self.name, "plugin_id": self.plugin_key, "label": self.label,
                          "version": str(version) if version is not None else None,
                          "author": row.get("created_by_display_name") or row.get("author_name"),

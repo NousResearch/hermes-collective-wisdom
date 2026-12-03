@@ -197,6 +197,21 @@ def _owned_sources(
         yield tier_of[owner], owner, source, skill_md
 
 
+def skill_category(source: Path, host: Any) -> str | None:
+    """Hermes's category for a skill folder: the first folder under the skills root that holds it
+    when it is nested (``<root>/<category>/<skill>``), as Hermes ``_get_category_from_path``
+    derives it; None for a top-level skill or one outside every root. Discovery metadata only."""
+    discover = getattr(host, "skill_search_roots", None)
+    roots = discover() if callable(discover) else [(1, Path(host.skills_root))]
+    folder = Path(source).resolve()
+    resolved = [Path(root).resolve() for _tier, root in roots]
+    owners = [root for root in resolved if folder.is_relative_to(root)]
+    if not owners:
+        return None
+    parts = folder.relative_to(max(owners, key=lambda root: len(root.parts))).parts
+    return parts[0] if len(parts) >= 2 else None
+
+
 class ShareSources:
     """Resolve share names with core precedence, refusing same-tier ambiguity."""
 

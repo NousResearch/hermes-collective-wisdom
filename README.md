@@ -13,7 +13,7 @@ You stay in control at every step:
 - Installing the plugin uploads nothing and enrolls nothing.
 - Every share is one review of the exact files that will be published.
 - Every install is one exact version, and declared setup commands never run without a separate approval.
-- Nothing leaves your machine in the background: a share suggestion is a local review you can decline, and sharing, installing and enrolling each wait for your explicit approval.
+- Nothing leaves your machine in the background unless you turn on team usage counts: a share suggestion is a local review you can decline, and sharing, installing and enrolling each wait for your explicit approval.
 
 ## Requirements
 
@@ -90,6 +90,12 @@ On a Hermes host with the experimental skill-catalog API, granting `skills.catal
 Search and preview read the same team library as `hermes wisdom browse`. Install, update and
 uninstall use Wisdom's exact-version reviews, scanner acknowledgements and durable receipts,
 not the Skills Hub installer. Setup commands remain a separate approval.
+
+Your own skills can be shared to Team from the same screen. The share review is the one
+`hermes wisdom share` shows: the version, every file and the local checks, with scanner warnings to
+acknowledge. Confirming submits exactly the reviewed package once; confirming the same review again
+reports its result instead of sharing twice. Team rows carry the team's usage (installs, or 30-day
+use when the service reports it) and the service's category, for the Skills filters and sorting.
 
 A signed-out account, personal account or team without access has no Team source. A Gateway
 outage is shown as unavailable, not an empty library. Older hosts, or hosts where the capability
@@ -306,6 +312,7 @@ In scripts, `--yes` confirms a share; scanner warnings additionally need `--acce
 | `plugins.entries.collective-wisdom.settings.auto_suggest_daily_limit` | `1` | Suggestions shown per profile per day; `0` stops them. |
 | `plugins.entries.collective-wisdom.settings.catalog.local_edits` | `allow` | `refuse` makes installed Team skills read-only to local edits; use the catalog's update or uninstall. Applies to new installs and updates, and to existing installs the next time the plugin loads. |
 | `plugins.entries.collective-wisdom.settings.qualification.allow_model_review` | unset | Set to `false` to stop share from sending a skill's `SKILL.md` to your model to propose a missing or too-long name or description. Unset allows it. |
+| `plugins.entries.collective-wisdom.settings.usage_reporting` | `false` | Set to `true` to report how often you use skills installed from your team (see [Privacy and data use](#privacy-and-data-use)). Takes effect in the next Hermes session; setting it back to `false` stops reporting at once. |
 
 ```bash
 hermes config set plugins.entries.collective-wisdom.allow_gateway_injection false   # opt out
@@ -356,10 +363,16 @@ Scripts in a package are never run during sharing, review or install.
   [Configuration](#configuration)) and uses your existing Nous sign-in. It asks for no other
   credentials.
 - **What leaves your machine:** only what you approve: the package files and description of a skill
-  you share, its compatibility metadata, and the record of which skills you installed through
-  Collective Wisdom.
+  you share, its compatibility metadata, the record of which skills you installed through
+  Collective Wisdom and, only if you turn on `usage_reporting`, daily usage counts of those
+  installed team skills.
 - **What stays local:** usage signals for your skills, read from Hermes's own skill usage records,
-  stay on your profile. `top` reads them locally.
+  stay on your profile. `top` reads them locally. Your own skills' names, files and usage are
+  never reported.
+- **Team usage counts (opt-in, off by default):** with `usage_reporting` on, each time Hermes loads
+  a skill you installed from your team, Collective Wisdom counts it locally and sends, in the
+  background, that skill's published ID, installed version hash, the day and the day's count, so
+  your team can see which shared skills are used.
 - **Models:** `/wisdom share-suggest` sends the names, descriptions and usage counts of up to 30 of
   your skills to the model of the conversation you run it in, and that model may read those skills'
   files. When a skill you share has a name or description that cannot be shared as written, share
@@ -371,9 +384,10 @@ Scripts in a package are never run during sharing, review or install.
   descriptions and usage counts of up to three of your skills and can call only the suggestion tool;
   on Hermes releases without session forks, one skill's name, description and usage counts go to
   that model as a side question. No other command calls a model.
-- **No background activity:** there is no telemetry, no polling and no background process. The plugin
-  acts when you run a Collective Wisdom command, and, for suggestions from Hermes, after a turn of
-  your own attended session.
+- **No background activity:** there is no polling and no background process, and no telemetry
+  unless you turn on `usage_reporting`. The plugin acts when you run a Collective Wisdom command,
+  for suggestions from Hermes after a turn of your own attended session, and, with team usage
+  counts on, after Hermes loads one of your installed team skills.
 
 ## Troubleshooting
 

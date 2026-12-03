@@ -271,6 +271,17 @@ def _register_auto_suggest(ctx, runtime, profile, scope, config_value) -> None:
         ))
 
 
+def _register_usage_reporting(ctx, runtime, scope, config_value) -> None:
+    """Team usage counts register only after the owner opted in; off by default."""
+    from .usage_reporting import SETTING, UsageReporter  # pylint: disable=import-outside-toplevel
+
+    if "on_skill_lifecycle" not in scope.hooks or config_value(SETTING, False) is not True:
+        return
+    runtime.usage_reporter = UsageReporter(runtime, config_value)
+    runtime.registrations.append(ctx.register_hook(
+        "on_skill_lifecycle", runtime.usage_reporter.on_skill_lifecycle))
+
+
 def register(ctx: Any) -> None:
     """Register lazily, including when signed out; start no background work."""
     from .commands import build_parser  # pylint: disable=import-outside-toplevel
@@ -338,6 +349,8 @@ def register(ctx: Any) -> None:
             offer_turns.clear()
         if runtime.auto_suggest is not None:
             runtime.auto_suggest.close()
+        if runtime.usage_reporter is not None:
+            runtime.usage_reporter.close()
         lifecycle.close()
         runtime.close()
 
@@ -358,6 +371,7 @@ def register(ctx: Any) -> None:
         ctx, runtime, tuple(name for name in scope.model_tools if name != AUTO_SUGGEST_TOOL),
     ))
     _register_auto_suggest(ctx, runtime, profile, scope, config_value)
+    _register_usage_reporting(ctx, runtime, scope, config_value)
     runtime.registrations.append(ctx.register_cli_command(
         "wisdom", "Share and install team skills", build_parser, runtime.cli
     ))

@@ -12,7 +12,8 @@ _FINDING = re.compile(r"[A-Za-z0-9][A-Za-z0-9._~-]{0,191}", re.ASCII)
 
 def validate_effect(request, fields):
     """Reject malformed authority before opening any scoped service."""
-    if "action" in fields and request.get("action") not in {"install", "update", "uninstall"}:
+    if "action" in fields and request.get("action") not in {
+            "install", "update", "uninstall", "share"}:
         raise WisdomValidationError("invalid action")
     version = request.get("version")
     if "version" in fields and version is not None and (

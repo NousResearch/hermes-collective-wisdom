@@ -1233,6 +1233,31 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
 
         return self._publication_service().status(operation_id)
 
+    def publication_for_receipt(self, receipt: str) -> str | None:
+        """The publication operation one review receipt started or resumed, if any."""
+
+        self._installation_owner()
+        assert self._direct_state is not None
+        return self._direct_state.publication_for_receipt(receipt)
+
+    def may_publish(self) -> bool:
+        """Whether the current account holds share authority; credential-scope check only."""
+
+        try:
+            self._publish_credentials()
+        except WisdomAuthError:
+            return False
+        return True
+
+    def record_team_usage(self, rows: list[dict[str, Any]]) -> None:
+        """Upsert opt-in daily load counts of published team skills for this account."""
+
+        owner = self._installation_owner()
+        assert self.client is not None
+        self.client.record_invocations(rows)
+        if owner != self._installation_owner():
+            raise WisdomAuthError("Collective Wisdom usage owner changed")
+
     def publication_reopen(
         self, operation_id, *, may_apply: Callable[[], bool] | None = None,
     ):
@@ -1846,6 +1871,8 @@ class CommandRuntime:  # pylint: disable=too-many-instance-attributes
         self.registrations = []
         # Set by register() only on a host that supports automatic suggestions.
         self.auto_suggest: Any = None
+        # Set by register() only when the owner opted in to team usage reporting.
+        self.usage_reporter: Any = None
         self.native = NativeSurfaceRuntime(
             self.root, profile[0], self._service, llm, spawn_task,
             installed_state=state,

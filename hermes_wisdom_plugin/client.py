@@ -197,6 +197,12 @@ class AgentLedPolicyResponse(WireModel):
     updated_by_user_id: str | None
 
 
+class InvocationUpsertResponse(WireModel):
+    """Gateway acknowledgement of opt-in daily invocation rows."""
+
+    accepted: int = Field(ge=0)
+
+
 class WisdomSuppression(WireModel):
     key: str = Field(pattern=r"^sha256:[a-f0-9]{64}$")
     suppress_until: str
@@ -610,6 +616,20 @@ class WisdomClient:
             raise WisdomError("Publication policy does not match the active organization")
         return result
 
+    def record_invocations(self, rows: list[dict[str, Any]]) -> InvocationUpsertResponse:
+        """Upsert per-skill per-UTC-day load counts; the token subject is the user.
+
+        Rows name only published team skills (canonical id and published content
+        hash). A repeated (skill_key, day) replaces the earlier count.
+        """
+
+        if not 1 <= len(rows) <= 500:
+            raise WisdomValidationError("Expected 1 to 500 invocation rows")
+        return self._request(
+            "agent-led/invocations", model=InvocationUpsertResponse, method="POST",
+            json_body={"invocations": rows},
+        )
+
     def _preference_org(self, response):
         if response.org_id != self.expected_organization_id:
             raise WisdomError("Preference does not match the active organization")
@@ -687,6 +707,7 @@ class WisdomClient:
         description_hash: str,
         manifest_hash: str,
         professionalism_review: dict[str, Any] | None = None,
+        category: str | None = None,
     ) -> Draft:
         """Submit owner-private bytes for authoritative Gateway vetting."""
 
@@ -697,6 +718,11 @@ class WisdomClient:
             "content_hash": content_hash,
             "author_description": description,
         }
+        # The local skill's Hermes category, for the team library's grouping. Gateway normalizes it
+        # and keeps a skill's previous category when a draft carries none. Needs a Gateway whose
+        # WisdomDraftSubmitRequest accepts ``category`` (CONTRACT_PIN after the category change).
+        if category:
+            payload["category"] = category
         if professionalism_review is not None:
             payload["professionalism_review"] = professionalism_review
         return self._request(

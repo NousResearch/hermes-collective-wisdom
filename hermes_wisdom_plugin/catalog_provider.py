@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from .catalog_provenance import bind
 from .catalog_reviews import CatalogReviews
+from .catalog_share import confirm_share, review_share
 from .errors import WisdomValidationError
 from .setup_lock import managed_operation_guard
 from .skill_catalog import OutcomeUnknown, endpoint, digest, expected_failure, _ID
@@ -54,6 +55,13 @@ class CatalogProvider(CatalogReviews):
                               "installation_revision": local["installation_revision"]})
             return self._page(request, scope, items)
 
+    def _review_share(self, request):
+        """The profile's own skill, by its local name, through the existing share pipeline."""
+        if request.get("version") is not None:
+            raise WisdomValidationError("share cannot select a version")
+        with self.opened() as (service, owner):
+            return review_share(self, service, owner, request["id"])
+
     @endpoint("action", "id", "review_token", "acknowledgements")
     def confirm(self, request):  # pylint: disable=too-many-locals,too-many-return-statements
         """Replay terminal authority first; otherwise consume exactly one native receipt."""
@@ -63,6 +71,8 @@ class CatalogProvider(CatalogReviews):
             if (request["action"] != review["action"]
                     or self.source + ":" + request["id"] != review["identifier"]):
                 raise WisdomValidationError("confirmation identity changed")
+            if record["action"] == "share":
+                return confirm_share(self, service, record, request)
             with managed_operation_guard(service.installed.root,
                                          "catalog-confirm:" + request["id"], wait=True):
                 receipts = self.receipts(service, record["action"])

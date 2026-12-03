@@ -57,6 +57,9 @@ then settles pending with `outcome: null` and the local installation revision. G
 terminal settlement happen outside the hold; retained terminal wire results precede receipt
 completion and support read-only replay after target reuse.
 
+`catalog_share.py` maps the share action onto the existing publication review receipt and
+submission; it reserves no target, and a confirm replay reads the operation its receipt started.
+
 Installed projection never claims an author's publication-only source. After disable, matching
 installed trees can be reclaimed on re-enable, while edited/replaced trees remain local. Catalog
 updates refuse local edits without writing a second preservation target. No Hub install bundle,

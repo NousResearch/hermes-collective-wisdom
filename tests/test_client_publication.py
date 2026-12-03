@@ -286,3 +286,44 @@ def test_private_object_upload_uses_owner_scoped_raw_multipart_and_is_idempotent
     session.response = Response(200, {"drafts": []})
     assert value.list_drafts() == []
     assert session.calls[-1][2]["timeout"] == timeout
+
+
+def test_team_usage_upserts_daily_rows_with_read_scope():
+    calls = []
+    session = Session(Response(200, {"accepted": 1}))
+    value = WisdomClient(credentials(calls, "read"), "org-1", session=session,
+                         publish_credential_provider=credentials(calls, "publish"))
+    row = {"skill_key": "skill-1", "day": "2026-12-03", "count": 4,
+           "content_hash": "sha256:" + "2" * 64}
+
+    assert value.record_invocations([row]).accepted == 1
+
+    method, url, options = session.calls[0]
+    assert (method, url) == (
+        "POST", "https://gateway.example/v1/sync/wisdom/agent-led/invocations")
+    assert options["json"] == {"invocations": [row]}
+    assert calls == ["read"]
+    with pytest.raises(WisdomValidationError):
+        value.record_invocations([])
+    with pytest.raises(WisdomValidationError):
+        value.record_invocations([row] * 501)
+    assert len(session.calls) == 1
+
+
+def test_draft_submission_sends_the_skill_category_only_when_known():
+    calls = []
+    session = Session(Response(201, {"draft": draft_body()}))
+    value = WisdomClient(
+        credentials(calls, "read"), "org-1", session=session,
+        publish_credential_provider=credentials(calls, "publish"),
+    )
+    fields = {
+        "slug": "reviewed-skill", "commit": "sha256:" + "1" * 64,
+        "content_hash": "sha256:" + "2" * 64, "description": "Description.",
+        "description_hash": "sha256:" + "3" * 64, "manifest_hash": "sha256:" + "4" * 64,
+    }
+    value.submit_draft(**fields, category="research")
+    value.submit_draft(**fields)
+    first, second = (call[2]["json"] for call in session.calls)
+    assert first["category"] == "research"
+    assert "category" not in second

@@ -41,6 +41,24 @@ Gateway reconciliation runs after the writer hold is released. Pending outcomes 
 revision and no terminal outcome, and completed operations replay without touching reused paths.
 Native Wisdom effects enter the same facade when available.
 
+Search and inspect rows carry `usage` (Gateway's `usage_30d` when present, else the skill's team
+`install_count`) and `category` (Gateway's optional `category`, else null). Rows never offer
+`share`.
+
+Availability reports `shares: true` when the enrolled account holds the `wisdom:publish` scope that
+`hermes wisdom share` requires. Review/confirm with `action: "share"` and the local skill name as
+`id` (`catalog_share.py`) run the existing share pipeline: owner-private preparation, the exact
+publication receipt with local scan and current policy, then submission with exact publication proof
+and author-source registration. The receipt pre-binds scanner warnings, so confirm first requires
+the generic acknowledgements to equal the reviewed finding ids. A review that cannot be confirmed
+(copy that cannot be shared, a blocked or unavailable local check, an already shared or unfinished
+share) carries no token and stores nothing. Confirm records which publication operation its receipt
+started; a retried or lost confirm reads that operation instead of submitting again. A Gateway
+advisory leaves the operation pending, and the next share review finishes it by acknowledging the
+Gateway's findings. A share sends the local skill's Hermes category (its folder under the
+skills root when nested, as Hermes derives it) with the draft. Gateway stores it on the skill;
+a Gateway without category support rejects the field, so it must be deployed first.
+
 Known ineligibility hides the source; Gateway failure reports unavailable. Disable makes installs
 ordinary local skills. Re-enable claims only unchanged owned trees, leaving edited copies, missing
 trees and replacements alone. Author-source enrollment is metadata-only, not a catalog claim.
@@ -54,6 +72,20 @@ regardless of whether their files remain on disk. The current enrollment cannot 
 or uninstall them, and its installed listing excludes them. Existing files are not removed and
 may still load as local skills. Adoption or reconciliation of prior-enrollment records is not
 supported.
+
+## Opt-in team usage reporting
+
+`usage_reporting.py`, off by default. Only when the plugin setting `usage_reporting` is true at
+load (and the release scope provides `on_skill_lifecycle`) does an `on_skill_lifecycle` hook
+register; it rechecks the setting on every call. A `loaded` fact is counted in memory on the turn's
+thread. A background thread resolves the name through Hermes's own skill lookup, keeps only loads
+of active Wisdom installs (an author's published source is excluded), and adds them to per-owner
+UTC-day counts in plugin state (`wisdom-usage-reports`). At most every ten minutes it upserts the
+changed days to `POST /v1/sync/wisdom/agent-led/invocations` as
+`{skill_key, day, count, content_hash}`, the canonical skill id and installed content hash. Gateway
+replaces a repeated `(skill_key, day)`, so a resend cannot double count. Rows Gateway refuses for a
+skill (404 for an unpublished or taken-down reference, or 400) are dropped; other failures keep the
+counts for a later upload. Local skill names, paths, contents and usage are never stored or sent.
 
 ## Supported workflows
 
