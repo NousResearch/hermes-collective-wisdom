@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, cast
 
+from .catalog_deadline import check as deadline_check
 from .catalog_table import newest_first
 from .errors import WisdomNotFound, WisdomValidationError
 from .portal_urls import portal_skill_url
@@ -61,6 +62,7 @@ class Discovery:
     def _response(self, operation: Callable[[], Any]) -> Any:
         """Check the bound owner on both sides of every client operation."""
 
+        deadline_check()
         self._check_owner()
         try:
             return operation()

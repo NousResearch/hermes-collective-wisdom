@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import os
+from pathlib import Path
 
 from .errors import WisdomConflict
 from .install_receipts import InstallReceipts
@@ -64,6 +65,29 @@ class UninstallReviewer:  # pylint: disable=too-few-public-methods
             "files": [{"path": path, "size": (target / path).stat().st_size}
                       for path in snapshot or {}],
         })
+
+    def bind_pending(self, operation, trash):
+        """Give a receipt-less native removal journal review authority, never a new operation."""
+        owner = self.owner()
+        payload = copy.deepcopy(operation["payload"])
+        if payload.get("owner") != owner or payload.get("receipt") is not None:
+            raise WisdomConflict("pending removal belongs to another review")
+        source = trash if os.path.lexists(trash) else Path(payload["target_path"])
+        snapshot = tree_hashes(source)
+        if snapshot is None and os.path.lexists(source):
+            raise PackagePolicyError("managed uninstall tree is unsafe")
+        plan = self.receipts.create({
+            "skill_id": payload["skill_id"], "slug": payload["slug"],
+            "version": payload["version"], "content_hash": payload["content_hash"],
+            "target_path": payload["target_path"], "local_snapshot": snapshot,
+            "installation": self.store.installation(payload["skill_id"], owner=owner),
+            "files": [{"path": path, "size": (source / path).stat().st_size}
+                      for path in snapshot or {}],
+        })
+        payload["receipt"] = plan["receipt"]
+        self.store.checkpoint(operation["id"], payload=payload)
+        self.receipts.start(plan["receipt"], operation["id"])
+        return plan
 
     def verify(self, plan):
         """Recheck before journaling; callers repeat this inside the mutation permit."""

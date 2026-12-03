@@ -3,14 +3,17 @@
 # pylint: disable=unidiomatic-typecheck,protected-access
 from __future__ import annotations
 
+from .catalog_provenance import bind
 from .catalog_reviews import CatalogReviews
 from .errors import WisdomValidationError
 from .setup_lock import managed_operation_guard
-from .skill_catalog import endpoint, digest, _ID
+from .skill_catalog import OutcomeUnknown, endpoint, digest, expected_failure, _ID
 
 
 class CatalogProvider(CatalogReviews):
     """Bind catalog confirmation to the existing durable Wisdom executor."""
+
+    get_config = None  # the registering context's plugin settings reader
 
     @endpoint("ids", "cursor")
     def check(self, request):
@@ -72,21 +75,31 @@ class CatalogProvider(CatalogReviews):
                 if refused is not None:
                     raise WisdomValidationError(refused["error"]["message"],
                                                 code=refused["error"]["code"])
-                action = record["action"]
-                executor = (service._update_services()[1] if action == "update"
-                            else service._installation_services()[1])
-                executor.marker_plugin = self.plugin_key
                 receipt = record["native_receipt_id"]
-                if action == "uninstall":
-                    executor.uninstall_reviewed(receipt, receipts=receipts)
-                elif action == "install":
-                    executor.apply(receipt, accept_partial=any(
-                        finding["category"] == "compatibility"
-                        and finding["acknowledgement_required"]
-                        and finding["id"] in request["acknowledgements"]
-                        for finding in review["scan"]["findings"]))
-                else:
-                    executor.apply(receipt)
+                try:
+                    self._dispatch(service, record, request["acknowledgements"], receipts)
+                except Exception as exc:
+                    # An unexpected failure once the native journal exists may follow effects.
+                    if not expected_failure(exc) and receipts._read(receipt)[1].get(
+                            "operation_id"):
+                        raise OutcomeUnknown() from exc
+                    raise
                 _plan, native = receipts._read(receipt)
                 return self.project_operation(service, service.installed.operation(
                     native["operation_id"]))
+
+    def _dispatch(self, service, record, acknowledgements, receipts):
+        """Run the same native executor the reviewed receipt belongs to."""
+        action, receipt = record["action"], record["native_receipt_id"]
+        executor = (service._update_services()[1] if action == "update"
+                    else service._installation_services()[1])
+        bind(executor, self.plugin_key, self.get_config)
+        if action == "uninstall":
+            executor.uninstall_reviewed(receipt, receipts=receipts)
+        elif action == "install":
+            executor.apply(receipt, accept_partial=any(
+                finding["category"] == "compatibility" and finding["acknowledgement_required"]
+                and finding["id"] in acknowledgements
+                for finding in record["review"]["scan"]["findings"]))
+        else:
+            executor.apply(receipt)

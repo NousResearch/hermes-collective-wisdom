@@ -457,7 +457,8 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
 
     def _catalog_executor(self, executor):
         if self.catalog_available():
-            executor.marker_plugin = self.plugin_id
+            from .catalog_provenance import bind  # pylint: disable=import-outside-toplevel
+            bind(executor, self.plugin_id, self._get_config)
 
     def _setup_services(self):
         from .direct_services import SetupService  # pylint: disable=import-outside-toplevel
@@ -2077,7 +2078,8 @@ class CommandRuntime:  # pylint: disable=too-many-instance-attributes
         }}
         request = {"package": str(Path(__file__).resolve().parent), "sys_path": sys.path,
                    "root": str(self.root), "profile": [self.profile[0], str(self.profile[1])],
-                   "binding": binding, "command": parsed, "config": live_config}
+                   "binding": binding, "command": parsed, "config": live_config,
+                   "catalog_enabled": getattr(self, "catalog_enabled", False) is True}
         payload = json.dumps(request)
         environment = os.environ.copy()
         # Host multi-profile callbacks may bind a ContextVar rather than an env
@@ -2140,6 +2142,7 @@ def worker_main(request) -> str:
         state=plugin_state("collective-wisdom"),
         config=request.get("config"),
     )
+    service.catalog_enabled = request.get("catalog_enabled") is True
     try:
         if service.binding() != request["binding"]:
             return _UNAVAILABLE

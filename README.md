@@ -22,7 +22,7 @@ You stay in control at every step:
 - Linux or macOS for installing skills. Windows is not supported for managed skill installation.
 - Native Slack and Telegram cards need the Hermes process. Under `plugins.isolation: host`,
   supported host surfaces may still load, but the optional Slack/Telegram registrations are skipped.
-  The Team Skills catalog also requires a host that provides its registrar and mutation facade.
+  The Team Skills catalog also requires a host that provides the skill-catalog registrar.
 
 ## Install
 
@@ -101,6 +101,10 @@ unchanged trees still matching Wisdom's records; it never deletes or overwrites 
 An author's published source stays an ordinary local row. Catalog updates with local edits are
 refused: archive or rename the edited copy in Skills, then review the update again. The catalog
 does not automatically write a second preservation copy.
+
+Each installed team skill holds a small `.hermes-catalog.json` marker, so Hermes refuses a new local
+skill with the same name even while the team library is offline. Local edits to installed team
+skills are allowed unless `catalog.local_edits` (see Configuration) is `refuse`.
 
 ## What you can do
 
@@ -300,6 +304,7 @@ In scripts, `--yes` confirms a share; scanner warnings additionally need `--acce
 | `auxiliary.hermes_collective_wisdom_share_suggest` | the session's model | The model the session-fork check runs on. Collective Wisdom registers it to inherit `auxiliary.background_review`; set `provider` and `model` here to route the check yourself. |
 | `plugins.entries.collective-wisdom.settings.auto_suggest` | `true` | Set to `false` to stop suggestions from Hermes. |
 | `plugins.entries.collective-wisdom.settings.auto_suggest_daily_limit` | `1` | Suggestions shown per profile per day; `0` stops them. |
+| `plugins.entries.collective-wisdom.settings.catalog.local_edits` | `allow` | `refuse` makes installed Team skills read-only to local edits; use the catalog's update or uninstall. Applies to new installs and updates, and to existing installs the next time the plugin loads. |
 | `plugins.entries.collective-wisdom.settings.qualification.allow_model_review` | unset | Set to `false` to stop share from sending a skill's `SKILL.md` to your model to propose a missing or too-long name or description. Unset allows it. |
 
 ```bash

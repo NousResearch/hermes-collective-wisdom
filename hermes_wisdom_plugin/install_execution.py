@@ -65,6 +65,10 @@ def _install_record(
 class InstallExecutor:
     """Apply reviewed installs through one guarded synchronous operation."""
 
+    # Catalog-capable hosts publish an in-directory provenance marker (catalog_provenance.bind).
+    marker_plugin = None
+    marker_edits = "allow"
+
     def __init__(
         self,
         client: Any,
@@ -249,6 +253,16 @@ class InstallExecutor:
             if isinstance(result, dict):
                 return result
             raise PackagePolicyError("managed installation is already inactive")
+        payload = self._uninstall_payload(skill_id, installation, owner, receipt)
+        operation_id = self.store.begin("uninstall", skill_id, payload, stage="prepared")
+        if uninstall_receipts is not None:
+            uninstall_receipts.start(receipt, operation_id)
+        operation = self.store.operation(operation_id)
+        if operation is None:
+            raise PackagePolicyError("uninstall operation is unavailable")
+        return self._resume_uninstall(operation, payload, may_apply, call_gateway=True)
+
+    def _uninstall_payload(self, skill_id, installation, owner, receipt):
         already_removed = removed_outside_wisdom(self.host, installation, owner)
         target = validate_managed_target(
             self.host, installation, owner, require_tree=not already_removed,
@@ -269,13 +283,7 @@ class InstallExecutor:
         for key in ("manifest_hash", "target_provenance"):
             if key in installation:
                 payload[key] = installation[key]
-        operation_id = self.store.begin("uninstall", skill_id, payload, stage="prepared")
-        if uninstall_receipts is not None:
-            uninstall_receipts.start(receipt, operation_id)
-        operation = self.store.operation(operation_id)
-        if operation is None:
-            raise PackagePolicyError("uninstall operation is unavailable")
-        return self._resume_uninstall(operation, payload, may_apply, call_gateway=True)
+        return payload
 
     def installed(self) -> list[dict]:
         """Merge owner-local integrity and pending state with current Gateway facts."""
@@ -361,13 +369,7 @@ class InstallExecutor:
             staging, target, owner, operation_id, payload["slug"]
         )
         if stage == "outcome_recorded":
-            result = payload.get("result")
-            if not isinstance(result, dict):
-                raise PackagePolicyError("install recovery outcome is missing")
-            self._require_current(may_apply)
-            self.receipts.complete(payload["receipt"], result)
-            self.store.finish(operation_id, result, stage="complete")
-            return result
+            return self._finish_recorded(operation_id, payload, may_apply)
         if stage != "prepared":
             raise PackagePolicyError(f"unsupported install recovery stage: {stage}")
 
@@ -392,13 +394,7 @@ class InstallExecutor:
             verified = authorize()
             if not staging.exists():
                 _write_staging(staging, verified.files, payload["baseline"])
-            if getattr(self, 'marker_plugin', None):
-                authorize(staging)
-                write_marker(staging, self.marker_plugin, payload['skill_id'])
-                with marker_lock(self.host):
-                    _install_package(staging, target, payload['baseline'], lambda _path: None)
-            else:
-                _install_package(staging, target, payload["baseline"], authorize)
+            self._publish(staging, target, payload, authorize)
         self._assert_owner(owner)
         self._require_current(may_apply)
         self.store.record_install(self._install_record(payload, owner))
@@ -431,18 +427,37 @@ class InstallExecutor:
             raise
         except Exception as exc:  # pylint: disable=broad-exception-caught
             if _permanent_gateway_error(exc):
-                if getattr(self, 'marker_plugin', None):
-                    return self._catalog_refused(operation_id, payload)
-                self._quarantine_rejected(operation_id, payload, target, owner)
-                raise
+                return self._refuse_install(operation_id, payload, target, owner, exc)
             return self._pending_result(payload, operation_id, exc)
         return self._complete_install(
             operation_id, payload, owner, target,
             _field(server, "effective_update_mode"), may_apply,
         )
 
-    def _catalog_refused(self, operation_id, payload):
-        """The native journal records rejection; no second file mutation is authorized."""
+    def _finish_recorded(self, operation_id, payload, may_apply):
+        result = payload.get("result")
+        if not isinstance(result, dict):
+            raise PackagePolicyError("install recovery outcome is missing")
+        self._require_current(may_apply)
+        self.receipts.complete(payload["receipt"], result)
+        self.store.finish(operation_id, result, stage="complete")
+        return result
+
+    def _publish(self, staging, target, payload, authorize):
+        """Catalog publication scans first, then renames with its marker under the lock."""
+        if not self.marker_plugin:
+            _install_package(staging, target, payload["baseline"], authorize)
+            return
+        authorize(staging)
+        write_marker(staging, self.marker_plugin, payload["skill_id"], self.marker_edits)
+        with marker_lock(self.host):
+            _install_package(staging, target, payload["baseline"], lambda _path: None)
+
+    def _refuse_install(self, operation_id, payload, target, owner, error):
+        """Native quarantines and raises; a catalog journal records the terminal refusal."""
+        if not self.marker_plugin:
+            self._quarantine_rejected(operation_id, payload, target, owner)
+            raise error
         result = {'installed': False, 'rejected': True, 'skill_id': payload['skill_id'],
                   'path': payload['target_path']}
         payload['result'] = result
@@ -507,10 +522,21 @@ class InstallExecutor:
             elif not _permanent_gateway_error(exc):
                 return self._pending_result(payload, operation_id, exc, uninstall=True)
             else:
-                raise
+                return self._refuse_uninstall(operation_id, payload, exc)
         return self._complete_uninstall(
             operation_id, payload, trash, _field(server, "state"), may_apply
         )
+
+    def _refuse_uninstall(self, operation_id, payload, error):
+        """Native removal raises; a catalog journal records the terminal Gateway refusal."""
+        if not self.marker_plugin:
+            raise error
+        result = {"uninstalled": False, "rejected": True, "skill_id": payload["skill_id"],
+                  "slug": payload["slug"]}
+        payload["result"] = result
+        self.store.checkpoint(operation_id, payload=payload, stage="outcome_recorded")
+        self.store.finish(operation_id, result, stage="complete")
+        return result
 
     def _archive_uninstall(self, payload, owner, target, trash, may_apply) -> None:
         if target.exists() and not trash.exists():

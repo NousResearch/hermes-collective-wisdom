@@ -312,8 +312,9 @@ def register(ctx: Any) -> None:
         from .catalog_provenance import adopt  # pylint: disable=import-outside-toplevel
         from .installed_state import InstalledState  # pylint: disable=import-outside-toplevel
         from .install_host import InstallationHost  # pylint: disable=import-outside-toplevel
+        from .catalog_provenance import local_edits  # pylint: disable=import-outside-toplevel
         adopt(InstalledState(ctx.state, ctx.state.data_dir),
-              InstallationHost(profile[1]), runtime.plugin_id)
+              InstallationHost(profile[1]), runtime.plugin_id, local_edits(config_value))
     lifecycle = LifecycleBridge(
         ctx.state.data_dir, profile, state=ctx.state, llm=ctx.llm, get_config=config_value,
     )

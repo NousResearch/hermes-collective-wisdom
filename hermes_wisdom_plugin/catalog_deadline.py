@@ -19,6 +19,11 @@ def remaining(default):
     return min(default, value)
 
 
+def check():
+    """Cooperative stop between bounded steps; a no-op outside catalog requests."""
+    remaining(1)
+
+
 @contextmanager
 def deadline_scope(deadline_ms):
     """Scope all synchronous service/client work to the request deadline."""

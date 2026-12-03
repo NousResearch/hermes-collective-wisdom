@@ -630,6 +630,13 @@ def _bounded_snapshot(  # pylint: disable=too-many-branches,too-many-locals,too-
                 if rel == "SKILL.md":
                     skill_body = body
                 entries.append(_SnapshotEntry(path, rel, mode, body))
+    return _admitted_snapshot(entries, skill_body, require_manifest)
+
+
+def _admitted_snapshot(
+    entries: list[_SnapshotEntry], skill_body: bytes | None, require_manifest: bool
+) -> list[_SnapshotEntry]:
+    """Apply whole-tree rules once every entry was individually admitted."""
     entries.sort(key=lambda entry: entry.relative)
     check_case_fold_collisions([entry.relative for entry in entries], source="package")
     if skill_body is None:

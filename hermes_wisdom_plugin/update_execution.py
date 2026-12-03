@@ -11,7 +11,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from .catalog_provenance import marker_lock, write_marker
+from .catalog_provenance import marker_lock, strip_marker, write_marker
 from .errors import WisdomAuthError, WisdomConflict, WisdomNotFound, WisdomValidationError
 from .install_execution import (
     _accepted_scan_warning,
@@ -50,6 +50,9 @@ class UpdateExecutor:  # pylint: disable=too-many-instance-attributes
     _require_current = staticmethod(_require_current)
     _payload = staticmethod(_operation_payload)
     _install_record = staticmethod(_install_record)
+    # Catalog-capable hosts publish an in-directory provenance marker (catalog_provenance.bind).
+    marker_plugin = None
+    marker_edits = "allow"
 
     def __init__(self, client, store, receipts, reviewer, host, owner) -> None:
         self.client, self.store, self.receipts = client, store, receipts
@@ -153,16 +156,8 @@ class UpdateExecutor:  # pylint: disable=too-many-instance-attributes
         if target_hashes not in (old, new, None) or recovery_hashes not in (old, None):
             raise PackagePolicyError("update recovery found unrecognized managed bytes")
 
-        recorded_stage = str(row["stage"])
-        if recorded_stage in {"local_committed", "outcome_recorded"}:
-            stage = recorded_stage
-        elif recovery_hashes == old and target_hashes is None:
-            stage = "old_preserved"
-        elif recovery_hashes == old and target_hashes == new:
-            stage = "files_committed"
-        else:
-            stage = recorded_stage
         if verified is None:
+            stage = _observed_stage(str(row["stage"]), old, new, target_hashes, recovery_hashes)
             try:
                 verified = self.reviewer.verify(payload, recovery_phase=stage)
             except UpdateAuthorityRejected:
@@ -182,25 +177,28 @@ class UpdateExecutor:  # pylint: disable=too-many-instance-attributes
             )
             before_preserve()
 
-        if getattr(self, 'marker_plugin', None):
-            approve_staged(staging if staging.exists() else target)
-            if staging.exists():
-                write_marker(staging, self.marker_plugin, payload['skill_id'])
-            with marker_lock(self.host):
-                _replace_package((staging, target, recovery), (old, new),
-                                 lambda _path: None, before_preserve)
-        else:
-            _replace_package(
-                (staging, target, recovery), (old, new), approve_staged, before_preserve
-            )
+        self._swap((staging, target, recovery), (old, new), (approve_staged, before_preserve),
+                   payload["skill_id"])
         self._preserve_copy(payload, recovery, operation_id, owner)
-
         installation = self.store.installation(payload["skill_id"], owner=owner)
         if not isinstance(installation, dict) or installation.get("version") != payload["version"]:
             self._assert_owner(owner)
             self.store.record_install(self._install_record(payload, owner))
         self.store.checkpoint(operation_id, stage="local_committed")
         return self._reconcile(operation_id, payload, owner, target, recovery, may_apply)
+
+    def _swap(self, paths, trees, checks, skill_id):
+        """Catalog publication scans first, then swaps with its marker under the lock."""
+        approve_staged, before_preserve = checks
+        if not self.marker_plugin:
+            _replace_package(paths, trees, approve_staged, before_preserve)
+            return
+        staging, target, _recovery = paths
+        approve_staged(staging if staging.exists() else target)
+        if staging.exists():
+            write_marker(staging, self.marker_plugin, skill_id, self.marker_edits)
+        with marker_lock(self.host):
+            _replace_package(paths, trees, lambda _path: None, before_preserve)
 
     def _prepare_staging(self, staging: Path, verified, payload: dict) -> None:
         if verified is None or not verified.files:
@@ -256,7 +254,7 @@ class UpdateExecutor:  # pylint: disable=too-many-instance-attributes
         return self._record_outcome(operation_id, payload, result)
 
     def _reject(self, operation_id: str, payload: dict, owner: dict) -> dict[str, Any]:
-        if getattr(self, 'marker_plugin', None):
+        if self.marker_plugin:
             return self._record_outcome(operation_id, payload, {
                 'updated': False, 'rejected': True, 'skill_id': payload['skill_id'],
                 'path': payload['target_path'],
@@ -352,9 +350,11 @@ class UpdateExecutor:  # pylint: disable=too-many-instance-attributes
             shutil.copytree(recovery, pending, copy_function=shutil.copy2)
             _require_tree(pending, payload["local_snapshot"])
             _fsync_tree(pending)
+        strip_marker(pending)
         _same_filesystem(pending, destination.parent)
         self._assert_owner(owner)
-        _durable_replace(pending, destination)
+        with marker_lock(self.host):
+            _durable_replace(pending, destination)
         _require_tree(destination, payload["local_snapshot"])
 
     def _paths(self, operation_id: str, payload: dict) -> dict[str, Path]:
@@ -439,3 +439,13 @@ def _terminal_rejection(exc: Exception) -> bool:
     code = getattr(exc, "code", None)
     return (isinstance(exc, (WisdomAuthError, WisdomNotFound)) or code in _TERMINAL_CODES
             or (isinstance(exc, WisdomValidationError) and code in _TERMINAL_CODES))
+
+
+def _observed_stage(recorded, old, new, target_hashes, recovery_hashes):
+    """Recover the swap phase from the observed trees when the journal lagged behind."""
+    if recorded not in {"local_committed", "outcome_recorded"} and recovery_hashes == old:
+        if target_hashes is None:
+            return "old_preserved"
+        if target_hashes == new:
+            return "files_committed"
+    return recorded
