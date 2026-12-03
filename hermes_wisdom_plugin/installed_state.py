@@ -126,10 +126,11 @@ class InstalledState:
                 return
             if existing is not None and (expected is None or existing != expected):
                 if expected is not None:
-                    raise WisdomConflict("published skill changed during managed enrollment")
+                    raise WisdomConflict(
+                        "published skill changed during managed update registration")
                 raise WisdomConflict("published skill id already has a managed installation")
             if existing is None and expected is not None:
-                raise WisdomConflict("published skill changed during managed enrollment")
+                raise WisdomConflict("published skill changed during managed update registration")
             if any(
                 row.get("state") == "active" and row.get("target_path") == target
                 and row.get("skill_id") != skill_id

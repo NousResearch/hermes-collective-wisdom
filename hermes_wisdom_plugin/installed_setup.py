@@ -134,9 +134,9 @@ def _require_committed(
 ) -> dict:
     installation = installed.installation(skill_id, owner=owner)
     if not installation or installation.get("state") != "active":
-        raise PackagePolicyError("no active managed installation for this enrolment")
+        raise PackagePolicyError("no active managed installation for this team connection")
     if installation.get("owner") != owner:
-        raise PackagePolicyError("managed installation belongs to another enrolment")
+        raise PackagePolicyError("managed installation belongs to another team connection")
     if version is not None and version != installation.get("version"):
         raise PackagePolicyError(
             "installed version changed; inspect the current version before setup"

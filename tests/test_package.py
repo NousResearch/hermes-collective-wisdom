@@ -797,7 +797,7 @@ def test_after_install_note_names_setup_as_the_next_step():
     note = (PROJECT_ROOT / "after-install.md").read_text(encoding="utf-8")
     assert note.startswith("# Collective Wisdom\n")
     assert "hermes wisdom setup" in note
-    assert "enrolls this profile" in note
+    assert "connects this profile" in note
     assert "uploads nothing" in note
 
 

@@ -140,11 +140,11 @@ OPERATION_CARDS[OPERATION] = OperationCard(auto_suggest_view, act_auto_suggest)
 
 def _enrollment_view(record: dict[str, Any]) -> NativeView:
     if record.get("state") != "pending":
-        return NativeView("Not shared", "Enrollment cancelled. Nothing was shared.")
-    return NativeView("Enroll this profile", WISDOM_DISCLOSURE,
+        return NativeView("Not shared", "Connection cancelled. Nothing was shared.")
+    return NativeView("Connect to your Nous team", WISDOM_DISCLOSURE,
                       actions=[NativeAction("Accept and continue", "enrollment.accept.v1",
                                             primary=True), NativeAction("Cancel", "cancel")],
-                      notice="Enrolling does not upload skill files. "
+                      notice="Connecting does not upload skill files. "
                              "Sharing needs another approval.")
 
 
@@ -174,11 +174,11 @@ def _enrollment_act(  # pylint: disable=too-many-arguments,too-many-positional-a
     try:
         accept_enrollment(service, controller.state.root, may_apply=current)
         if not current():
-            raise WisdomAuthError("Collective Wisdom enrollment owner changed")
+            raise WisdomAuthError("Collective Wisdom team connection owner changed")
         review = controller.request_suggest(
             service, invocation, record["plan"]["skill_name"], may_apply=current)
         if not current():
-            raise WisdomAuthError("Collective Wisdom enrollment owner changed")
+            raise WisdomAuthError("Collective Wisdom team connection owner changed")
     except Exception:
         _restore_enrollment(controller, claimed, record, review)
         raise

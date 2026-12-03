@@ -1428,20 +1428,20 @@ function Enrollment({ client, lifecycle, viewId, onEnrolled, onCancel }) {
   }), async (_result, token, isCurrent) => {
     await queryClient.invalidateQueries({ exact: true, queryKey: [...ROOT_KEY, 'bootstrap', lifecycle.key] })
     if (isCurrent(token)) {
-      host.notify({ kind: 'success', message: 'Collective Wisdom enrolled for this profile' })
+      host.notify({ kind: 'success', message: 'Collective Wisdom connected to your Nous team' })
       onEnrolled?.()
     }
-  }, 'Enrollment was not completed')
+  }, 'Connection was not completed')
   if (disclosure.error && isUnavailable(disclosure.error)) return jsx(ReadFailure, { error: disclosure.error, title: 'Disclosure unavailable', onRetry: () => disclosure.refetch() })
-  return jsx(Section, { title: 'Enroll this profile', description: disclosure.data?.text || 'Loading disclosure…', children:
+  return jsx(Section, { title: 'Connect to your Nous team', description: disclosure.data?.text || 'Loading disclosure…', children:
     jsxs('div', { className: 'space-y-3', children: [
       disclosure.error ? jsx('p', { className: 'text-xs text-(--ui-text-secondary)', children: `Disclosure unavailable: ${text(disclosure.error?.message || disclosure.error)}` }) : null,
       jsxs('label', { className: 'flex items-start gap-2 text-xs', children: [
-        jsx(Checkbox, { 'aria-label': 'Accept enrollment disclosure', checked: accepted, onCheckedChange: value => setAccepted(value === true) }),
+        jsx(Checkbox, { 'aria-label': 'Accept data-use disclosure', checked: accepted, onCheckedChange: value => setAccepted(value === true) }),
         'I reviewed and accept this disclosure for the currently connected profile.'
       ] }),
       onCancel ? jsx(Button, { disabled: enroll.isPending, onClick: onCancel, type: 'button', variant: 'secondary', children: 'Cancel' }) : null,
-      jsx(Button, { disabled: !accepted || !disclosure.data, loading: enroll.isPending, onClick: () => enroll.mutate(), type: 'button', children: 'Enroll profile' })
+      jsx(Button, { disabled: !accepted || !disclosure.data, loading: enroll.isPending, onClick: () => enroll.mutate(), type: 'button', children: 'Connect to your Nous team' })
     ] })
   })
 }

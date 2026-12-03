@@ -55,7 +55,7 @@ def validate_managed_target(
     """Validate canonical installs or one exact publication-owned source."""
 
     if record.get("owner") != owner:
-        raise PackagePolicyError("managed installation belongs to another enrolment")
+        raise PackagePolicyError("managed installation belongs to another team connection")
     root = Path(host.skills_root).expanduser().absolute()
     reject_existing_links(root)
     target = Path(str(record.get("target_path") or ""))

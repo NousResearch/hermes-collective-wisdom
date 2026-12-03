@@ -10,10 +10,10 @@ decision.
 
 You stay in control at every step:
 
-- Installing the plugin uploads nothing and enrolls nothing.
+- Installing the plugin uploads nothing and does not connect this profile to your team.
 - Every share is one review of the exact files that will be published.
 - Every install is one exact version, and declared setup commands never run without a separate approval.
-- Nothing leaves your machine in the background: a share suggestion is a local review you can decline, and sharing, installing and enrolling each wait for your explicit approval.
+- Nothing leaves your machine in the background: a share suggestion is a local review you can decline, and sharing, installing and connecting to your team each wait for your explicit approval.
 
 ## Requirements
 
@@ -49,7 +49,7 @@ Update pulls the latest commit of the branch you installed and asks you to appro
 capabilities the plugin declares. Then start a new Hermes session, and run `hermes gateway restart`
 if you use the messaging gateway.
 
-## Sign in and enable
+## Connect to your Nous team
 
 Collective Wisdom uses the Nous sign-in Hermes already has. Check it, and sign in if needed:
 
@@ -58,7 +58,7 @@ hermes auth status nous
 hermes auth add nous          # only if you are not signed in
 ```
 
-Then enable Collective Wisdom for this profile:
+Then connect this profile to your Nous team:
 
 ```bash
 hermes wisdom setup
@@ -67,19 +67,19 @@ hermes wisdom setup
 Setup shows what data leaves your machine (see [Privacy and data use](#privacy-and-data-use)) and
 registers the profile with your team after you accept. You can wait until you choose **Share** on
 a suggestion: a current team sign-in with read entitlement can receive local suggestions before
-enrollment. Share opens the versioned disclosure in the same Desktop card or private Slack/Telegram
+connecting this profile. Share opens the versioned disclosure in the same Desktop card or private Slack/Telegram
 chat, then resumes the exact-package review after acceptance. Cancel leaves the skill unshared.
 No installation identity or skill upload is created by a background suggestion.
 
-Changing account or team needs fresh enrollment. Other `hermes wisdom` and `/wisdom` commands
+Changing account or team requires connecting this profile again. Other `hermes wisdom` and `/wisdom` commands
 (except `status`, `help`, `top` and `share-suggest`, which work without setup) retain the setup
 handoff, apart from private-chat `share`/`suggest` and the suggestion card's local controls.
-Catalog and installation commands still require enrollment.
+Catalog and installation commands still require a team connection.
 
 ## Verify
 
 ```bash
-hermes wisdom status          # "active" when the profile is enrolled
+hermes wisdom status          # ready when the profile is connected
 hermes wisdom browse          # your team's shared skills; empty until someone shares
 ```
 
@@ -271,7 +271,7 @@ shows the skill's new state.
 
 | Command | What it does |
 |---|---|
-| `setup` | Accept the data-use disclosure and enroll this profile with your team. |
+| `setup` | Accept the data-use disclosure and connect this profile to your Nous team. |
 | `status` | Show local and service readiness. |
 | `list`, `browse [query]` | Read the team library. |
 | `show <skill>`, `versions <skill>` | One skill and its published versions. |

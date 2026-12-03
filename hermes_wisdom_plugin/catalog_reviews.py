@@ -226,7 +226,7 @@ class CatalogReviews(WisdomCatalog):
         """Read exact owner/implementation authority without enforcing fresh-action expiry."""
         record = service.installed.review(_PREFIX + token)
         if not record or record.get("owner") != service.native_owner():
-            raise WisdomAuthError("catalog token belongs to another enrolment")
+            raise WisdomAuthError("catalog token belongs to another team connection")
         if record.get("implementation_revision") != self.implementation_revision:
             raise WisdomConflict("catalog implementation changed")
         return record

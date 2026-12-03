@@ -70,7 +70,7 @@ def _resolve(value):
 def test_prompt_names_the_terminal_setup_command():
     """The prompt names the terminal command and changes nothing."""
     assert "hermes wisdom setup" in SETUP_PROMPT
-    assert "enrolls this profile" in SETUP_PROMPT
+    assert "connects this profile to your Nous team" in SETUP_PROMPT
     assert "Nothing has been changed" in SETUP_PROMPT
 
 

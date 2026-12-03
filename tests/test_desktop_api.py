@@ -936,7 +936,10 @@ def test_enrollment_displays_existing_shared_disclosure():
     app = FastAPI()
     app.include_router(build_router(lambda: None))
     response = _request(app, "GET", "/enrollment/disclosure")
-    assert WISDOM_DISCLOSURE in response.json()["text"]
+    assert response.json()["text"] == (
+        WISDOM_DISCLOSURE + " Connecting does not upload local skill contents. "
+        "Install, setup, and publication remain separate approvals."
+    )
 
 
 @pytest.mark.parametrize("version", ["wisdom-desktop-v0", "", "WISDOM-DESKTOP-V1"])

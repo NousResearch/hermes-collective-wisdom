@@ -157,7 +157,7 @@ def test_uninstall_review_cannot_be_used_by_another_enrolment(tmp_path):
     receipts = UninstallReceipts(store, lambda: dict(owner))
     plan = UninstallReviewer(store, receipts, executor.host, lambda: dict(owner)).plan("skill-1")
     owner["installation_id"] = "different-enrolment"
-    with pytest.raises(WisdomAuthError, match="enrolment"):
+    with pytest.raises(WisdomAuthError, match="team connection"):
         executor.uninstall_reviewed(plan["receipt"], receipts=receipts)
     assert target.is_dir() and not client.deactivate_calls and not store.pending_operations()
 

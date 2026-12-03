@@ -267,6 +267,6 @@ def test_publisher_install_advance_is_full_record_compare_and_swap(tmp_path: Pat
     store.record_publisher_install(second, previous=first)
     assert store.installation("skill-a") == second
 
-    with pytest.raises(WisdomConflict, match="changed during managed enrollment"):
+    with pytest.raises(WisdomConflict, match="changed during managed update registration"):
         store.record_publisher_install(third, previous=first)
     assert store.installation("skill-a") == second
