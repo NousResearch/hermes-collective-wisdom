@@ -56,6 +56,25 @@ def test_check_uses_real_existing_checker(update_executor):
     assert not client.record_calls and not store.pending_operations()
 
 
+def test_check_reports_an_edited_tree_against_the_gateway_like_an_unedited_one(update_executor):
+    from types import SimpleNamespace
+    executor, store, client, receipts, _plan, target, owner = update_executor
+    checker = UpdateReviewer(client, store, receipts, executor.host, lambda: dict(owner))
+    service = SimpleNamespace(installed=store, native_owner=lambda: dict(owner),
+                              check_update=checker.check)
+    @contextmanager
+    def services():
+        yield service
+    provider = CatalogProvider(services, "collective-wisdom", executor.host)
+    (target / "SKILL.md").write_text("# locally refined\n")
+    result = provider.check(request(ids=["skill-1"]))
+    assert result["ok"], result
+    assert result["data"]["items"][0]["state"] == "update_available"
+    assert result["data"]["items"][0]["latest_version"] == "2"
+    assert (target / "SKILL.md").read_text() == "# locally refined\n"
+    assert not client.record_calls and not store.pending_operations()
+
+
 @pytest.mark.parametrize("ids", [["unowned-id"], ["skill-1", "skill-1"], [None], "skill-1"])
 def test_check_rejects_unowned_or_malformed_ids_without_remote_read(update_executor, ids):
     from types import SimpleNamespace

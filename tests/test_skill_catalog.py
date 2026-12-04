@@ -126,7 +126,7 @@ def test_availability_probes_gateway_and_hides_setup_pending(catalog):
     assert provider.availability(request())["data"]["state"] == "hidden"
 
 
-def test_installed_is_local_only_and_reenable_reclaims_only_matching_trees(catalog):
+def test_installed_is_local_only_and_edited_trees_stay_managed(catalog):
     provider, service, _rows, target, _closed = catalog
     original = service.installed._read()
     first = provider.installed(request(limit=20, cursor=None))["data"]["items"][0]
@@ -135,8 +135,12 @@ def test_installed_is_local_only_and_reenable_reclaims_only_matching_trees(catal
         == target.relative_to(service.profile[1] / "skills").as_posix())
     assert first["installed_version"] == "2" and first["installation_revision"]
     (target / "SKILL.md").write_text("replaced while the provider was disabled")
-    changed = provider.installed(request())["data"]["items"][0]
-    assert changed["managed_state"] == "unmanaged_local" and changed["actions"] == []
+    # Like bundled and hub skills, an edited copy stays tracked: the review
+    # decides what update or uninstall does with the edits, not the listing.
+    edited = provider.installed(request())["data"]["items"][0]
+    assert edited["managed_state"] == "installed"
+    assert edited["actions"] == first["actions"] == ["update", "uninstall"]
+    assert edited["installed_version"] == "2"
     backup = target.with_name("backup")
     target.rename(backup)
     removed = provider.installed(request())["data"]["items"][0]

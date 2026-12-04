@@ -284,15 +284,18 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
                               for path, _mode, body in files]}
 
     def installation(self, row, owner):
-        """Reclaim only exact matching trees; changed/replaced copies remain local."""
+        """Edited trees stay managed, like bundled and hub skills; only absence changes state.
+
+        The review of an update or uninstall decides what happens to local edits
+        (preserve, then replace or delete after acknowledgement), not the listing.
+        """
         state = "unavailable"
         try:
             target = validate_managed_target(self.host, row, owner, require_tree=False)
             relative = target.relative_to(self.host.skills_root).as_posix()
             actual = tree_hashes(target)
             state = ("removed" if not os.path.lexists(target) else "unavailable") \
-                if actual is None else (
-                    "installed" if actual == row["baseline"] else "unmanaged_local")
+                if actual is None else "installed"
         except (OSError, ValueError, PackagePolicyError):
             # The record's canonical target is still useful display data, not a claim.
             relative = self._record_relative(row)
