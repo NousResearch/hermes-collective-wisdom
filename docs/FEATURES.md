@@ -42,10 +42,17 @@ revision and no terminal outcome, and completed operations replay without touchi
 Native Wisdom effects enter the same facade when available.
 
 Known ineligibility hides the source; Gateway failure reports unavailable. Disable makes installs
-ordinary local skills. Re-enable claims only unchanged owned trees, leaving edited copies, missing
-trees and replacements alone. Author-source enrollment is metadata-only, not a catalog claim.
-An edited catalog update returns a refused outcome with archive/rename guidance; automatic
-second-target preservation is deferred. Setup approval remains independent of installation.
+ordinary local skills. Re-enable keeps every owned tree with an active record managed, edited or
+not, as Hermes does for bundled and hub skills; a missing tree reports removed and an unsafe one
+unavailable. Author-source enrollment is metadata-only, not a catalog claim. A catalog update or
+uninstall of an edited skill adds one `local_edits` finding that must be acknowledged: the update
+keeps the edited copy in the Hermes skill archive (`.archive/collective-wisdom/<id>/<slug>`, the
+folder uninstalled trees use, excluded from skill discovery and restorable by Hermes) before the
+team version replaces it, the uninstall moves the skill including the edits to that archive. A
+restore lands at `<skills>/<slug>` beside the team skill and must be renamed before either
+resolves by name again, and with several archived copies of one slug the restore takes the first
+it finds, so the folder to take is the one the review named.
+Setup approval remains independent of installation.
 
 Re-enrolling a profile for another account or team, then returning to the original account,
 or rotating an installation ID after an identity conflict can leave records owned by the prior

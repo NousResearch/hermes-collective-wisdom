@@ -6,8 +6,17 @@ from __future__ import annotations
 from .catalog_provenance import bind
 from .catalog_reviews import CatalogReviews
 from .errors import WisdomValidationError
+from .package import PackagePolicyError
 from .setup_lock import managed_operation_guard
 from .skill_catalog import OutcomeUnknown, endpoint, digest, expected_failure, _ID
+
+
+def _checked_item(service, skill_id):
+    """One skill's package refusal is that item's answer, never the whole batch's."""
+    try:
+        return service.check_update(skill_id)
+    except PackagePolicyError:
+        return {"state": "unavailable", "latest_version": None}
 
 
 class CatalogProvider(CatalogReviews):
@@ -36,11 +45,11 @@ class CatalogProvider(CatalogReviews):
             items = []
             for skill_id in selected:
                 local = self.installation(rows[skill_id], owner)
-                if local["managed_state"] != "installed":
+                if local["managed_state"] != "installed" or "update" not in local["actions"]:
                     state = "removed" if local["managed_state"] == "removed" else "unavailable"
                     checked = {"state": state, "latest_version": None}
                 else:
-                    checked = service.check_update(skill_id)
+                    checked = _checked_item(service, skill_id)
                     state = checked["state"]
                 state = {"unverifiable": "unavailable", "taken_down": "blocked",
                          "archived": "blocked"}.get(state, state)

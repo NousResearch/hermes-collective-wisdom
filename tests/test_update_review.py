@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +19,7 @@ from hermes_wisdom_plugin.contract import (
 from hermes_wisdom_plugin.errors import WisdomValidationError
 from hermes_wisdom_plugin.package import PackagePolicyError
 from hermes_wisdom_plugin.setup_document import PREFIX, SETUP_PATH, SUFFIX
+from hermes_wisdom_plugin import update_review
 from hermes_wisdom_plugin.update_review import UpdateReviewer, VerifiedUpdate
 from test_install_review import Host
 
@@ -346,10 +348,32 @@ def test_modified_plan_defaults_to_block_and_explicit_plan_reserves_unmanaged_co
     destination = Path(reviewed["preservation"]["destination"])
     assert reviewed["allowed"] is True
     assert reviewed["preservation"]["action"] == "preserve_unmanaged_copy"
-    assert destination.parent == reviewer.host.skills_root
-    assert destination.name.startswith("managed-skill-local-before-v2-")
-    assert not destination.exists()
+    # The edited copy goes where the plugin archives uninstalled trees, under the
+    # Hermes skill archive that every skill scanner excludes: no second index entry.
+    archive = reviewer.host.skills_root / ".archive" / "collective-wisdom"
+    assert destination.parent.parent == archive
+    assert destination.name == "managed-skill"
+    segment = destination.parent.name
+    assert len(segment) == 32 and all(ch in "0123456789abcdef" for ch in segment)
+    assert not destination.exists() and not destination.parent.exists()
     assert reviewed["local_snapshot"]["SKILL.md"] == sha256_address(b"# locally edited\n")
+
+
+def test_preservation_never_reuses_an_existing_archive_folder(tmp_path, monkeypatch):
+    reviewer, _store, target = _reviewer(tmp_path)
+    (target / "SKILL.md").write_bytes(b"# locally edited\n")
+    fixed = uuid.UUID(int=7)
+    monkeypatch.setattr(update_review.uuid, "uuid4", lambda: fixed)
+    archive = reviewer.host.skills_root / ".archive" / "collective-wisdom"
+    taken = archive / fixed.hex / "managed-skill"
+    taken.mkdir(parents=True)
+    (taken / "SKILL.md").write_bytes(b"# someone else's archive\n")
+    with pytest.raises(PackagePolicyError, match="preservation destination is unavailable"):
+        reviewer.plan("skill-1", preserve_modified=True)
+    assert (taken / "SKILL.md").read_bytes() == b"# someone else's archive\n"
+    monkeypatch.undo()
+    fresh = Path(reviewer.plan("skill-1", preserve_modified=True)["preservation"]["destination"])
+    assert fresh != taken and not fresh.exists()
 
 
 def test_sensitive_and_partial_actions_are_bound_into_review_not_apply_flags(tmp_path):
