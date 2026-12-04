@@ -100,9 +100,13 @@ Disabling the plugin leaves its files as ordinary local skills. Re-enabling recl
 still recorded as installed, edited or not, the way Hermes keeps edited bundled and hub skills
 tracked; it never deletes or overwrites anything. An author's published source stays an ordinary
 local row. A catalog update of an edited skill shows a `local_edits` finding you must acknowledge:
-your edited copy is kept as a separate local skill (`<skill>-local-before-v<N>-<id>` under your
-skills folder) and the team version replaces the installed copy. A catalog uninstall of an edited
-skill asks for the same acknowledgement before deleting the edits.
+your edited copy is kept in the Hermes skill archive (`.archive/collective-wisdom/<id>/<skill>`
+under your skills folder, where uninstalled team skills go too) and the team version replaces the
+installed copy. Hermes skill discovery never reads the archive, so the team skill keeps its name,
+and Hermes can restore the archived copy (`hermes curator restore <skill>`). A catalog uninstall
+of an edited skill asks for the same acknowledgement before moving the skill, including your
+edits, to that archive. `hermes wisdom update --preserve-modified` and the Desktop "Preserve
+locally modified files" option keep the edited copy in the same place.
 
 Each installed team skill holds a small `.hermes-catalog.json` marker, so Hermes refuses a new local
 skill with the same name even while the team library is offline. Local edits to installed team

@@ -325,21 +325,13 @@ class UpdateExecutor:  # pylint: disable=too-many-instance-attributes
         return result
 
     def _preserve_copy(self, payload, recovery, operation_id, owner):
-        preservation = payload["preservation"]
-        if preservation.get("action") == "none":
-            if preservation.get("destination") is not None:
-                raise PackagePolicyError("unreviewed edited-copy destination")
+        destination = self._preservation_destination(payload)
+        if destination is None:
             return
-        if preservation.get("action") != "preserve_unmanaged_copy":
-            raise PackagePolicyError("edited managed bytes cannot be replaced without preservation")
-        destination = Path(str(preservation.get("destination") or ""))
-        root = Path(self.host.skills_root).expanduser().absolute()
-        if destination.parent != root or destination.name.startswith((".", "_")):
-            raise PackagePolicyError("edited-copy preservation destination is invalid")
-        _within(destination, root, "edited-copy preservation destination")
         if destination.exists():
             _require_tree(destination, payload["local_snapshot"])
             return
+        root = Path(self.host.skills_root).expanduser().absolute()
         pending = root / ".hub" / "collective-wisdom-preservation" / operation_id
         _within(pending, root / ".hub" / "collective-wisdom-preservation",
                 "edited-copy staging destination")
@@ -351,11 +343,39 @@ class UpdateExecutor:  # pylint: disable=too-many-instance-attributes
             _require_tree(pending, payload["local_snapshot"])
             _fsync_tree(pending)
         strip_marker(pending)
+        # Creates the archive folder like the uninstall archive does (``_trash_path``).
         _same_filesystem(pending, destination.parent)
         self._assert_owner(owner)
         with marker_lock(self.host):
             _durable_replace(pending, destination)
         _require_tree(destination, payload["local_snapshot"])
+
+    def _preservation_destination(self, payload) -> Path | None:
+        """The reviewed edited-copy destination, checked before any filesystem effect.
+
+        Two forms are accepted: the plugin archive ``.archive/collective-wisdom/<segment>/<slug>``
+        (where uninstalled trees go too, and where Hermes skill discovery never looks), and the
+        form earlier receipts and pending journals carry, a folder directly under the skills
+        root. Anything else, including a path that would escape either place, is refused.
+        """
+        preservation = payload["preservation"]
+        if preservation.get("action") == "none":
+            if preservation.get("destination") is not None:
+                raise PackagePolicyError("unreviewed edited-copy destination")
+            return None
+        if preservation.get("action") != "preserve_unmanaged_copy":
+            raise PackagePolicyError("edited managed bytes cannot be replaced without preservation")
+        destination = Path(str(preservation.get("destination") or ""))
+        root = Path(self.host.skills_root).expanduser().absolute()
+        archive = root / ".archive" / "collective-wisdom"
+        archived = (destination.parent.parent == archive and _plain_segment(destination.parent.name)
+                    and _plain_segment(destination.name))
+        legacy = destination.parent == root and _plain_segment(destination.name)
+        if not (archived or legacy):
+            raise PackagePolicyError("edited-copy preservation destination is invalid")
+        _within(destination, archive if archived else root, "edited-copy preservation destination")
+        _reject_symlink_chain(root, destination.parent)
+        return destination
 
     def _paths(self, operation_id: str, payload: dict) -> dict[str, Path]:
         if Path(operation_id).name != operation_id:
@@ -370,6 +390,7 @@ class UpdateExecutor:  # pylint: disable=too-many-instance-attributes
             _reject_symlink_chain(root, path)
         _within(staging, root / ".hub" / "collective-wisdom", "update staging path")
         _within(archive, root / ".archive" / "collective-wisdom-updates", "update recovery path")
+        self._preservation_destination(payload)
         return {
             "staging_path": staging,
             "recovery_path": archive / "previous-managed",
@@ -433,6 +454,11 @@ class UpdateExecutor:  # pylint: disable=too-many-instance-attributes
             else "update_apply", "files_installed": True, "local_state": "active",
             "error": message,
         }
+
+
+def _plain_segment(name: str) -> bool:
+    """One ordinary folder name: no separators, no dot or underscore prefix."""
+    return bool(name) and Path(name).name == name and not name.startswith((".", "_"))
 
 
 def _terminal_rejection(exc: Exception) -> bool:

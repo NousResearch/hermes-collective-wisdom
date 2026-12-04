@@ -69,7 +69,7 @@ def local_edits(plan):
     """Describe what a reviewed update or uninstall does with local edits, or None if none.
 
     Edited team skills stay managed, as bundled and hub skills do in Hermes. Replacing or
-    deleting the user's edits is an explicit, acknowledged choice, never a rerun default.
+    archiving the user's edits is an explicit, acknowledged choice, never a rerun default.
     """
     if plan.get("operation") == "update":
         if plan.get("modified") is not True:
@@ -78,17 +78,29 @@ def local_edits(plan):
         destination = preservation.get("destination")
         if preservation.get("action") != "preserve_unmanaged_copy" or not destination:
             return None  # blocked natively; the review is not confirmable
-        return (f"{plan['slug']} was edited locally. The edited copy is kept as a separate "
-                f"local skill in {Path(destination).name}, and team version "
-                f"{plan['version']} replaces it.")
+        return (f"{plan['slug']} was edited locally. Your edited copy is kept in the Hermes "
+                f"skill archive at {_archive_folder(destination)}, where Hermes can restore "
+                f"it, and team version {plan['version']} replaces the installed copy.")
     if plan.get("operation") == "uninstall":
         baseline = (plan.get("installation") or {}).get("baseline")
         snapshot = plan.get("local_snapshot")
         if type(baseline) is not dict or snapshot is None or snapshot == baseline:
             return None
-        return (f"{plan['slug']} was edited locally. Uninstall deletes the local edits "
-                f"together with the team skill.")
+        return (f"{plan['slug']} was edited locally. Uninstall moves the skill, including "
+                f"your edits, to the Hermes skill archive.")
     return None
+
+
+def _archive_folder(destination):
+    """The preserved copy's folder relative to the skills root, from the reviewed path alone.
+
+    The native reviewer places it at ``.archive/collective-wisdom/<segment>/<slug>``;
+    receipts from earlier versions name a folder directly under the skills root.
+    """
+    parts = Path(destination).parts
+    if len(parts) >= 4 and parts[-4:-2] == (".archive", "collective-wisdom"):
+        return "/".join(parts[-4:])
+    return parts[-1] if parts else ""
 
 
 def scan_verdict(plan):
@@ -271,7 +283,7 @@ class CatalogReviews(WisdomCatalog):
                                  accept_warnings=True)
         if action == "update":
             reviewer = service._update_services()[0]  # pylint: disable=protected-access
-            # An edited copy is kept as a separate local skill before the team version
+            # An edited copy is kept in the Hermes skill archive before the team version
             # replaces it; the catalog review carries that as an acknowledged finding.
             # An unedited update plans exactly as before, so its review is unchanged.
             plan = reviewer.plan(skill_id, accept_warnings=True, accept_partial=True,

@@ -275,15 +275,18 @@ def test_edited_update_review_requires_one_local_edits_acknowledgement(tmp_path)
     assert finding["file"] is None and finding["line"] is None
     assert review["acknowledgements_required"] == [finding["id"]]
     text = finding["description"]
-    assert "edited locally" in text and "separate local skill" in text
-    assert "version 2 replaces" in text
+    assert "edited locally" in text and "Hermes skill archive" in text
+    assert "Hermes can restore it" in text and "version 2 replaces" in text
+    assert "separate local skill" not in text and "deletes" not in text
     record = adapter.record(service, review["review_token"])
     plan = adapter.receipts(service, "update").load(record["native_receipt_id"])
     preserved = plan["preservation"]
     assert preserved["action"] == "preserve_unmanaged_copy"
     from pathlib import Path
     folder = Path(preserved["destination"]).relative_to(host.skills_root).as_posix()
-    assert folder.startswith("managed-skill-local-before-v2-") and "/" not in folder
+    parts = folder.split("/")
+    assert parts[:2] == [".archive", "collective-wisdom"] and parts[3] == "managed-skill"
+    assert len(parts) == 4 and len(parts[2]) == 32
     assert folder in text
     # The acknowledgement gate is the catalog's, not an inference from the preview choice.
     refused = adapter.confirm(_confirmation(review))
@@ -304,10 +307,14 @@ def test_edited_update_confirm_keeps_edits_as_a_local_skill_and_installs_the_tea
     assert result["ok"], result
     assert result["data"]["state"] == "completed" and result["data"]["outcome"] == "updated"
     folder = next(part for part in finding["description"].split()
-                  if part.startswith("managed-skill-local-before-v2-")).rstrip(".,")
+                  if part.startswith(".archive/collective-wisdom/")).rstrip(".,")
     preserved = host.skills_root / folder
     assert (preserved / "SKILL.md").read_bytes() == EDITED
     assert not (preserved / ".hermes-catalog.json").exists()
+    # The archived copy is outside every Hermes skill scan, so the team skill alone
+    # carries the name; the plugin's own share discovery skips the archive as well.
+    assert ".archive" in preserved.parts
+    assert not any(path.name == "SKILL.md" for path in host.skills_root.glob("*/SKILL.md"))
     assert (target / "SKILL.md").read_bytes() == next(
         body for path, _mode, body in client.files[2] if path == "SKILL.md")
     assert service.installed.installation("skill-1")["version"] == 2
@@ -337,7 +344,9 @@ def test_edited_uninstall_review_requires_one_local_edits_acknowledgement(tmp_pa
     assert finding["severity"] == "info" and finding["acknowledgement_required"] is True
     assert review["acknowledgements_required"] == [finding["id"]]
     assert "edited locally" in finding["description"]
-    assert "deletes the local edits" in finding["description"]
+    assert "moves the skill, including your edits, to the Hermes skill archive" in (
+        finding["description"])
+    assert "deletes" not in finding["description"]
     refused = adapter.confirm(_confirmation(review))
     assert refused["error"]["code"] == "acknowledgement_required"
     assert (target / "SKILL.md").read_bytes() == EDITED
@@ -406,7 +415,8 @@ def test_pending_native_edited_update_resumed_through_the_catalog_needs_the_ackn
     result = adapter.confirm(_confirmation(review, acknowledgements=[finding[0]["id"]]))
     assert result["ok"], result
     assert result["data"]["outcome"] == "updated"
-    preserved = host.skills_root / Path(native["preservation"]["destination"]).name
+    preserved = Path(native["preservation"]["destination"])
+    assert preserved.parent.parent == host.skills_root / ".archive" / "collective-wisdom"
     assert (preserved / "SKILL.md").read_bytes() == EDITED
     assert (target / "SKILL.md").read_bytes() == next(
         body for path, _mode, body in client.files[2] if path == "SKILL.md")

@@ -322,7 +322,8 @@ def build_parser(  # pylint: disable=too-many-statements,too-many-locals
     update.add_argument("--apply-receipt", help="Apply an explicitly reviewed update receipt")
     update.add_argument(
         "--preserve-modified", action="store_true",
-        help="Review a durable unmanaged copy of exact edited bytes before replacement",
+        help="Keep the exact edited bytes in the Hermes skill archive (skills/.archive, "
+             "restorable by Hermes) before the new version replaces them",
     )
     update.add_argument(
         "--accept-sensitive", action="store_true",

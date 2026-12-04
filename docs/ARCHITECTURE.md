@@ -59,9 +59,13 @@ completion and support read-only replay after target reuse.
 
 Installed projection never claims an author's publication-only source. After disable, installed
 trees with an active record are reclaimed on re-enable, edited or not. A catalog update of an edited
-tree keeps the edited copy as a separate local skill before replacing it, and a catalog uninstall
-deletes the edits, each only after the user acknowledges the review's `local_edits` finding. No Hub
-install bundle, model permission, automatic setup or new CLI surface is introduced.
+tree keeps the edited copy in the Hermes skill archive (`skills/.archive/collective-wisdom/<id>/<slug>`,
+the layout uninstall already uses, so the copy never competes with the team skill for its name and
+`restore_skill` finds it) before replacing it, and a catalog uninstall moves the skill including the
+edits to the same archive, each only after the user acknowledges the review's `local_edits` finding.
+Receipts and pending journals written before this location still name a folder under the skills
+root and still resume. No Hub install bundle, model permission, automatic setup or new CLI surface
+is introduced.
 
 ## Best-effort notices and native reviews
 

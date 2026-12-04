@@ -46,8 +46,10 @@ ordinary local skills. Re-enable keeps every owned tree with an active record ma
 not, as Hermes does for bundled and hub skills; a missing tree reports removed and an unsafe one
 unavailable. Author-source enrollment is metadata-only, not a catalog claim. A catalog update or
 uninstall of an edited skill adds one `local_edits` finding that must be acknowledged: the update
-keeps the edited copy as a separate local skill before the team version replaces it, the uninstall
-deletes the edits. Setup approval remains independent of installation.
+keeps the edited copy in the Hermes skill archive (`.archive/collective-wisdom/<id>/<slug>`, the
+folder uninstalled trees use, excluded from skill discovery and restorable by Hermes) before the
+team version replaces it, the uninstall moves the skill including the edits to that archive.
+Setup approval remains independent of installation.
 
 Re-enrolling a profile for another account or team, then returning to the original account,
 or rotating an installation ID after an identity conflict can leave records owned by the prior
