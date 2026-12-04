@@ -152,6 +152,28 @@ def test_installed_is_local_only_and_edited_trees_stay_managed(catalog):
     assert (backup / "SKILL.md").read_text() == "replaced while the provider was disabled"
 
 
+@pytest.mark.parametrize("damage", ["skill_md_deleted", "folder_emptied", "over_ten_megabytes"])
+def test_installed_edited_tree_that_is_no_longer_a_package_offers_only_uninstall(catalog, damage):
+    """An edited tree the package check refuses stays managed, but update cannot be reviewed."""
+    provider, service, _rows, target, _closed = catalog
+    original = service.installed._read()
+    if damage == "skill_md_deleted":
+        (target / "SKILL.md").unlink()
+    elif damage == "folder_emptied":
+        for path in sorted(target.rglob("*"), reverse=True):
+            if path.is_file():
+                path.unlink()
+            else:
+                path.rmdir()
+    else:
+        (target / "huge.bin").write_bytes(b"\0" * (11 * 1024 * 1024))
+    row = provider.installed(request())["data"]["items"][0]
+    assert row["managed_state"] == "installed"
+    assert row["actions"] == ["uninstall"]
+    assert row["installed_version"] == "2"
+    assert service.installed._read() == original
+
+
 def test_installed_refuses_inner_symlinks_and_file_replacement_instead_of_removed(catalog):
     provider, _service, _rows, target, _closed = catalog
     original = target / "SKILL.md"
