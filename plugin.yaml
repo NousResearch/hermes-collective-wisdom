@@ -25,5 +25,5 @@ capabilities:
   - llm.session_fork
   - llm.side_question
   - conversation.cards
-  # Optional: older hosts or an ungranted capability keep the existing Wisdom UI.
+  # A host that does not know this capability, or has not granted it, keeps the existing Wisdom UI.
   - skills.catalog
