@@ -1,7 +1,7 @@
 manifest_version: 1
 kind: standalone
 name: collective-wisdom
-version: 0.1.0.dev0
+version: 0.1.0rc1
 description: "Share, discover, install and manage team skills with Collective Wisdom."
 requires_hermes: ">=0.21.5"
 # Manual sharing plus automatic share suggestions (release_scope.AUTO_SUGGEST).
