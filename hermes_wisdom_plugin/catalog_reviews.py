@@ -72,15 +72,7 @@ def local_edits(plan):
     archiving the user's edits is an explicit, acknowledged choice, never a rerun default.
     """
     if plan.get("operation") == "update":
-        if plan.get("modified") is not True:
-            return None
-        preservation = plan.get("preservation") or {}
-        destination = preservation.get("destination")
-        if preservation.get("action") != "preserve_unmanaged_copy" or not destination:
-            return None  # blocked natively; the review is not confirmable
-        return (f"{plan['slug']} was edited locally. Your edited copy is kept in the Hermes "
-                f"skill archive at {_archive_folder(destination)}, where Hermes can restore "
-                f"it, and team version {plan['version']} replaces the installed copy.")
+        return _update_local_edits(plan)
     if plan.get("operation") == "uninstall":
         baseline = (plan.get("installation") or {}).get("baseline")
         snapshot = plan.get("local_snapshot")
@@ -91,16 +83,36 @@ def local_edits(plan):
     return None
 
 
+def _update_local_edits(plan):
+    """The update sentence names where the reviewed preservation really puts the copy."""
+    if plan.get("modified") is not True:
+        return None
+    preservation = plan.get("preservation") or {}
+    destination = preservation.get("destination")
+    if preservation.get("action") != "preserve_unmanaged_copy" or not destination:
+        return None  # blocked natively; the review is not confirmable
+    archived = _archive_folder(destination)
+    if archived is None:
+        # A receipt or journal from an earlier version: the copy lands beside the skills.
+        return (f"{plan['slug']} was edited locally. The edited copy is kept as a separate "
+                f"local skill in {Path(destination).name}, and team version "
+                f"{plan['version']} replaces the installed copy.")
+    return (f"{plan['slug']} was edited locally. Your edited copy is kept in the Hermes "
+            f"skill archive at {archived}, where Hermes can restore "
+            f"it, and team version {plan['version']} replaces the installed copy.")
+
+
 def _archive_folder(destination):
-    """The preserved copy's folder relative to the skills root, from the reviewed path alone.
+    """The preserved copy's archive folder relative to the skills root, or None.
 
     The native reviewer places it at ``.archive/collective-wisdom/<segment>/<slug>``;
-    receipts from earlier versions name a folder directly under the skills root.
+    receipts from earlier versions name a folder directly under the skills root, which
+    is a live local skill and not an archive, so they answer None.
     """
     parts = Path(destination).parts
     if len(parts) >= 4 and parts[-4:-2] == (".archive", "collective-wisdom"):
         return "/".join(parts[-4:])
-    return parts[-1] if parts else ""
+    return None
 
 
 def scan_verdict(plan):

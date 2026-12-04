@@ -444,3 +444,41 @@ def test_pending_native_edited_update_resumed_through_the_catalog_needs_the_ackn
     assert (target / "SKILL.md").read_bytes() == next(
         body for path, _mode, body in client.files[2] if path == "SKILL.md")
     assert len(service.installed._read()["operations"]) == 1
+
+
+def test_pending_old_form_journal_names_the_separate_local_skill_not_the_archive(tmp_path):
+    """A journal from an earlier version keeps its destination beside the skills, and the
+    acknowledged sentence must say so instead of promising an archive and a restore."""
+    from hermes_wisdom_plugin.errors import WisdomAuthError
+
+    adapter, service, host, target, client = _managed_update_bed(tmp_path)
+    (target / "SKILL.md").write_bytes(EDITED)
+    reviewer, executor = service._update_services()
+    current = reviewer.plan("skill-1", preserve_modified=True)
+    receipts = adapter.receipts(service, "update")
+    payload = {key: val for key, val in current.items()
+               if key not in {"receipt", "operation", "owner", "created_at", "expires_at"}}
+    folder = "managed-skill-local-before-v2-abcdef012345"
+    old = receipts.create({**payload, "preservation": {
+        "action": "preserve_unmanaged_copy", "destination": str(host.skills_root / folder)}})
+    checks = iter([True, False])
+    with pytest.raises(WisdomAuthError):
+        executor.apply(old["receipt"], may_apply=lambda: next(checks, False))
+    pending = service.installed.pending_operations("skill-1")
+    assert pending[0]["payload"]["receipt"] == old["receipt"]
+
+    review = adapter.review(request(action="update", id="skill-1", version=None))["data"]
+    finding = _local_edits(review)
+    assert len(finding) == 1 and review["acknowledgements_required"] == [finding[0]["id"]]
+    text = finding[0]["description"]
+    assert f"kept as a separate local skill in {folder}" in text
+    assert "version 2 replaces the installed copy" in text
+    assert "archive" not in text and "restore" not in text
+    assert adapter.confirm(_confirmation(review))["error"]["code"] == "acknowledgement_required"
+    result = adapter.confirm(_confirmation(review, acknowledgements=[finding[0]["id"]]))
+    assert result["ok"], result
+    assert result["data"]["outcome"] == "updated"
+    assert (host.skills_root / folder / "SKILL.md").read_bytes() == EDITED
+    assert not (host.skills_root / ".archive" / "collective-wisdom").exists()
+    assert (target / "SKILL.md").read_bytes() == next(
+        body for path, _mode, body in client.files[2] if path == "SKILL.md")
