@@ -186,7 +186,7 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
         """Known ineligibility is hidden; failure is never a flag-off inference."""
         try:
             with self.opened() as (service, _owner):
-                service.list_skills()
+                service.probe_discovery()
                 return {"state": "ready", "message": ""}
         except WisdomAuthError:
             return {"state": "hidden", "message": ""}
@@ -262,7 +262,7 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
         from .package import verify_content_files  # pylint: disable=import-outside-toplevel
         with self.opened() as (service, _owner):
             skill_id = request["id"]
-            detail = service.resolve_skill(skill_id)
+            detail = service.skill_detail(skill_id)
             skill = detail["skill"]
             if skill.get("id") != skill_id:
                 raise WisdomValidationError("catalog identity changed")

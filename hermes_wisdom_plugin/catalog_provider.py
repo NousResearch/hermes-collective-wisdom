@@ -14,7 +14,7 @@ from .skill_catalog import OutcomeUnknown, endpoint, digest, expected_failure, _
 def _checked_item(service, skill_id):
     """One skill's package refusal is that item's answer, never the whole batch's."""
     try:
-        return service.check_update(skill_id)
+        return service.check_installed_update(skill_id)
     except PackagePolicyError:
         return {"state": "unavailable", "latest_version": None}
 

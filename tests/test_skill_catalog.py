@@ -34,7 +34,9 @@ def catalog(tmp_path):
     service = SimpleNamespace(
         profile=("default", tmp_path), native_owner=lambda: dict(owner), installed=store,
         search_skills=lambda query: [row for row in rows if query in row["slug"]],
-        check_owner=lambda: None, list_skills=lambda: {"skills": rows}, executor=executor,
+        check_owner=lambda: None, executor=executor, probe_discovery=lambda: None,
+        list_skills=lambda: pytest.fail("availability lists rows it discards"),
+        resolve_skill=lambda _id: pytest.fail("the catalog reads exact ids, never slug searches"),
     )
 
     @contextmanager
@@ -112,11 +114,15 @@ def test_availability_probes_gateway_and_hides_setup_pending(catalog):
     from hermes_wisdom_plugin.errors import WisdomValidationError
 
     provider, service, _rows, _target, _closed = catalog
+    probes = []
+    service.probe_discovery = lambda: probes.append(True)
+    assert provider.availability(request())["data"] == {"state": "ready", "message": ""}
+    assert probes == [True]  # one bounded probe; the discarded rows are never listed or enriched
 
     def lost():
         raise WisdomUnavailable()
 
-    service.list_skills = lost
+    service.probe_discovery = lost
     assert provider.availability(request())["data"]["state"] == "unavailable"
 
     def pending():
@@ -194,7 +200,7 @@ def test_inspect_uses_exact_downloaded_bytes_but_never_creates_install_receipt(c
     provider, service, _rows, target, _closed = catalog
     client = Client()
     service.client = client
-    service.resolve_skill = lambda _id: {
+    service.skill_detail = lambda _id: {
         "skill": {"id": "skill-1", "slug": "managed-skill"},
         "latest_version_detail": {"version": {"version": 2}},
     }
