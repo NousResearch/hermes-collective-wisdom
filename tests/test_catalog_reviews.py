@@ -389,6 +389,29 @@ def test_retained_review_without_local_edits_acknowledgement_cannot_consent_for_
     assert not service.installed.pending_operations()
 
 
+def test_retained_update_review_without_local_edits_acknowledgement_cannot_consent_for_the_user(
+    tmp_path,
+):
+    """The recompute rule holds for update too: a tampered saved review never consents."""
+    from hermes_wisdom_plugin.catalog_reviews import _PREFIX
+
+    adapter, service, host, target, _client = _managed_update_bed(tmp_path)
+    (target / "SKILL.md").write_bytes(EDITED)
+    review = adapter.review(request(action="update", id="skill-1", version=None))["data"]
+    state = service.installed._read()
+    saved = state["reviews"][_PREFIX + review["review_token"]]
+    saved["review"]["acknowledgements_required"] = []
+    saved["review"]["scan"]["findings"] = []
+    service.installed.state.set("installed-core", state)
+    record = adapter.record(service, review["review_token"])
+    assert adapter.authorize(service, record, [])["error"]["code"] == "acknowledgement_required"
+    refused = adapter.confirm(_confirmation(review))
+    assert refused["error"]["code"] == "acknowledgement_required"
+    assert (target / "SKILL.md").read_bytes() == EDITED
+    assert not service.installed.pending_operations()
+    assert not (host.skills_root / ".archive").exists()
+
+
 def test_pending_native_edited_update_resumed_through_the_catalog_needs_the_acknowledgement(
     tmp_path,
 ):
