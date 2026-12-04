@@ -1,6 +1,6 @@
 """Exact generic review authority wrapping Wisdom's real native receipts."""
 # pylint: disable=missing-function-docstring,import-outside-toplevel,protected-access
-# pylint: disable=duplicate-code,redefined-outer-name,too-few-public-methods
+# pylint: disable=duplicate-code,redefined-outer-name,too-few-public-methods,too-many-locals
 
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -189,3 +189,225 @@ def test_sensitive_expansion_is_an_exact_required_finding():
     rows = findings({"sensitive_expansion": ["network: api.example"]})
     assert len(rows) == 1 and rows[0]["acknowledgement_required"]
     assert rows[0]["description"] == "network: api.example"
+
+
+# --- Edited team skills stay managed (bundled and hub skill model) ---------------------------
+
+
+def _managed_update_bed(tmp_path):
+    """A real update reviewer and executor over an installed v1 tree with v2 published."""
+    from hermes_wisdom_plugin.catalog_provider import CatalogProvider
+    from hermes_wisdom_plugin.contract import org_directory_name
+    from hermes_wisdom_plugin.update_execution import UpdateExecutor
+    from hermes_wisdom_plugin.update_receipts import UpdateReceipts
+    from hermes_wisdom_plugin.update_review import UpdateReviewer
+    from review_test_support import _content
+    from test_update_execution import OWNER, RealClient, _hash
+
+    owner = {**OWNER, "profile_home": str(tmp_path / "profile")}
+    store = installed_store(tmp_path / "state")
+    host = Host(tmp_path / "profile")
+    client = RealClient()
+    target = (host.skills_root / "_wisdom"
+              / org_directory_name(owner["organization_id"]) / "managed-skill")
+    target.mkdir(parents=True)
+    for name, _mode, body in client.files[1]:
+        path = target / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+    store.record_install({
+        "skill_id": "skill-1", "org_id": owner["organization_id"], "slug": "managed-skill",
+        "version": 1, "content_hash": _content(client.files[1]).content_hash,
+        "baseline": {name: _hash(body) for name, _mode, body in client.files[1]},
+        "target_path": str(target), "update_mode": "MANUAL", "state": "active", "owner": owner,
+    })
+    receipts = UpdateReceipts(store, lambda: dict(owner))
+    reviewer = UpdateReviewer(client, store, receipts, host, lambda: dict(owner))
+    executor = UpdateExecutor(client, store, receipts, reviewer, host, lambda: dict(owner))
+    service = SimpleNamespace(installed=store, native_owner=lambda: dict(owner),
+                              _update_services=lambda: (reviewer, executor),
+                              _installation_services=lambda: (None, executor))
+
+    @contextmanager
+    def services():
+        yield service
+
+    adapter = CatalogProvider(services, "collective-wisdom", host)
+    return adapter, service, host, target, client
+
+
+def _managed_uninstall_bed(tmp_path):
+    """The real install executor over an installed tree, for reviewed removal."""
+    from hermes_wisdom_plugin.catalog_provider import CatalogProvider
+    from test_uninstall_review import _installed
+
+    executor, store, client, owner, target = _installed(tmp_path)
+    service = SimpleNamespace(installed=store, native_owner=lambda: dict(owner),
+                              _installation_services=lambda: (None, executor),
+                              _update_services=lambda: (None, executor))
+
+    @contextmanager
+    def services():
+        yield service
+
+    adapter = CatalogProvider(services, "collective-wisdom", executor.host)
+    return adapter, service, executor.host, target, client
+
+
+def _local_edits(review):
+    return [row for row in review["scan"]["findings"] if row["category"] == "local_edits"]
+
+
+EDITED = b"# Managed v1, refined by me\n"
+
+
+def test_edited_update_review_requires_one_local_edits_acknowledgement(tmp_path):
+    adapter, service, host, target, _client = _managed_update_bed(tmp_path)
+    (target / "SKILL.md").write_bytes(EDITED)
+    response = adapter.review(request(action="update", id="skill-1", version=None))
+    assert response["ok"], response
+    review = response["data"]
+    assert review["confirmable"] and review["scan"]["policy"] == "acknowledge"
+    findings = _local_edits(review)
+    assert len(findings) == 1
+    finding = findings[0]
+    assert finding["severity"] == "info" and finding["acknowledgement_required"] is True
+    assert finding["file"] is None and finding["line"] is None
+    assert review["acknowledgements_required"] == [finding["id"]]
+    text = finding["description"]
+    assert "edited locally" in text and "separate local skill" in text
+    assert "version 2 replaces" in text
+    record = adapter.record(service, review["review_token"])
+    plan = adapter.receipts(service, "update").load(record["native_receipt_id"])
+    preserved = plan["preservation"]
+    assert preserved["action"] == "preserve_unmanaged_copy"
+    from pathlib import Path
+    folder = Path(preserved["destination"]).relative_to(host.skills_root).as_posix()
+    assert folder.startswith("managed-skill-local-before-v2-") and "/" not in folder
+    assert folder in text
+    # The acknowledgement gate is the catalog's, not an inference from the preview choice.
+    refused = adapter.confirm(_confirmation(review))
+    assert refused["error"]["code"] == "acknowledgement_required"
+    assert (target / "SKILL.md").read_bytes() == EDITED
+    assert not service.installed.pending_operations()
+    assert not (host.skills_root / folder).exists()
+
+
+def test_edited_update_confirm_keeps_edits_as_a_local_skill_and_installs_the_team_version(
+    tmp_path,
+):
+    adapter, service, host, target, client = _managed_update_bed(tmp_path)
+    (target / "SKILL.md").write_bytes(EDITED)
+    review = adapter.review(request(action="update", id="skill-1", version=None))["data"]
+    finding = _local_edits(review)[0]
+    result = adapter.confirm(_confirmation(review, acknowledgements=[finding["id"]]))
+    assert result["ok"], result
+    assert result["data"]["state"] == "completed" and result["data"]["outcome"] == "updated"
+    folder = next(part for part in finding["description"].split()
+                  if part.startswith("managed-skill-local-before-v2-")).rstrip(".,")
+    preserved = host.skills_root / folder
+    assert (preserved / "SKILL.md").read_bytes() == EDITED
+    assert not (preserved / ".hermes-catalog.json").exists()
+    assert (target / "SKILL.md").read_bytes() == next(
+        body for path, _mode, body in client.files[2] if path == "SKILL.md")
+    assert service.installed.installation("skill-1")["version"] == 2
+    assert len(service.installed._read()["operations"]) == 1
+
+
+def test_unedited_update_review_has_no_local_edits_finding_and_no_preservation_choice(tmp_path):
+    adapter, service, _host, _target, _client = _managed_update_bed(tmp_path)
+    review = adapter.review(request(action="update", id="skill-1", version=None))["data"]
+    assert review["confirmable"] and review["acknowledgements_required"] == []
+    assert _local_edits(review) == [] and review["scan"]["policy"] == "allow"
+    record = adapter.record(service, review["review_token"])
+    plan = adapter.receipts(service, "update").load(record["native_receipt_id"])
+    assert plan["modified"] is False
+    assert plan["preservation"] == {"action": "none", "destination": None}
+    assert plan["policy"]["accepted_modified_preservation"] is False
+
+
+def test_edited_uninstall_review_requires_one_local_edits_acknowledgement(tmp_path):
+    adapter, service, _host, target, client = _managed_uninstall_bed(tmp_path)
+    (target / "SKILL.md").write_bytes(EDITED)
+    review = adapter.review(request(action="uninstall", id="skill-1", version=None))["data"]
+    assert review["confirmable"] and review["scan"]["policy"] == "acknowledge"
+    findings = _local_edits(review)
+    assert len(findings) == 1
+    finding = findings[0]
+    assert finding["severity"] == "info" and finding["acknowledgement_required"] is True
+    assert review["acknowledgements_required"] == [finding["id"]]
+    assert "edited locally" in finding["description"]
+    assert "deletes the local edits" in finding["description"]
+    refused = adapter.confirm(_confirmation(review))
+    assert refused["error"]["code"] == "acknowledgement_required"
+    assert (target / "SKILL.md").read_bytes() == EDITED
+    assert not service.installed.pending_operations() and not client.deactivate_calls
+    result = adapter.confirm(_confirmation(review, acknowledgements=[finding["id"]]))
+    assert result["ok"], result
+    assert result["data"]["outcome"] == "uninstalled" and not target.exists()
+    assert len(client.deactivate_calls) == 1
+
+
+def test_unedited_uninstall_review_is_unchanged(tmp_path):
+    adapter, _service, _host, target, _client = _managed_uninstall_bed(tmp_path)
+    review = adapter.review(request(action="uninstall", id="skill-1", version=None))["data"]
+    assert review["confirmable"] and review["acknowledgements_required"] == []
+    assert _local_edits(review) == [] and review["scan"]["policy"] == "allow"
+    result = adapter.confirm(_confirmation(review))
+    assert result["ok"], result
+    assert result["data"]["outcome"] == "uninstalled" and not target.exists()
+
+
+def test_retained_review_without_local_edits_acknowledgement_cannot_consent_for_the_user(
+    tmp_path,
+):
+    """A generic review saved before this rule must not confirm an edited removal silently."""
+    from hermes_wisdom_plugin.catalog_reviews import _PREFIX
+
+    adapter, service, _host, target, _client = _managed_uninstall_bed(tmp_path)
+    (target / "SKILL.md").write_bytes(EDITED)
+    review = adapter.review(request(action="uninstall", id="skill-1", version=None))["data"]
+    state = service.installed._read()
+    saved = state["reviews"][_PREFIX + review["review_token"]]
+    saved["review"]["acknowledgements_required"] = []
+    saved["review"]["scan"]["findings"] = []
+    service.installed.state.set("installed-core", state)
+    record = adapter.record(service, review["review_token"])
+    assert adapter.authorize(service, record, [])["error"]["code"] == "acknowledgement_required"
+    refused = adapter.confirm(_confirmation(review))
+    assert refused["error"]["code"] == "acknowledgement_required"
+    assert (target / "SKILL.md").read_bytes() == EDITED
+    assert not service.installed.pending_operations()
+
+
+def test_pending_native_edited_update_resumed_through_the_catalog_needs_the_acknowledgement(
+    tmp_path,
+):
+    """A native journal begun with preservation is re-reviewed, never silently resumed."""
+    from pathlib import Path
+    from hermes_wisdom_plugin.errors import WisdomAuthError
+
+    adapter, service, host, target, client = _managed_update_bed(tmp_path)
+    (target / "SKILL.md").write_bytes(EDITED)
+    reviewer, executor = service._update_services()
+    native = reviewer.plan("skill-1", preserve_modified=True)
+    checks = iter([True, False])  # the journal begins, then the native caller loses authority
+    with pytest.raises(WisdomAuthError):
+        executor.apply(native["receipt"], may_apply=lambda: next(checks, False))
+    pending = service.installed.pending_operations("skill-1")
+    assert len(pending) == 1 and pending[0]["payload"]["receipt"] == native["receipt"]
+    assert (target / "SKILL.md").read_bytes() == EDITED
+
+    review = adapter.review(request(action="update", id="skill-1", version=None))["data"]
+    finding = _local_edits(review)
+    assert len(finding) == 1 and review["acknowledgements_required"] == [finding[0]["id"]]
+    assert adapter.confirm(_confirmation(review))["error"]["code"] == "acknowledgement_required"
+    assert (target / "SKILL.md").read_bytes() == EDITED
+    result = adapter.confirm(_confirmation(review, acknowledgements=[finding[0]["id"]]))
+    assert result["ok"], result
+    assert result["data"]["outcome"] == "updated"
+    preserved = host.skills_root / Path(native["preservation"]["destination"]).name
+    assert (preserved / "SKILL.md").read_bytes() == EDITED
+    assert (target / "SKILL.md").read_bytes() == next(
+        body for path, _mode, body in client.files[2] if path == "SKILL.md")
+    assert len(service.installed._read()["operations"]) == 1
