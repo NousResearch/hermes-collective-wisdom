@@ -103,10 +103,15 @@ local row. A catalog update of an edited skill shows a `local_edits` finding you
 your edited copy is kept in the Hermes skill archive (`.archive/collective-wisdom/<id>/<skill>`
 under your skills folder, where uninstalled team skills go too) and the team version replaces the
 installed copy. Hermes skill discovery never reads the archive, so the team skill keeps its name,
-and Hermes can restore the archived copy (`hermes curator restore <skill>`). A catalog uninstall
-of an edited skill asks for the same acknowledgement before moving the skill, including your
-edits, to that archive. `hermes wisdom update --preserve-modified` and the Desktop "Preserve
-locally modified files" option keep the edited copy in the same place.
+and Hermes can restore the archived copy (`hermes curator restore <skill>`). A restore lands at
+`<skills>/<skill>` beside the team skill, so both carry the same name and neither resolves by
+name until you rename the restored copy (its folder and the `name:` in its `SKILL.md`). Each
+acknowledged update of an edited skill adds another archived copy, and the restore takes the
+first copy it finds, not the newest: with several archived copies, move the folder the review
+named yourself. A catalog uninstall of an edited skill asks for the same acknowledgement before
+moving the skill, including your edits, to that archive. Native updates keep the edited copy in
+the same place: `hermes wisdom update --preserve-modified` and the Desktop "Preserve locally
+modified files" option.
 
 Each installed team skill holds a small `.hermes-catalog.json` marker, so Hermes refuses a new local
 skill with the same name even while the team library is offline. Local edits to installed team

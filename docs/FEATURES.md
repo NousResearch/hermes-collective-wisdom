@@ -48,7 +48,10 @@ unavailable. Author-source enrollment is metadata-only, not a catalog claim. A c
 uninstall of an edited skill adds one `local_edits` finding that must be acknowledged: the update
 keeps the edited copy in the Hermes skill archive (`.archive/collective-wisdom/<id>/<slug>`, the
 folder uninstalled trees use, excluded from skill discovery and restorable by Hermes) before the
-team version replaces it, the uninstall moves the skill including the edits to that archive.
+team version replaces it, the uninstall moves the skill including the edits to that archive. A
+restore lands at `<skills>/<slug>` beside the team skill and must be renamed before either
+resolves by name again, and with several archived copies of one slug the restore takes the first
+it finds, so the folder to take is the one the review named.
 Setup approval remains independent of installation.
 
 Re-enrolling a profile for another account or team, then returning to the original account,
