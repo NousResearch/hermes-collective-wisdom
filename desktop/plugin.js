@@ -1673,7 +1673,8 @@ export default {
     let warmed = false
     let warming = null
     // Serialize only until the first REST call succeeds so concurrent startup calls
-    // (/suggestions/desktop-card, /views, /bootstrap) cannot race core's cold hot-mount.
+    // (/suggestions/desktop-card, /views, /bootstrap) cannot race core's cold hot-mount
+    // (NousResearch/hermes-agent issue 163818). Remove once the host re-routes the losing request.
     const client = { active: () => active, rest: async (...args) => {
       if (!active) throw Object.assign(new Error('Collective Wisdom plugin is disabled.'), { stale: true })
       while (!warmed) {
