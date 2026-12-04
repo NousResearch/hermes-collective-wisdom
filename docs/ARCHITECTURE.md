@@ -57,10 +57,11 @@ then settles pending with `outcome: null` and the local installation revision. G
 terminal settlement happen outside the hold; retained terminal wire results precede receipt
 completion and support read-only replay after target reuse.
 
-Installed projection never claims an author's publication-only source. After disable, matching
-installed trees can be reclaimed on re-enable, while edited/replaced trees remain local. Catalog
-updates refuse local edits without writing a second preservation target. No Hub install bundle,
-model permission, automatic setup or new CLI surface is introduced.
+Installed projection never claims an author's publication-only source. After disable, installed
+trees with an active record are reclaimed on re-enable, edited or not. A catalog update of an edited
+tree keeps the edited copy as a separate local skill before replacing it, and a catalog uninstall
+deletes the edits, each only after the user acknowledges the review's `local_edits` finding. No Hub
+install bundle, model permission, automatic setup or new CLI surface is introduced.
 
 ## Best-effort notices and native reviews
 

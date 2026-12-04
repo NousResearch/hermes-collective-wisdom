@@ -96,11 +96,13 @@ outage is shown as unavailable, not an empty library. Older hosts, or hosts wher
 is not granted, retain the existing Wisdom commands and management pages unchanged. This
 integration does not change `hermes skills` CLI commands.
 
-Disabling the plugin leaves its files as ordinary local skills. Re-enabling only reclaims
-unchanged trees still matching Wisdom's records; it never deletes or overwrites local replacements.
-An author's published source stays an ordinary local row. Catalog updates with local edits are
-refused: archive or rename the edited copy in Skills, then review the update again. The catalog
-does not automatically write a second preservation copy.
+Disabling the plugin leaves its files as ordinary local skills. Re-enabling reclaims the trees
+still recorded as installed, edited or not, the way Hermes keeps edited bundled and hub skills
+tracked; it never deletes or overwrites anything. An author's published source stays an ordinary
+local row. A catalog update of an edited skill shows a `local_edits` finding you must acknowledge:
+your edited copy is kept as a separate local skill (`<skill>-local-before-v<N>-<id>` under your
+skills folder) and the team version replaces the installed copy. A catalog uninstall of an edited
+skill asks for the same acknowledgement before deleting the edits.
 
 Each installed team skill holds a small `.hermes-catalog.json` marker, so Hermes refuses a new local
 skill with the same name even while the team library is offline. Local edits to installed team
