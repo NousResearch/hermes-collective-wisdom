@@ -1343,6 +1343,17 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         self.check_owner()
         return {**result, "slug": slug}
 
+    def check_installed_update(self, skill_id):
+        """Check one managed installation by its exact Gateway id.
+
+        Catalog ids are never readable references, so the detail read and slug
+        listing that ``check_update`` resolves a reference with are skipped; the
+        checker reads the installation row and the Gateway authority only.
+        """
+        result = self._update_services()[0].check(skill_id)
+        self.check_owner()
+        return result
+
     def _resolve_update_reference(self, reference):
         detail = self.resolve_skill(reference)
         skill = detail.get("skill") if isinstance(detail, dict) else None
@@ -1775,9 +1786,17 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
             org_slug=getattr(self.account, "organization_slug", None),
         )
 
+    def probe_discovery(self):
+        """Confirm the library is reachable and authorized with one unenriched row."""
+        self._discovery().probe()
+
     def list_skills(self):
         """Read one raw discovery page."""
         return self._discovery().list_skills()
+
+    def skill_detail(self, skill_id):
+        """Read one skill by its exact Gateway id; catalog ids are never slugs."""
+        return self._discovery().show(skill_id)
 
     def search_skills(self, query=None):
         """Read published skills matching the supplied query."""

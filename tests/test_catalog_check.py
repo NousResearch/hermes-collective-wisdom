@@ -23,7 +23,7 @@ def test_check_maps_authoritative_status_without_preparing_a_review(
         installed = store
         def native_owner(self):
             return dict(owner)
-        def check_update(self, skill_id):
+        def check_installed_update(self, skill_id):
             calls.append(skill_id)
             return {"state": state, "installed_version": 1, "latest_version": 2}
     @contextmanager
@@ -45,7 +45,7 @@ def test_check_uses_real_existing_checker(update_executor):
     executor, store, client, receipts, _plan, _target, owner = update_executor
     checker = UpdateReviewer(client, store, receipts, executor.host, lambda: dict(owner))
     service = SimpleNamespace(installed=store, native_owner=lambda: dict(owner),
-                              check_update=checker.check)
+                              check_installed_update=checker.check)
     @contextmanager
     def services():
         yield service
@@ -61,7 +61,7 @@ def test_check_reports_an_edited_tree_against_the_gateway_like_an_unedited_one(u
     executor, store, client, receipts, _plan, target, owner = update_executor
     checker = UpdateReviewer(client, store, receipts, executor.host, lambda: dict(owner))
     service = SimpleNamespace(installed=store, native_owner=lambda: dict(owner),
-                              check_update=checker.check)
+                              check_installed_update=checker.check)
     @contextmanager
     def services():
         yield service
@@ -107,7 +107,7 @@ def test_check_isolates_an_unreviewable_edited_tree_from_the_other_skills(update
     @contextmanager
     def services():
         yield SimpleNamespace(installed=store, native_owner=lambda: dict(owner),
-                              check_update=lambda skill_id: (checked.append(skill_id),
+                              check_installed_update=lambda skill_id: (checked.append(skill_id),
                                                              checker.check(skill_id))[1])
     for ids in ([], ["skill-1", "skill-2"], ["skill-2", "skill-1"]):
         result = CatalogProvider(services, "collective-wisdom", executor.host).check(
@@ -131,7 +131,7 @@ def test_check_maps_a_package_refusal_from_the_checker_to_that_item_only(update_
         installed = store
         def native_owner(self):
             return dict(owner)
-        def check_update(self, skill_id):
+        def check_installed_update(self, skill_id):
             calls.append(skill_id)
             if skill_id == "skill-2":
                 raise PackagePolicyError("skill root must be a regular directory")
@@ -151,7 +151,7 @@ def test_check_rejects_unowned_or_malformed_ids_without_remote_read(update_execu
     from types import SimpleNamespace
     executor, store, _client, _receipts, _plan, _target, owner = update_executor
     service = SimpleNamespace(installed=store, native_owner=lambda: dict(owner),
-                              check_update=lambda *_a: pytest.fail("remote read"))
+                              check_installed_update=lambda *_a: pytest.fail("remote read"))
     @contextmanager
     def services():
         yield service

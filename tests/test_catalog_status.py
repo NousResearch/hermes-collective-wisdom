@@ -446,3 +446,102 @@ def test_unavailable_host_skill_inspection_fails_unknown(tmp_path, monkeypatch):
     result = status.for_skill("skill-1", "incident-handoff", 2)
 
     assert result["text"] == "Installation status unavailable"
+
+
+def _host_tools(tmp_path, tree, external=(), *, resolver=None):
+    """Fake host modules: the per-slug resolver plus the primitives it is built from."""
+    base = tmp_path / "profile" / "skills"
+    counts = {"iter": 0, "read": 0, "resolver": 0}
+    for relative, text in tree.items():
+        (base / relative).mkdir(parents=True, exist_ok=True)
+        (base / relative / "SKILL.md").write_text(text, encoding="utf-8")
+
+    def read_skill_name(skill_md, fallback):
+        counts["read"] += 1
+        head = skill_md.read_text(encoding="utf-8").split("\n")
+        names = (line.split(":", 1)[1].strip() for line in head if line.startswith("name:"))
+        return next(names, fallback)
+
+    def iter_skill_index_files(skills_dir, filename):
+        counts["iter"] += 1
+        assert skills_dir == base and filename == "SKILL.md"
+        return iter(sorted(skills_dir.rglob(filename)))
+
+    def find_skill_dir(slug):
+        counts["resolver"] += 1
+        return resolver(slug) if resolver else None
+
+    tools = SimpleNamespace(
+        _find_skill_dir=find_skill_dir, _skills_dir=lambda: base, read_skill_name=read_skill_name,
+        iter_skill_index_files=iter_skill_index_files,
+        is_external_skill_path=lambda path: any(base / item in path.parents for item in external),
+    )
+    return base, tools, counts
+
+
+def test_unmanaged_lookups_read_the_local_skills_tree_once_per_reader(tmp_path, monkeypatch):
+    """Twenty rows cost one tree walk and one frontmatter read per SKILL.md, not twenty walks.
+
+    The host's per-slug resolver walks the whole skills tree and parses every
+    frontmatter on each call; a discovery page of twenty rows made the Skills tab
+    pay that twenty times per route.
+    """
+    tree = {
+        "ops/incident-handoff": "---\nname: incident-handoff\n---\n# ops copy\n",
+        "duplicate-named": "---\nname: incident-handoff\n---\n# second copy, first wins\n",
+        "folder-named": "# no frontmatter: the folder name is the skill name\n",
+        "mounted/external-one": "---\nname: external-one\n---\n# excluded by the host\n",
+    }
+    base, tools, counts = _host_tools(tmp_path, tree, external=("mounted",))
+    monkeypatch.setattr("hermes_wisdom_plugin.catalog_status.import_module", lambda _name: tools)
+    profile = tmp_path / "profile"
+    status = CatalogInstallationStatus(
+        installed_store(tmp_path / "state"), _owner(profile), profile)
+
+    states = {slug: status.for_skill(f"skill-{index}", slug, 2)["state"]
+              for index, slug in enumerate(["incident-handoff", "folder-named", "external-one"]
+                                           + [f"absent-{index}" for index in range(17)])}
+
+    assert states["incident-handoff"] == "unmanaged_local"
+    assert states["folder-named"] == "unmanaged_local"
+    assert states["external-one"] == "not_installed"
+    assert all(states[f"absent-{index}"] == "not_installed" for index in range(17))
+    assert counts == {"iter": 1, "read": 3, "resolver": 0}, counts
+    first = base / "duplicate-named"
+    assert status._unmanaged_dir("incident-handoff") == first  # pylint: disable=protected-access
+
+
+def test_unmanaged_lookup_falls_back_to_the_host_resolver_without_index(tmp_path, monkeypatch):
+    """An older host that offers only ``_find_skill_dir`` keeps the per-slug path."""
+    profile = tmp_path / "profile"
+    authored = profile / "skills" / "ops" / "incident-handoff"
+    authored.mkdir(parents=True)
+    (authored / "SKILL.md").write_text("# Owner copy\n", encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(
+        "hermes_wisdom_plugin.catalog_status.import_module",
+        lambda _name: SimpleNamespace(_find_skill_dir=lambda slug: calls.append(slug) or authored),
+    )
+    status = CatalogInstallationStatus(
+        installed_store(tmp_path / "state"), _owner(profile), profile)
+
+    assert status.for_skill("skill-1", "incident-handoff", 2)["state"] == "unmanaged_local"
+    assert status.for_skill("skill-2", "other", 2)["state"] == "unmanaged_local"
+    assert calls == ["incident-handoff", "other"]
+
+
+def test_unreadable_skills_tree_fails_unknown_for_every_row(tmp_path, monkeypatch):
+    """A tree walk that raises is unknown status, never a Not installed label."""
+    base, tools, _counts = _host_tools(tmp_path, {"ops/one": "---\nname: one\n---\n"})
+
+    def broken(_skills_dir, _filename):
+        raise OSError("skills tree unreadable")
+    tools.iter_skill_index_files = broken
+    monkeypatch.setattr("hermes_wisdom_plugin.catalog_status.import_module", lambda _name: tools)
+    profile = tmp_path / "profile"
+    status = CatalogInstallationStatus(
+        installed_store(tmp_path / "state"), _owner(profile), profile)
+
+    assert status.for_skill("skill-1", "one", 2)["text"] == "Installation status unavailable"
+    assert status.for_skill("skill-2", "two", 2)["text"] == "Installation status unavailable"
+    assert base.is_dir()

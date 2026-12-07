@@ -121,7 +121,7 @@ def test_registered_descriptor_and_read_rows_share_cached_team_label(
     assert provider.search(request(query="skill-0"))["data"]["items"][0]["provider"]["label"] \
         == expected
     service.client = Client()
-    service.resolve_skill = lambda _id: {"skill": {"id": "skill-1", "slug": "skill-1"}}
+    service.skill_detail = lambda _id: {"skill": {"id": "skill-1", "slug": "skill-1"}}
     assert provider.inspect(request(id="skill-1", version="1"))["data"]["entry"]["provider"] \
         ["label"] == expected
     info.org_name = "Different team after registration"
