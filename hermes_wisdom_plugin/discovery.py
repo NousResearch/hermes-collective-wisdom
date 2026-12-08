@@ -133,8 +133,9 @@ class Discovery:  # pylint: disable=too-many-instance-attributes
             deadline_check()
             self._check_owner()
             return hit
+        generation = cache.generation()
         rows = self._walk(None)
-        cache.put(self._listing_cache_key, rows)
+        cache.put(self._listing_cache_key, rows, generation=generation)
         return rows
 
     def _walk(self, q: str | None) -> list[dict[str, Any]]:

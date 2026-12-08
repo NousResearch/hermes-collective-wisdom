@@ -13,7 +13,10 @@ checks, the catalog deadline) is evaluated on every read, cached or not.
 Invalidation is total and happens at the wire boundary: ``WisdomClient``
 calls :func:`invalidate` after every non-GET request it sends, whether or not
 the request succeeded, so install, update, uninstall, publication and
-enrollment writes made by this process all drop the cached listing. A
+enrollment writes made by this process all drop the cached listing. A walk
+that was already in flight when such a write landed is served to its own
+caller but not stored (``clear`` bumps a generation that ``put`` checks), so
+no later reader is handed rows read before the write. A
 different owner binding (Gateway, organization, account, enrollment, profile)
 is a different key and never reads another binding's rows.
 """
@@ -41,6 +44,7 @@ class ListingCache:
         self._max_entries = max_entries
         self._entries: dict[Hashable, tuple[float, Rows]] = {}
         self._lock = threading.Lock()
+        self._generation = 0
 
     def get(self, key: Hashable, *, max_age: float) -> Rows | None:
         """Return a copy of the rows stored under ``key`` if younger than ``max_age``."""
@@ -54,11 +58,19 @@ class ListingCache:
                 return None
             return deepcopy(rows)
 
-    def put(self, key: Hashable, rows: Rows) -> None:
+    def generation(self) -> int:
+        """Changes on every clear; a walk begun under an older one must not be stored."""
+
+        with self._lock:
+            return self._generation
+
+    def put(self, key: Hashable, rows: Rows, *, generation: int | None = None) -> None:
         """Store a private copy of ``rows`` under ``key``, evicting the oldest entry when full."""
 
         copied = deepcopy(rows)
         with self._lock:
+            if generation is not None and generation != self._generation:
+                return
             self._entries.pop(key, None)
             while len(self._entries) >= self._max_entries:
                 oldest = min(self._entries, key=lambda name: self._entries[name][0])
@@ -74,14 +86,16 @@ class ListingCache:
         cached = self.get(key, max_age=max_age)
         if cached is not None:
             return cached
+        generation = self.generation()
         rows = loader()
-        self.put(key, rows)
+        self.put(key, rows, generation=generation)
         return deepcopy(rows)
 
     def clear(self) -> None:
         """Drop every entry."""
 
         with self._lock:
+            self._generation += 1
             self._entries.clear()
 
 

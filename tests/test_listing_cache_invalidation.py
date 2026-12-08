@@ -11,12 +11,16 @@ is pinned at the wire boundary of the real client, so every caller is covered.
 
 from __future__ import annotations
 
+import threading
+from types import SimpleNamespace
+
 import pytest
 import requests
 
 from test_client import Response, Session
 from hermes_wisdom_plugin import listing_cache
 from hermes_wisdom_plugin.client import WisdomClient, WisdomGatewayCredentials
+from hermes_wisdom_plugin.discovery import Discovery
 from hermes_wisdom_plugin.errors import WisdomUnavailable
 
 
@@ -125,3 +129,67 @@ def test_a_write_that_times_out_still_clears_the_cache():
                               version=2, takedown_generation=0, update_mode=None)
 
     assert not _still_cached(calls)
+
+
+class _Row:  # pylint: disable=missing-class-docstring
+    def __init__(self, value):
+        self.value = value
+
+    def model_dump(self, mode="json"):  # pylint: disable=unused-argument
+        return dict(self.value)
+
+
+@pytest.mark.parametrize("reader_ttl", [60.0, 900.0])
+def test_a_walk_in_flight_when_a_write_lands_does_not_put_the_old_rows_back(
+    monkeypatch, reader_ttl,
+):
+    """Cell A: reader A starts the walk, ``record_install`` completes and invalidates,
+    A finishes with the rows it read BEFORE the write. Later readers must see the
+    Gateway's post-write rows from their first read, for the catalog's 60 s reader
+    and the 15 min auto-install reader alike."""
+    listing_cache.invalidate()
+    clock = {"now": 0.0}
+    monkeypatch.setattr(listing_cache.SHARED, "_clock", lambda: clock["now"])
+    gateway = {"install_count": 0, "latest_version": 1}
+    entered, release = threading.Event(), threading.Event()
+    served: list[dict] = []
+
+    def list_skills(*, cursor=None, limit=None, q=None):  # pylint: disable=unused-argument
+        snapshot = dict(gateway)  # what the Gateway answers when this GET is served
+        served.append(snapshot)
+        if len(served) == 1:
+            entered.set()
+            assert release.wait(5)
+        row = _Row({"id": "skill-1", "slug": "incident-handoff", **snapshot})
+        return SimpleNamespace(skills=[row], next_cursor=None)
+
+    fake = SimpleNamespace(list_skills=list_skills, skill=lambda *_: None, version=lambda *_: None)
+
+    def reader() -> Discovery:
+        return Discovery(
+            fake, lambda: None, "https://portal.example", "org-1",
+            listing_cache=listing_cache.SHARED, listing_cache_key=("binding",),
+            listing_cache_ttl=reader_ttl,
+        )
+
+    first: dict = {}
+    walker = threading.Thread(target=lambda: first.update(rows=reader().search_skills(None)))
+    walker.start()
+    assert entered.wait(5)
+    # The write lands on the Gateway and the real client invalidates the cache.
+    gateway.update(install_count=1, latest_version=2)
+    writer = _client(Response(200, {"installed_version": 2, "effective_update_mode": "MANUAL"}))
+    writer.record_install(skill_id="skill-1", installation_id="install-1", version=2,
+                          takedown_generation=0, update_mode="MANUAL")
+    release.set()
+    walker.join(5)
+    assert first["rows"][0]["install_count"] == 0  # the in-flight reader saw the old Gateway
+
+    try:
+        for now in (1.0, reader_ttl - 1.0):
+            clock["now"] = now
+            rows = reader().search_skills(None)
+            assert (rows[0]["install_count"], rows[0]["latest_version"]) == (1, 2), now
+        assert len(served) == 2  # one fresh walk after the write, then served from the cache
+    finally:
+        listing_cache.invalidate()

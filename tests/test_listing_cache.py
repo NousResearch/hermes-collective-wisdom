@@ -141,3 +141,32 @@ def test_module_invalidate_clears_the_shared_process_cache():
 
     assert listing_cache.SHARED.fetch(("k",), _loader(_rows("b"), calls), max_age=60) == _rows("b")
     assert calls == [True, True]
+
+
+def test_rows_loaded_across_a_clear_are_returned_but_not_stored():
+    """A walk that began before ``clear()`` may carry pre-write rows: serve them to
+    that caller, never to the next one (the cache holds nothing it saw cleared)."""
+    cache = ListingCache(clock=Clock())
+    calls = []
+
+    def stale_loader():
+        calls.append(True)
+        cache.clear()  # the write lands while this walk is in flight
+        return _rows("stale")
+
+    assert cache.fetch(("k",), stale_loader, max_age=60) == _rows("stale")
+    assert cache.get(("k",), max_age=60) is None
+    assert cache.fetch(("k",), _loader(_rows("fresh"), calls), max_age=60) == _rows("fresh")
+    assert calls == [True, True]
+
+
+def test_put_from_before_a_clear_is_dropped_while_a_current_put_is_kept():
+    cache = ListingCache(clock=Clock())
+
+    before = cache.generation()
+    cache.clear()
+    cache.put(("k",), _rows("stale"), generation=before)
+    assert cache.get(("k",), max_age=60) is None
+
+    cache.put(("k",), _rows("fresh"), generation=cache.generation())
+    assert cache.get(("k",), max_age=60) == _rows("fresh")
