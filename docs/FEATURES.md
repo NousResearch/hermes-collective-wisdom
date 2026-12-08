@@ -134,6 +134,30 @@ advisory lease, liveness registry, rescue queue, retry worker, synthetic continu
 or exact cross-device delivery cap. Opening a notice starts the ordinary explicit
 review. It never grants consent.
 
+## Install suggestions from the org-recommended pool (preview, opt-in)
+
+The same background fork may judge whether a team skill the organization marked
+Recommended, and the profile has not installed, would have helped the session's work.
+`hermes_wisdom_plugin/install_suggest.py` builds the pool from one owner-checked
+discovery read: the Gateway listing's `recommendation` per skill (the org recommended
+tier: `version`, `source` `admin_approval` or `open_policy`, `set_at`), filtered to
+active skills whose local status is `not_installed` (installed, removed on purpose, a
+local skill of the same name and an unreadable status stay out), not chosen Never, this
+recommended version not yet judged, and not declared for another platform in the
+recorded manifest (a hint; the install review gates). Most recently recommended first,
+then most installed, at most eight. Empty before enrollment and on any Wisdom failure.
+
+The pool reaches the fork as one prompt section (slug, recommended version, clipped
+description; never ids, hashes or session content) and the fork may call
+`wisdom_install_suggestion` once for one listed skill. That call records one row in the
+install suggestion log (`wisdom-install-suggest`, keyed by Gateway skill id and version,
+separate from the share log); entries the fork did not pick are marked judged when the
+fork finished. Nothing is shown yet: the install card, delivery and Not now / Never
+controls are the next slice. Off unless `install_suggest` is explicitly `true`; off, the
+share fork is byte for byte what it was. Fork only: the tool registers only on a host with
+`ctx.fork_session`, and the side question has no install path. Design and slices:
+`SPEC.md` of the install-suggestions lane.
+
 ## Automatic share suggestions
 
 A current team account with `wisdom:read` can receive local suggestions without an
@@ -301,7 +325,8 @@ small JSON record:
 - qualification counters and candidates;
 - notice cursor and bounded offer markers;
 - explicit native review records;
-- automatic share suggestion choices and decisions (`wisdom-auto-suggest`); and
+- automatic share suggestion choices and decisions (`wisdom-auto-suggest`);
+- install suggestion candidates, verdicts and recorded picks (`wisdom-install-suggest`); and
 - managed install/update records owned by the install subsystem.
 
 Shared timestamps use one short aggregate read-modify-write lock. No network call,

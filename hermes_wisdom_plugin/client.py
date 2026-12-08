@@ -68,6 +68,17 @@ class WireModel(BaseModel):
     model_config = ConfigDict(extra="allow", strict=True)
 
 
+class Recommendation(WireModel):
+    """The org recommended tier's mark on one skill version (Gateway ``recommendation``)."""
+
+    version: int = Field(gt=0)
+    proposal_id: str | None = Field(default=None, max_length=512)
+    source: Literal["admin_approval", "open_policy"]
+    set_at: str = Field(min_length=1, max_length=64)
+    set_by_user_id: str | None = Field(default=None, max_length=512)
+    reason: str | None = Field(default=None, max_length=4096)
+
+
 class SkillSummary(WireModel):
     """One organization-visible skill in a discovery page."""
 
@@ -84,6 +95,8 @@ class SkillSummary(WireModel):
     system_spec: SystemSpecification | None
     security_check: dict[str, Any] | None = None
     professionalism_check: dict[str, Any] | None = None
+    # Present only when the Gateway's promotion store is wired; null when not recommended.
+    recommendation: Recommendation | None = None
 
 
 class SkillList(WireModel):
@@ -91,6 +104,8 @@ class SkillList(WireModel):
 
     skills: list[SkillSummary] = Field(max_length=100)
     next_cursor: str | None = Field(default=None, max_length=_MAX_CURSOR_BYTES)
+    # ``review`` or ``open``; absent on a Gateway without the promotion store.
+    promotion_policy: str | None = Field(default=None, max_length=32)
 
 
 class SkillDetail(WireModel):

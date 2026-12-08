@@ -35,6 +35,11 @@ CLI, TUI or Desktop session or a private Slack or Telegram chat. At most
 day, a skill revision is asked about once, and a skill the owner chose
 "Don't ask again for this skill" for is not suggested again until they allow it. Once
 the plugin starts unloading, no suggestion turn starts.
+
+Install suggestions (``install_suggest``, opt-in while their card is unbuilt): the same fork
+also sees the organization's Recommended team skills that are not installed here and may call
+``wisdom_install_suggestion`` once for one of them. That pick is recorded in a separate log
+(``INSTALL_STATE_KEY``); nothing is shown yet. The side question has no install path.
 """
 # pylint: disable=too-many-lines
 
@@ -53,11 +58,14 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from .card_delivery import REFUSED as CARD_REFUSED
 from .card_delivery import CardPoster
 from .delivery_fence import DeliveryFence
+from .install_suggest import (
+    INSTALL_SETTING, INSTALL_STATE_KEY, INSTALL_TOOL, install_lines, suggestion_tool_parameters,
+)
 from .session_fork import REFUSED, ForkRunner
 from .setup_lock import managed_operation_guard
 from .share_suggest import _inject, hermes_command
@@ -71,6 +79,8 @@ FORK_CAPABILITY = "llm.session_fork"
 # The plugin's auxiliary task for the fork; it inherits core's background review routing.
 FORK_TASK = "hermes_collective_wisdom_share_suggest"
 FORK_MAX_ITERATIONS = 4
+# One more iteration when the fork may also call the install tool (two calls plus a closing line).
+FORK_MAX_ITERATIONS_WITH_INSTALLS = 5
 FORK_TIMEOUT = 300.0
 FORK_CANDIDATES = 3
 HOOKS = ("post_llm_call", "post_tool_call", "on_skill_lifecycle")
@@ -86,7 +96,6 @@ LOCAL_SURFACES = frozenset({"cli", "tui", "desktop"})
 _CREATED = frozenset({"created", "patched", "edited"})
 _OWN_PROVENANCE = frozenset({"local", "agent_created"})
 _STATE_KEY = "wisdom-auto-suggest"
-_LOCK = "\0wisdom-auto-suggest"
 _MAX_SESSIONS = 64
 _MAX_DECISIONS = 200
 _MAX_PENDING = 20
@@ -110,13 +119,7 @@ TOOL_SCHEMA = {
         "displays a card: the owner chooses Share, Not now or Don't ask again for this "
         "skill on it. It never shares, uploads or publishes anything."
     ),
-    "parameters": {
-        "type": "object", "additionalProperties": False, "required": ["skill"],
-        "properties": {
-            "skill": {"type": "string", "minLength": 1, "maxLength": _NAME_LIMIT},
-            "reason": {"type": "string", "maxLength": _REASON_LIMIT},
-        },
-    },
+    "parameters": suggestion_tool_parameters(),
 }
 
 
@@ -209,17 +212,25 @@ def _own_skill(facts: Mapping[str, Any]) -> str | None:
 
 
 class SuggestionStore:  # pylint: disable=too-many-public-methods
-    """Durable choices and decisions in this profile's plugin state."""
+    """Durable choices and decisions in this profile's plugin state.
 
-    def __init__(self, state: Any, root: Path, *, clock: Callable[[], float] = time.time):
+    ``key`` names the state entry: share suggestions (the default) are keyed by skill name and
+    content hash; install suggestions (``INSTALL_STATE_KEY``) by Gateway skill id and recommended
+    version. Each key has its own cross-process lock, so the two logs never mix or block each other.
+    """
+
+    def __init__(self, state: Any, root: Path, *, clock: Callable[[], float] = time.time,
+                 key: str = _STATE_KEY):
         if state is None or not callable(getattr(state, "get", None)):
             raise TypeError("host PluginState is required")
         self.state = state
         self.root = Path(root)
         self.clock = clock
+        self.key = key
+        self._lock_name = "\0" + key
 
     def _load(self) -> dict[str, Any]:
-        value = self.state.get(_STATE_KEY)
+        value = self.state.get(self.key)
         if not isinstance(value, dict) or value.get("version") != 1:
             value = {}
         return {
@@ -234,10 +245,10 @@ class SuggestionStore:  # pylint: disable=too-many-public-methods
     @contextmanager
     def change(self) -> Iterator[dict[str, Any]]:
         """One serialized read-modify-write, shared with other processes of this profile."""
-        with managed_operation_guard(self.root, _LOCK, wait=True):
+        with managed_operation_guard(self.root, self._lock_name, wait=True):
             value = self._load()
             yield value
-            self.state.set(_STATE_KEY, value)
+            self.state.set(self.key, value)
 
     def snapshot(self) -> dict[str, Any]:
         """A detached copy of the stored state."""
@@ -429,29 +440,51 @@ def verdict_prompt(candidate: Mapping[str, Any]) -> str:
     ))
 
 
-def fork_prompt(candidates: list[Mapping[str, Any]]) -> str:
-    """The background fork's task: judge these skills, suggest at most one through the tool."""
+def fork_prompt(candidates: Sequence[Mapping[str, Any]],
+                installs: Sequence[Mapping[str, Any]] | None = None) -> str:
+    """The background fork's task: judge these skills, suggest at most one through each tool.
+
+    ``candidates`` are the owner's own skills (share). ``installs`` is the org-recommended pool
+    (``install_suggest.install_candidates``); empty or None keeps the share-only prompt byte for
+    byte. Either section may be absent, never both (callers check).
+    """
     lines = [
         "Collective Wisdom background check. This is not a message to reply to, and nothing "
         "here asks you to change files or run commands.",
-        "These are my own Hermes skills from this session:",
     ]
-    lines.extend(
-        f"- {_name(item.get('name'))}: {_why(item)}. "
-        f"{clean_text(item.get('description')) or '(no description)'} "
-        f"({int(item.get('uses') or 0)} uses, {int(item.get('edits') or 0)} edits)"
-        for item in candidates
-    )
-    lines.extend((
-        "Using what you saw in this session, decide whether one of them would clearly help "
-        "teammates in my organization if I shared it through Collective Wisdom. Skip any that "
-        "look personal, specific to this machine or project, unfinished, or likely to contain "
-        "secrets.",
-        f"If one clearly qualifies, call {TOOL} once with its exact name as skill and a "
-        "one-line reason. Call it at most once and for at most one skill; if none qualifies, "
-        "call no tool. The tool only shows me a card to choose from; it never shares anything.",
-        "Finish with one short line.",
-    ))
+    if candidates:
+        lines.append("These are my own Hermes skills from this session:")
+        lines.extend(
+            f"- {_name(item.get('name'))}: {_why(item)}. "
+            f"{clean_text(item.get('description')) or '(no description)'} "
+            f"({int(item.get('uses') or 0)} uses, {int(item.get('edits') or 0)} edits)"
+            for item in candidates
+        )
+    if installs:
+        lines.append("These team skills are recommended by my organization and not installed "
+                     "here:")
+        lines.extend(install_lines(list(installs)))
+    if candidates:
+        lines.extend((
+            "Using what you saw in this session, decide whether one of them would clearly help "
+            "teammates in my organization if I shared it through Collective Wisdom. Skip any that "
+            "look personal, specific to this machine or project, unfinished, or likely to contain "
+            "secrets.",
+            f"If one clearly qualifies, call {TOOL} once with its exact name as skill and a "
+            "one-line reason. Call it at most once and for at most one skill; if none qualifies, "
+            "call no tool. The tool only shows me a card to choose from; it never shares anything.",
+        ))
+    if installs:
+        lines.extend((
+            "Using what you saw in this session, decide whether one of the recommended team "
+            "skills would clearly have helped the work in this session, or the work I am doing "
+            "now. Judge from its name and description only.",
+            f"If one clearly qualifies, call {INSTALL_TOOL} once with its exact name as skill and "
+            "a one-line reason naming what in this session it would have helped with. Call it at "
+            "most once and for at most one skill; if none qualifies, call no tool. The tool only "
+            "shows me a card to choose from; it never installs anything.",
+        ))
+    lines.append("Finish with one short line.")
     return "\n".join(lines)
 
 
@@ -543,8 +576,14 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
         clock: Callable[[], float] = time.time,
         fork_session: Callable[..., Any] | None = None, fork_task: str | None = None,
         plugin_id: str = "collective-wisdom", cards: CardPoster | None = None,
+        install_pool: Callable[[], list[dict[str, Any]]] | None = None,
+        install_store: SuggestionStore | None = None,
     ) -> None:
         self.store = store
+        # Install suggestions: the org-recommended pool (``install_suggest``) and their own log.
+        self.install_pool = install_pool
+        self.install_store = install_store or SuggestionStore(
+            store.state, store.root, clock=clock, key=INSTALL_STATE_KEY)
         self.side_question = side_question
         self.fork_session = fork_session
         self._forks = ForkRunner()
@@ -645,9 +684,12 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
         if (not isinstance(token, str) or not token or not session_id or self._closed
                 or not self.profile_current()):
             return
+        installs_on = self._installs_on()
         with self._lock:
             state = self._sessions.get(session_id)
-            if state is None or not state["candidates"] or self._busy:
+            if state is None and installs_on:
+                state = self._session_state(session_id)  # The pool alone can start a check.
+            if state is None or (not state["candidates"] and not installs_on) or self._busy:
                 return
         if self.setting(SETTING, True) is False or not self._cadence_due(facts, state):
             return
@@ -660,21 +702,39 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
         try:
             route = self._route(facts)
             mode = None if route is None else self.mode()
-            skip = ("not the owner's private chat or local session" if route is None
-                    else "no granted way to ask" if mode is None
-                    else "daily limit reached" if not self.store.day_open(self._daily_limit())
-                    else None)
+            share_open = bool(candidates) and self.store.day_open(self._daily_limit())
+            skip = self._skip_reason(route, mode, share_open, bool(candidates), installs_on)
             if skip is not None:
                 logger.info("Collective Wisdom suggestion check skipped: %s", skip)
                 self._release()
                 return
-            logger.info("Collective Wisdom suggestion check started (%s, %d skill(s))",
-                        mode, len(candidates))
+            if not share_open:
+                candidates = {}  # Share has had its day; the fork judges the pool alone.
+            logger.info("Collective Wisdom suggestion check started (%s, %d skill(s)%s)",
+                        mode, len(candidates), ", with the recommended pool" if installs_on
+                        and mode == "fork" else "")
             check = self._fork_check if mode == "fork" else self._check
             self.start(lambda: check(token, session_id, route, candidates))
         except Exception:  # pylint: disable=broad-exception-caught
             self._release()
             logger.warning("Collective Wisdom suggestion check could not start", exc_info=True)
+
+    def _installs_on(self) -> bool:
+        """Whether this check may also judge the org-recommended pool (explicit opt-in while the
+        install card is not shipped; the pool is read only inside the fork path)."""
+        return self.install_pool is not None and self.setting(INSTALL_SETTING, False) is True
+
+    @staticmethod
+    def _skip_reason(route: dict[str, Any] | None, mode: str | None, share_open: bool,
+                     candidates: bool, installs_on: bool) -> str | None:
+        """Why a due check does not start, or None. Installs need the fork."""
+        if route is None:
+            return "not the owner's private chat or local session"
+        if mode is None:
+            return "no granted way to ask"
+        if share_open or (installs_on and mode == "fork"):
+            return None
+        return "daily limit reached" if candidates else "install suggestions need the session fork"
 
     def _cadence_due(self, facts: Mapping[str, Any], state: dict[str, Any]) -> bool:
         """Core's review cadence when the host sends it; else this plugin's tool-call count.
@@ -799,29 +859,20 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
     # Background fork -----------------------------------------------------------------------
     def _fork_check(self, token: str, session_id: str, route: dict[str, Any],
                     candidates: dict[str, str]) -> None:
-        """Fork the session agent over the viable candidates; it may suggest one."""
+        """Fork the session agent over the viable candidates and the org-recommended pool; it may
+        suggest one skill to share and one team skill to install."""
         offer: dict[str, Any] | None = None
         try:
             offered = self._viable(session_id, candidates, limit=FORK_CANDIDATES)
-            if not offered:
+            installs = self._install_candidates()
+            if not offered and not installs:
                 return
-            for item in offered:
-                self.store.record("candidate", item["name"], action=item["action"],
-                                  content_hash=item["content_hash"], session_id=session_id)
-                self.store.record("asked", item["name"], content_hash=item["content_hash"],
-                                  via="fork")
-            offer = {"session_id": session_id, "route": route, "suggested": None,
-                     "closed": False, "skills": {item["name"]: item for item in offered},
-                     "expires_at": self.clock() + PENDING_TTL_SECONDS}
+            offer = self._open_offer(session_id, route, offered, installs)
             with self._lock:
                 self._offer = offer  # Before the fork starts: it may call the tool at once.
-            outcome = self._run_fork(token, offered)
+            outcome = self._run_fork(token, offered, installs)
             self._settle(offer, outcome)
-            with self._lock:
-                suggested = offer["suggested"]
-            if suggested is not None:
-                self._deliver(offer["skills"][suggested], str(offer.get("reason") or ""),
-                              session_id, route)
+            self._deliver_picks(offer, session_id, route)
             if outcome == REFUSED and self._side_question_ready() and not self._closed:
                 self._fork_refused = True
                 logger.info("Collective Wisdom: the host refused the suggestion fork; "
@@ -830,9 +881,10 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
                     offer["closed"] = True
                     if self._offer is offer:
                         self._offer = None
-                self._ask(token, session_id, route, {
-                    name: item["action"] for name, item in offer["skills"].items()},
-                    keep_on_silence=True)
+                if offer["skills"]:  # The side question has no install path.
+                    self._ask(token, session_id, route, {
+                        name: item["action"] for name, item in offer["skills"].items()},
+                        keep_on_silence=True)
         except Exception:  # pylint: disable=broad-exception-caught
             logger.warning("Collective Wisdom suggestion fork failed", exc_info=True)
         finally:
@@ -843,19 +895,92 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
                     self._offer = None
             self._release()
 
-    def _run_fork(self, token: str, offered: list[dict[str, Any]]) -> str:
-        """Run the fork with only this plugin's tool; its outcome (``refused`` when none ran)."""
+    def _open_offer(self, session_id: str, route: dict[str, Any], offered: list[dict[str, Any]],
+                    installs: list[dict[str, Any]]) -> dict[str, Any]:
+        """Log what the fork is asked about and open the offer its tool calls bind to."""
+        for item in offered:
+            self.store.record("candidate", item["name"], action=item["action"],
+                              content_hash=item["content_hash"], session_id=session_id)
+            self.store.record("asked", item["name"], content_hash=item["content_hash"],
+                              via="fork")
+        for item in installs:
+            self.install_store.record("candidate", item["slug"], skill_id=item["skill_id"],
+                                      version=item["version"], session_id=session_id)
+            self.install_store.record("asked", item["slug"], skill_id=item["skill_id"],
+                                      version=item["version"], via="fork")
+        return {"session_id": session_id, "route": route, "suggested": None,
+                "closed": False, "skills": {item["name"]: item for item in offered},
+                "installs": {item["slug"]: item for item in installs},
+                "install_suggested": None,
+                "expires_at": self.clock() + PENDING_TTL_SECONDS}
+
+    def _deliver_picks(self, offer: dict[str, Any], session_id: str,
+                       route: dict[str, Any]) -> None:
+        """After the fork ended: show the share pick, record the install pick."""
+        with self._lock:
+            suggested = offer["suggested"]
+            install_suggested = offer["install_suggested"]
+        if suggested is not None:
+            self._deliver(offer["skills"][suggested], str(offer.get("reason") or ""),
+                          session_id, route)
+        if install_suggested is not None:
+            self._record_install(offer["installs"][install_suggested],
+                                 str(offer.get("install_reason") or ""), session_id, route)
+
+    def _install_candidates(self) -> list[dict[str, Any]]:
+        """The org-recommended pool for this check, or nothing when off or unreadable."""
+        if not self._installs_on() or self.install_pool is None:
+            return []
+        try:
+            pool = self.install_pool()
+        except Exception:  # pylint: disable=broad-exception-caught
+            logger.info("Collective Wisdom: the recommended pool could not be read; "
+                        "no install suggestion this check", exc_info=True)
+            return []
+        return [dict(item) for item in pool if isinstance(item, Mapping)
+                and isinstance(item.get("skill_id"), str) and isinstance(item.get("slug"), str)]
+
+    def _run_fork(self, token: str, offered: list[dict[str, Any]],
+                  installs: list[dict[str, Any]] | None = None) -> str:
+        """Run the fork with only this plugin's tool(s); its outcome (``refused`` when none ran).
+
+        The install tool is named, and the prompt carries the pool, only when there is a pool:
+        an empty pool keeps the share fork byte for byte.
+        """
+        tools = (TOOL, INSTALL_TOOL) if installs else (TOOL,)
         return self._forks.run(
-            self.fork_session, token, fork_prompt(offered), wait=FORK_TIMEOUT + 30.0,
-            tools=(TOOL,), max_iterations=FORK_MAX_ITERATIONS, task=self.fork_task,
-            timeout=FORK_TIMEOUT,
+            self.fork_session, token, fork_prompt(offered, installs or None),
+            wait=FORK_TIMEOUT + 30.0, tools=tools,
+            max_iterations=FORK_MAX_ITERATIONS_WITH_INSTALLS if installs else FORK_MAX_ITERATIONS,
+            task=self.fork_task, timeout=FORK_TIMEOUT,
         )["outcome"]
+
+    def _record_install(self, chosen: dict[str, Any], reason: str, session_id: str,
+                        route: dict[str, Any]) -> None:
+        """Keep the fork's one install suggestion as a row of the install log.
+
+        Nothing is shown yet: the install card is the next slice, and it will read this row the
+        way the share card reads its pending row.
+        """
+        if self._closed:
+            return
+        self.install_store.add_pending({
+            "id": secrets.token_urlsafe(12), "kind": "install",
+            "skill": chosen["slug"], "skill_id": chosen["skill_id"],
+            "version": int(chosen["version"]), "reason": reason,
+            "description": clean_text(chosen.get("description")),
+            "session_id": session_id, "route": route, "state": "recorded",
+            "created_at": self.clock(), "expires_at": self.clock() + PENDING_TTL_SECONDS,
+        })
+        self.install_store.record("recorded", chosen["slug"], skill_id=chosen["skill_id"],
+                                  version=chosen["version"], surface=route.get("platform"))
 
     def _settle(self, offer: dict[str, Any], outcome: str) -> None:
         """A finished fork judged every offered skill; an interrupted one judged none."""
         with self._lock:
             offer["closed"] = True
             suggested = offer["suggested"]
+            install_suggested = offer.get("install_suggested")
         for name, item in offer["skills"].items():
             if name == suggested:
                 continue
@@ -869,6 +994,15 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
                     pending = self._session_state(offer["session_id"])["candidates"]
                     if pending.get(name) not in _CREATED:
                         pending[name] = item["action"]
+        # The pool is re-read on every check, so an unjudged entry simply stays a candidate.
+        for slug, item in (offer.get("installs") or {}).items():
+            if slug == install_suggested:
+                continue
+            if outcome == "ok":
+                self.install_store.mark_seen(item["skill_id"], str(item["version"]), "asked")
+                self.install_store.record("verdict", slug, install=False, via="fork")
+            else:
+                self.install_store.record("not_asked", slug, why=outcome)
 
     def _candidate_current(self, chosen: dict[str, Any]) -> bool:
         """Revalidate account and exact bytes after the model returns, before rendering."""
@@ -1088,6 +1222,47 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
             "status": "suggested", "executed": False,
             "instruction": "Done. Don't call this tool again; finish with one short line.",
         }, sort_keys=True)
+
+    # Install suggestions (the org-recommended pool) ---------------------------------------------
+    def install_tool(self, args: dict[str, Any], **kwargs: Any) -> str:
+        """In this plugin's fork, suggest one team skill from the pool it was shown.
+
+        Live (no fork origin) there is nothing to show yet: the install card is the next slice,
+        so a live call is refused the way a live share call with no pending card is.
+        """
+        skill = _name(args.get("skill"))
+        origin = kwargs.get("turn_origin")
+        if origin is None or str(origin) != self.fork_origin:
+            raise PermissionError(
+                "Only Collective Wisdom's own background check can suggest a team skill.")
+        raw = args.get("reason")
+        reason = clean_text(raw, _REASON_LIMIT) if isinstance(raw, str) else ""
+        session_id = str(kwargs.get("session_id") or "")
+        with self._lock:
+            offer = self._offer
+            item = self._offered_install(offer, skill, session_id)
+            if offer is None or item is None:
+                raise PermissionError("Collective Wisdom can suggest only one of the recommended "
+                                      "team skills it listed, once.")
+            offer["install_suggested"] = skill
+            offer["install_reason"] = reason
+        self.install_store.mark_seen(item["skill_id"], str(item["version"]), "asked")
+        self.install_store.record("verdict", skill, install=True, reason=reason or None,
+                                  via="fork", skill_id=item["skill_id"], version=item["version"])
+        return json.dumps({
+            "status": "suggested", "executed": False,
+            "instruction": "Done. Don't call this tool again; finish with one short line.",
+        }, sort_keys=True)
+
+    def _offered_install(self, offer: dict[str, Any] | None, slug: str,
+                         session_id: str) -> dict[str, Any] | None:
+        """The pool entry for ``slug`` while the running fork may still pick it; call locked."""
+        if (offer is None or self._closed or offer["closed"]
+                or offer.get("install_suggested") is not None):
+            return None
+        if offer["expires_at"] <= self.clock() or session_id not in {"", offer["session_id"]}:
+            return None
+        return (offer.get("installs") or {}).get(slug)
 
 
 def _thread(work: Callable[[], None]) -> None:

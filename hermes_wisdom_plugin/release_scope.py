@@ -107,7 +107,8 @@ AUTO_SUGGEST = ReleaseScope(
     cli_commands=(*_MANUAL_CLI[:-1], "suggestions", "help"),
     slash_commands=_MANUAL_SLASH | frozenset({"suggestions"}),
     hooks=("pre_gateway_dispatch", "post_llm_call", "post_tool_call", "on_skill_lifecycle"),
-    model_tools=("wisdom_share_suggestion",),
+    # The install tool (org-recommended pool) registers only on a host with ctx.fork_session.
+    model_tools=("wisdom_share_suggestion", "wisdom_install_suggestion"),
     auxiliary_tasks=("hermes_collective_wisdom_share_suggest",),
     # "suggestions": the Desktop chat card for a suggestion, not the candidates tab.
     desktop_route_groups=frozenset({"core", "suggestions"}),

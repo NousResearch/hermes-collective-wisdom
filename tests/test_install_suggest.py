@@ -1,0 +1,480 @@
+"""Install suggestions from the org-recommended pool, in the same background fork as share.
+
+The pool is read from the Gateway listing (``recommendation`` per skill, #478), filtered to
+recommended skills not installed here and not yet judged, and listed in the fork's prompt. The
+fork's ``wisdom_install_suggestion`` call records one suggestion; nothing is shown yet (slice 1).
+"""
+# pylint: disable=missing-function-docstring,protected-access,redefined-outer-name
+# pylint: disable=too-many-arguments,too-many-locals,too-many-instance-attributes
+# pylint: disable=dangerous-default-value
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+from installed_test_support import JsonState
+from test_auto_suggest import DUE
+from test_auto_suggest_fork import ORIGIN, _Host, _learn, _turn
+from test_runtime_composition import Model
+
+from hermes_wisdom_plugin import auto_suggest_host
+from hermes_wisdom_plugin.auto_suggest import TOOL, SuggestionStore
+from hermes_wisdom_plugin.client import SkillList, SkillSummary
+from hermes_wisdom_plugin.contract import org_directory_name
+from hermes_wisdom_plugin.errors import WisdomValidationError
+from hermes_wisdom_plugin.install_suggest import (
+    INSTALL_POOL_LIMIT, INSTALL_SETTING, INSTALL_STATE_KEY, INSTALL_TOOL, INSTALL_TOOL_SCHEMA,
+    install_candidates, install_lines,
+)
+from hermes_wisdom_plugin.runtime import InvocationService
+
+RECOMMENDED = {"version": 2, "proposal_id": "p-1", "source": "admin_approval",
+               "set_at": "2026-12-07T10:00:00Z", "set_by_user_id": None, "reason": None}
+
+
+def _row(skill_id="skill-1", slug="incident-handoff", *, version=2, recommendation=RECOMMENDED,
+         status="not_installed", description="Summarize an incident for the handoff.",
+         install_count=3, state="active", system_spec=None, latest=None):
+    return {
+        "id": skill_id, "slug": slug, "state": state, "created_by_user_id": "u-1",
+        "latest_version": latest if latest is not None else version,
+        "author_description": description, "verified_facts": None, "explanation": None,
+        "install_count": install_count, "takedown_generation": 0, "system_spec": system_spec,
+        "recommendation": recommendation,
+        "installation_status": {"state": status, "text": "", "installed_version": None,
+                                "latest_version": version},
+    }
+
+
+def _pool(rows, **changes):
+    options = {"suppressed": lambda _skill_id: False, "seen": lambda _skill_id, _version: False,
+               "local_os": "linux"}
+    options.update(changes)
+    return install_candidates(rows, **options)
+
+
+# The listing contract --------------------------------------------------------------------------
+
+def test_skill_summary_types_the_recommendation_and_the_listing_the_policy():
+    page = SkillList.model_validate({
+        "skills": [{**{key: value for key, value in _row().items()
+                       if key != "installation_status"}}],
+        "next_cursor": None, "promotion_policy": "review",
+    })
+    assert page.promotion_policy == "review"
+    [item] = page.skills
+    assert item.recommendation is not None
+    assert (item.recommendation.version, item.recommendation.source) == (2, "admin_approval")
+    assert item.model_dump(mode="json")["recommendation"]["set_at"] == "2026-12-07T10:00:00Z"
+
+
+def test_a_listing_without_promotion_fields_still_parses():
+    row = {key: value for key, value in _row().items()
+           if key not in {"installation_status", "recommendation"}}
+    item = SkillSummary.model_validate(row)
+    assert item.recommendation is None
+    assert SkillList.model_validate({"skills": [row], "next_cursor": None}).promotion_policy is None
+
+
+@pytest.mark.parametrize("bad", [{"version": 0}, {"version": "2"}, {"source": "friend"},
+                                 {"set_at": 5}])
+def test_a_malformed_recommendation_is_refused(bad):
+    with pytest.raises(ValueError):
+        SkillSummary.model_validate({
+            **{key: value for key, value in _row().items() if key != "installation_status"},
+            "recommendation": {**RECOMMENDED, **bad},
+        })
+
+
+# The pool ----------------------------------------------------------------------------------------
+
+def test_the_pool_holds_recommended_skills_that_are_not_installed_here():
+    [found] = _pool([_row()])
+    assert found == {
+        "skill_id": "skill-1", "slug": "incident-handoff", "version": 2,
+        "description": "Summarize an incident for the handoff.",
+        "set_at": "2026-12-07T10:00:00Z", "install_count": 3,
+    }
+
+
+@pytest.mark.parametrize("why, row, changes", [
+    ("not recommended", _row(recommendation=None), {}),
+    ("recommendation missing", {key: value for key, value in _row().items()
+                                if key != "recommendation"}, {}),
+    ("installed", _row(status="installed"), {}),
+    ("removed on purpose", _row(status="removed"), {}),
+    ("local copy", _row(status="unmanaged_local"), {}),
+    ("status unavailable", _row(status="unavailable"), {}),
+    ("status missing", {key: value for key, value in _row().items()
+                        if key != "installation_status"}, {}),
+    ("archived", _row(state="archived"), {}),
+    ("never for this skill", _row(), {"suppressed": lambda skill_id: skill_id == "skill-1"}),
+    ("this version judged", _row(), {"seen": lambda skill_id, version: version == "2"}),
+    ("other platform", _row(system_spec={"hermes": {"minimum_version": "0.1"},
+                                         "platforms": ["darwin"]}), {}),
+    ("not a dict", "skill-1", {}),
+])
+def test_everything_else_stays_out_of_the_pool(why, row, changes):
+    assert _pool([row], **changes) == [], why
+
+
+def test_a_newer_recommended_version_is_a_new_candidate():
+    seen = {("skill-1", "1")}
+    rows = [_row(recommendation={**RECOMMENDED, "version": 2}, version=2)]
+    assert len(_pool(rows, seen=lambda skill_id, version: (skill_id, version) in seen)) == 1
+
+
+def test_declared_platforms_that_include_this_machine_pass_the_hint():
+    spec = {"hermes": {"minimum_version": "0.1"}, "platforms": ["Linux", "darwin"]}
+    assert len(_pool([_row(system_spec=spec)])) == 1
+    assert len(_pool([_row(system_spec={"hermes": {"minimum_version": "0.1"}})])) == 1
+
+
+def test_the_pool_is_ordered_by_recency_then_installs_and_capped():
+    rows = [
+        _row("old-popular", "old-popular", install_count=50,
+             recommendation={**RECOMMENDED, "set_at": "2026-11-01T00:00:00Z"}),
+        _row("new-quiet", "new-quiet", install_count=0,
+             recommendation={**RECOMMENDED, "set_at": "2026-12-01T00:00:00Z"}),
+        _row("new-popular", "new-popular", install_count=9,
+             recommendation={**RECOMMENDED, "set_at": "2026-12-01T00:00:00Z"}),
+    ] + [_row(f"filler-{index}", f"filler-{index}", install_count=index,
+              recommendation={**RECOMMENDED, "set_at": "2026-10-01T00:00:00Z"})
+         for index in range(INSTALL_POOL_LIMIT + 3)]
+    found = _pool(rows)
+    assert [item["slug"] for item in found[:3]] == ["new-popular", "new-quiet", "old-popular"]
+    assert len(found) == INSTALL_POOL_LIMIT
+
+
+def test_prompt_lines_name_slug_version_and_a_clipped_description():
+    [line] = install_lines(_pool([_row(description="x" * 400)]))
+    assert line.startswith("- incident-handoff (v2): ")
+    assert len(line) <= 200 and line.endswith("...")
+    assert install_lines([]) == []
+
+
+def test_the_install_tool_schema_takes_a_slug_and_a_short_reason():
+    assert INSTALL_TOOL == "wisdom_install_suggestion" and INSTALL_TOOL != TOOL
+    assert INSTALL_TOOL_SCHEMA["name"] == INSTALL_TOOL
+    properties = INSTALL_TOOL_SCHEMA["parameters"]["properties"]
+    assert INSTALL_TOOL_SCHEMA["parameters"]["required"] == ["skill"]
+    assert properties["reason"]["maxLength"] == 160
+    assert "never" in INSTALL_TOOL_SCHEMA["description"].casefold()
+
+
+# The controller, through the fake fork host ------------------------------------------------------
+
+class _InstallHost(_Host):
+    """The fork host of test_auto_suggest_fork plus a scripted org-recommended pool."""
+
+    def __init__(self, tmp_path):
+        super().__init__(tmp_path)
+        self.settings[INSTALL_SETTING] = True
+        self.pool = [_pool([_row()])[0]]
+        self.pool_reads = 0
+        self.pool_error: Exception | None = None
+        self.install_script: list[dict] = [{"skill": "incident-handoff",
+                                            "reason": "You were writing a handoff."}]
+        self.install_results: list = []
+        self.install_store = SuggestionStore(self.store.state, tmp_path, clock=self.clock,
+                                             key=INSTALL_STATE_KEY)
+
+    def install_pool(self):
+        self.pool_reads += 1
+        if self.pool_error is not None:
+            raise self.pool_error
+        return list(self.pool)
+
+    def fork_session(self, token, prompt, **options):  # pylint: disable=arguments-differ
+        handle = super().fork_session(token, prompt, **options)
+        if handle is None:
+            return None
+        assert self.live is not None
+        for args in self.install_script:
+            try:
+                self.install_results.append(json.loads(self.live.install_tool(
+                    dict(args), turn_origin=self.origin, session_id="s1", task_id="t")))
+            except PermissionError as error:
+                self.install_results.append(error)
+        return handle
+
+    def build(self, **changes):  # pylint: disable=arguments-differ
+        changes.setdefault("install_pool", self.install_pool)
+        changes.setdefault("install_store", self.install_store)
+        return super().build(**changes)
+
+
+def _install_events(host):
+    return [(row["event"], row["skill"]) for row in host.install_store.snapshot()["decisions"]]
+
+
+def test_the_fork_sees_the_pool_and_may_call_both_tools(tmp_path):
+    host = _InstallHost(tmp_path)
+    host.fork_script = []
+    controller = host.build()
+    _learn(controller)
+    _turn(controller, signals=DUE)
+    fork = host.forks[0]
+    assert len(host.forks) == 1
+    assert fork["tools"] == (TOOL, INSTALL_TOOL)
+    assert "recommended by my organization" in fork["prompt"]
+    assert "- incident-handoff (v2): Summarize an incident for the handoff." in fork["prompt"]
+    assert INSTALL_TOOL in fork["prompt"] and "incident" in fork["prompt"]
+    assert "skill-1" not in fork["prompt"], "ids and hashes stay out of the prompt"
+    assert fork["max_iterations"] == 5 and host.pool_reads == 1
+
+
+def test_the_forks_install_call_records_exactly_one_suggestion(tmp_path):
+    host = _InstallHost(tmp_path)
+    host.fork_script = []
+    controller = host.build()
+    _learn(controller)
+    _turn(controller, signals=DUE)
+    assert host.install_results[0]["status"] == "suggested"
+    [row] = host.install_store.snapshot()["pending"].values()
+    assert (row["skill"], row["skill_id"], row["version"]) == ("incident-handoff", "skill-1", 2)
+    assert row["reason"] == "You were writing a handoff." and row["session_id"] == "s1"
+    assert row["route"]["platform"] == "cli" and row["state"] == "recorded"
+    assert row["description"] == "Summarize an incident for the handoff."
+    assert host.install_store.seen("skill-1", "2")
+    assert _install_events(host) == [
+        ("candidate", "incident-handoff"), ("asked", "incident-handoff"),
+        ("verdict", "incident-handoff"), ("recorded", "incident-handoff"),
+    ]
+    assert not host.injected, "nothing is shown yet: slice 1 records"
+
+
+def test_the_share_path_is_unchanged_by_an_install_suggestion(tmp_path):
+    host = _InstallHost(tmp_path)
+    controller = host.build()
+    _learn(controller)
+    _turn(controller, signals=DUE)
+    assert host.fork_results[0]["status"] == "suggested"
+    assert host.install_results[0]["status"] == "suggested"
+    assert len(host.injected) == 1, "the share suggestion is still delivered"
+    assert len(host.store.snapshot()["pending"]) == 1
+    assert len(host.install_store.snapshot()["pending"]) == 1
+
+
+@pytest.mark.parametrize("second", [
+    {"skill": "incident-handoff", "reason": "again"},  # Once per fork.
+    {"skill": "other-skill", "reason": "not offered"},
+])
+def test_a_fork_suggests_at_most_one_offered_install(tmp_path, second):
+    host = _InstallHost(tmp_path)
+    host.fork_script = []
+    host.install_script = [{"skill": "incident-handoff", "reason": "fits"}, second]
+    controller = host.build()
+    _learn(controller)
+    _turn(controller, signals=DUE)
+    assert host.install_results[0]["status"] == "suggested"
+    assert isinstance(host.install_results[1], PermissionError)
+    assert len(host.install_store.snapshot()["pending"]) == 1
+
+
+def test_a_slug_outside_the_pool_is_refused_even_as_the_first_call(tmp_path):
+    host = _InstallHost(tmp_path)
+    host.fork_script = []
+    host.install_script = [{"skill": "other-skill", "reason": "x"}]
+    controller = host.build()
+    _learn(controller)
+    _turn(controller, signals=DUE)
+    assert isinstance(host.install_results[0], PermissionError)
+    assert host.install_store.snapshot()["pending"] == {}
+
+
+def test_live_agent_and_other_plugins_cannot_suggest_an_install(tmp_path):
+    host = _InstallHost(tmp_path)
+    controller = host.build()
+    with pytest.raises(PermissionError):
+        controller.install_tool({"skill": "incident-handoff"}, session_id="s1")
+    with pytest.raises(PermissionError):  # A fork, but no check is running.
+        controller.install_tool({"skill": "incident-handoff"}, turn_origin=ORIGIN, session_id="s1")
+    host.fork_script = []
+    host.origin = "plugin_fork:other-plugin"
+    _learn(controller)
+    _turn(controller, signals=DUE)
+    assert isinstance(host.install_results[0], PermissionError)
+    assert host.install_store.snapshot()["pending"] == {}
+
+
+def test_a_finished_fork_that_picks_nothing_marks_the_pool_judged(tmp_path):
+    host = _InstallHost(tmp_path)
+    host.fork_script = []
+    host.install_script = []
+    controller = host.build()
+    _learn(controller)
+    _turn(controller, signals=DUE)
+    assert host.install_store.seen("skill-1", "2")
+    assert _install_events(host)[-1] == ("verdict", "incident-handoff")
+    assert host.install_store.snapshot()["pending"] == {}
+
+
+@pytest.mark.parametrize("outcome", ["cancelled", "timeout"])
+def test_an_interrupted_fork_judges_no_install(tmp_path, outcome):
+    host = _InstallHost(tmp_path)
+    host.fork_outcome = outcome
+    host.fork_script = []
+    host.install_script = []
+    controller = host.build()
+    _learn(controller)
+    _turn(controller, signals=DUE)
+    assert not host.install_store.seen("skill-1", "2")
+    assert _install_events(host)[-1] == ("not_asked", "incident-handoff")
+
+
+def test_the_check_fires_for_the_pool_alone_when_the_session_learned_nothing(tmp_path):
+    host = _InstallHost(tmp_path)
+    host.fork_script = []
+    controller = host.build()
+    _turn(controller, signals=DUE)
+    fork = host.forks[0]
+    assert len(host.forks) == 1
+    assert fork["tools"] == (TOOL, INSTALL_TOOL)
+    assert "These are my own Hermes skills" not in fork["prompt"]
+    assert host.install_results[0]["status"] == "suggested"
+
+
+def test_off_by_default_keeps_the_share_fork_byte_identical(tmp_path):
+    host = _InstallHost(tmp_path)
+    del host.settings[INSTALL_SETTING]
+    host.fork_script = []
+    host.install_script = []
+    controller = host.build()
+    _learn(controller)
+    _turn(controller, signals=DUE)
+    fork = host.forks[0]
+    assert len(host.forks) == 1
+    assert host.pool_reads == 0
+    assert fork["tools"] == (TOOL,) and fork["max_iterations"] == 4
+    assert "recommended" not in fork["prompt"]
+    assert host.install_store.snapshot()["decisions"] == []
+
+
+def test_without_a_pool_or_candidates_nothing_starts(tmp_path):
+    host = _InstallHost(tmp_path)
+    host.pool = []
+    controller = host.build()
+    _turn(controller, signals=DUE)
+    assert not host.forks and host.pool_reads == 1
+
+
+@pytest.mark.parametrize("error", [RuntimeError("gateway down"), PermissionError("signed out")])
+def test_a_failing_pool_read_is_an_empty_pool(tmp_path, error):
+    host = _InstallHost(tmp_path)
+    host.pool_error = error
+    host.fork_script = []
+    host.install_script = []
+    controller = host.build()
+    _learn(controller)
+    _turn(controller, signals=DUE)
+    fork = host.forks[0]
+    assert len(host.forks) == 1
+    assert fork["tools"] == (TOOL,) and "recommended" not in fork["prompt"]
+
+
+def test_the_two_stores_never_mix(tmp_path):
+    host = _InstallHost(tmp_path)
+    host.install_store.set_suppressed("skill-1", True, source="test")
+    assert not host.store.suppressed("skill-1")
+    share = host.store.state.get("wisdom-auto-suggest") or {}
+    assert "skill-1" not in (share.get("suppressed") or {})
+    assert "skill-1" in host.install_store.state.get(INSTALL_STATE_KEY)["suppressed"]
+
+
+# The real service: pool from a Gateway page with local install state ---------------------------
+
+def test_the_host_pool_reads_the_real_listing_and_local_install_state(tmp_path, monkeypatch):
+    profile = ("fixture", tmp_path / "profile")
+    root = tmp_path / "runtime-state"
+    state = JsonState(root)
+    owner = {"profile_name": profile[0], "profile_home": str(profile[1]),
+             "account_id": "account-1", "organization_id": "org-1",
+             "base_url": "https://gateway.example", "installation_id": "install-1"}
+    binding = {key: owner[key] for key in ("profile_name", "profile_home", "account_id",
+                                           "organization_id", "base_url")}
+    target = profile[1] / "skills" / "_wisdom" / org_directory_name("org-1") / "installed-one"
+    target.mkdir(parents=True)
+    (target / "SKILL.md").write_text("# Managed\n", encoding="utf-8")
+    local = profile[1] / "skills" / "local-twin"
+    local.mkdir(parents=True)
+    (local / "SKILL.md").write_text("---\nname: local-twin\ndescription: Mine.\n---\n")
+    rows = [
+        _row("skill-installed", "installed-one"),
+        _row("skill-twin", "local-twin"),
+        _row("skill-plain", "plain-skill", recommendation=None),
+        _row("skill-wanted", "wanted-skill"),
+    ]
+    for row in rows:
+        row.pop("installation_status")
+    services = []
+
+    def service():
+        value = InvocationService(root, profile, state=state)
+        value.installed.record_install({
+            "skill_id": "skill-installed", "slug": "installed-one", "version": 2,
+            "content_hash": "sha256:one", "baseline": {"SKILL.md": "sha256:one"},
+            "target_path": str(target), "update_mode": "MANUAL", "state": "active",
+            "owner": owner,
+        })
+        value.account = SimpleNamespace(portal_base_url="https://portal.example",
+                                        organization_id="org-1")
+        value.client = SimpleNamespace(
+            list_skills=lambda **_kwargs: Model(
+                value={"skills": rows, "next_cursor": None, "promotion_policy": "review"},
+                skills=[Model(value=row) for row in rows], next_cursor=None),
+            skill=lambda _skill_id: None, version=lambda _skill_id, _version: None,
+            close=lambda: None)
+        monkeypatch.setattr(value, "require_setup", lambda: None)
+        monkeypatch.setattr(value, "_installation_owner", lambda: owner)
+        monkeypatch.setattr(value, "check_owner", lambda: owner)
+        monkeypatch.setattr(value, "binding", lambda: binding)
+        services.append(value)
+        return value
+
+    monkeypatch.setattr("hermes_wisdom_plugin.runtime.current_profile", lambda: profile)
+    monkeypatch.setattr(auto_suggest_host, "host_session", lambda: {"source": "cli"})
+    # The host's per-slug skill resolver (``tools.skill_usage._find_skill_dir``), over this
+    # profile's skills tree: the real reader is not importable in the plugin's own venv.
+    monkeypatch.setattr("hermes_wisdom_plugin.catalog_status.import_module", lambda _name: (
+        SimpleNamespace(_find_skill_dir=lambda slug: (
+            profile[1] / "skills" / slug if (profile[1] / "skills" / slug / "SKILL.md").is_file()
+            else None))))
+    ctx = SimpleNamespace(state=state, has_capability=lambda _name: True)
+    host = SimpleNamespace(root=root, _service=service, _close_service=lambda value: value.close(),
+                           native=SimpleNamespace(auto_suggest_available=lambda _p: False,
+                                                  present_auto_suggest=lambda *_a: None))
+    controller = auto_suggest_host.build(ctx, host, profile, lambda key, default: (
+        True if key == INSTALL_SETTING else default))
+    assert controller.install_pool is not None
+    found = controller.install_pool()
+    assert [item["slug"] for item in found] == ["wanted-skill"]
+    assert found[0]["skill_id"] == "skill-wanted" and found[0]["version"] == 2
+    assert all(value._closed for value in services)
+    # The same read, once the install log knows this version: nothing left to suggest.
+    controller.install_store.mark_seen("skill-wanted", "2", "asked")
+    assert controller.install_pool() == []
+
+
+def test_the_host_pool_is_empty_before_enrollment(tmp_path, monkeypatch):
+    profile = ("fixture", tmp_path / "profile")
+    state = JsonState(tmp_path / "state")
+
+    def service():
+        def require_setup():
+            raise WisdomValidationError("Run hermes wisdom setup in your terminal first",
+                                        code="setup_required")
+        return SimpleNamespace(binding=lambda: {"account_id": "a"}, search_skills=require_setup,
+                               close=lambda: None)
+
+    monkeypatch.setattr(auto_suggest_host, "host_session", lambda: {"source": "cli"})
+    ctx = SimpleNamespace(state=state, has_capability=lambda _name: True)
+    host = SimpleNamespace(root=tmp_path, _service=service,
+                           _close_service=lambda value: value.close(),
+                           native=SimpleNamespace(auto_suggest_available=lambda _p: False,
+                                                  present_auto_suggest=lambda *_a: None))
+    controller = auto_suggest_host.build(ctx, host, profile, lambda key, default: (
+        True if key == INSTALL_SETTING else default))
+    assert controller.install_pool() == []

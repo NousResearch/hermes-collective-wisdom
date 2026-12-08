@@ -251,9 +251,14 @@ def _register_fork_task(ctx, runtime, scope) -> str | None:
 
 
 def _register_auto_suggest(ctx, runtime, profile, scope, config_value) -> None:
-    """Automatic share suggestions, only where the host can fork or ask a side question."""
+    """Automatic share suggestions, only where the host can fork or ask a side question.
+
+    The install suggestion tool (the org-recommended pool) registers only on a host that forks:
+    the side question has no install path.
+    """
     from .auto_suggest import TOOL, TOOL_SCHEMA, host_supports  # pylint: disable=import-outside-toplevel
     from .auto_suggest_host import build  # pylint: disable=import-outside-toplevel
+    from .install_suggest import INSTALL_TOOL, INSTALL_TOOL_SCHEMA  # pylint: disable=import-outside-toplevel
 
     if not scope.auto_suggest or not host_supports(ctx):
         return  # Older Hermes: no hooks, no tool; manual sharing is unchanged.
@@ -264,11 +269,15 @@ def _register_auto_suggest(ctx, runtime, profile, scope, config_value) -> None:
                            ("post_tool_call", controller.on_tool_call),
                            ("post_llm_call", controller.on_llm_call)):
         runtime.registrations.append(ctx.register_hook(name, callback))
-    if TOOL in scope.model_tools:
-        runtime.registrations.append(ctx.register_tool(
-            name=TOOL, schema=TOOL_SCHEMA, toolset="skills", handler=controller.tool,
-            check_fn=controller.available, is_async=False,
-        ))
+    tools = [(TOOL, TOOL_SCHEMA, controller.tool)]
+    if fork_task is not None:
+        tools.append((INSTALL_TOOL, INSTALL_TOOL_SCHEMA, controller.install_tool))
+    for name, schema, handler in tools:
+        if name in scope.model_tools:
+            runtime.registrations.append(ctx.register_tool(
+                name=name, schema=schema, toolset="skills", handler=handler,
+                check_fn=controller.available, is_async=False,
+            ))
 
 
 def register(ctx: Any) -> None:
@@ -282,6 +291,7 @@ def register(ctx: Any) -> None:
     from .release_scope import active  # pylint: disable=import-outside-toplevel
     from .auto_suggest import HOOKS as AUTO_SUGGEST_HOOKS  # pylint: disable=import-outside-toplevel
     from .auto_suggest import TOOL as AUTO_SUGGEST_TOOL  # pylint: disable=import-outside-toplevel
+    from .install_suggest import INSTALL_TOOL  # pylint: disable=import-outside-toplevel
 
     scope = active()
     profile = current_profile()
@@ -355,7 +365,8 @@ def register(ctx: Any) -> None:
         )
     _register_optional_native(ctx, runtime)
     runtime.registrations.extend(register_native_tools(
-        ctx, runtime, tuple(name for name in scope.model_tools if name != AUTO_SUGGEST_TOOL),
+        ctx, runtime, tuple(name for name in scope.model_tools
+                            if name not in {AUTO_SUGGEST_TOOL, INSTALL_TOOL}),
     ))
     _register_auto_suggest(ctx, runtime, profile, scope, config_value)
     runtime.registrations.append(ctx.register_cli_command(

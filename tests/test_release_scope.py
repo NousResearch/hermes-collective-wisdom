@@ -79,7 +79,7 @@ def test_active_release_is_manual_sharing_plus_auto_suggest() -> None:
     assert active.slash_commands - manual.slash_commands == {"suggestions"}
     assert set(active.hooks) - set(manual.hooks) == {
         "post_llm_call", "post_tool_call", "on_skill_lifecycle"}
-    assert active.model_tools == ("wisdom_share_suggestion",)
+    assert active.model_tools == ("wisdom_share_suggestion", "wisdom_install_suggestion")
     assert (active.notification_settings, active.model_editorial) == (False, False)
 
 
@@ -145,7 +145,7 @@ def test_side_question_host_registers_auto_suggest_hooks_and_tool(tmp_path, monk
         plugin.register(context)
         assert entries["hooks"] == [
             "pre_gateway_dispatch", "on_skill_lifecycle", "post_tool_call", "post_llm_call"]
-        assert entries["tools"] == ["wisdom_share_suggestion"]
+        assert entries["tools"] == ["wisdom_share_suggestion"], "install suggestions need the fork"
         assert not entries["auxiliary"]
         entries["unload"]()
     finally:
@@ -175,8 +175,10 @@ def test_fork_host_registers_the_suggestion_task_on_background_review(tmp_path, 
         assert tasks[0][1]["inherit_from"] == "background_review"
         assert entries["hooks"] == [
             "pre_gateway_dispatch", "on_skill_lifecycle", "post_tool_call", "post_llm_call"]
-        assert entries["tools"] == ["wisdom_share_suggestion"]
+        assert entries["tools"] == ["wisdom_share_suggestion", "wisdom_install_suggestion"]
         controller = handlers[0].__self__
+        assert handlers[1].__self__ is controller and handlers[1].__name__ == "install_tool"
+        assert controller.install_pool is not None
         assert controller.fork_session is context.fork_session
         assert controller.side_question is context.side_question
         assert controller.fork_task == "hermes_collective_wisdom_share_suggest"

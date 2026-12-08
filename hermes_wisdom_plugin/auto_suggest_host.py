@@ -12,7 +12,9 @@ from typing import Any, Callable, Mapping
 
 from .auto_suggest import AutoSuggest, SuggestionStore, self_learning_interval
 from .card_delivery import CardPoster
+from .errors import WisdomError
 from .gateway_endpoint import host_config_loader
+from .install_suggest import INSTALL_STATE_KEY, install_candidates, local_os
 from . import runtime as _runtime
 from .top_skills import _home_override, _profile_home, session_surface
 
@@ -70,8 +72,30 @@ def build(ctx: Any, runtime: Any, profile: tuple[str, Path],
         finally:
             runtime._close_service(service)  # pylint: disable=protected-access
 
+    install_store = SuggestionStore(ctx.state, runtime.root, key=INSTALL_STATE_KEY)
+
+    def install_pool() -> list[dict[str, Any]]:
+        """The org-recommended, not-installed pool from one owner-checked listing read.
+
+        Empty before enrollment (``search_skills`` requires setup) and on any Wisdom or
+        network failure: a missing pool is never an error for the turn.
+        """
+        service = runtime._service()  # pylint: disable=protected-access
+        try:
+            owner = service.binding()
+            try:
+                rows = service.search_skills()
+            except WisdomError:
+                return []
+            if service.binding() != owner:
+                return []
+            return install_candidates(rows, suppressed=install_store.suppressed,
+                                      seen=install_store.seen, local_os=local_os())
+        finally:
+            runtime._close_service(service)  # pylint: disable=protected-access
+
     return AutoSuggest(
-        store=store,
+        store=store, install_store=install_store, install_pool=install_pool,
         side_question=_method(ctx, "side_question"), has_capability=ctx.has_capability,
         fork_session=_method(ctx, "fork_session"), fork_task=fork_task,
         plugin_id=str(getattr(runtime, "plugin_id", "") or "collective-wisdom"),
