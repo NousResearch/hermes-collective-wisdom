@@ -89,15 +89,16 @@ def test_catalog_browse_renders_owner_local_managed_install_status(tmp_path, mon
     assert "| `" in rendered and "| v2 | v1 (update to v2) |" in rendered
 
 
-def _browse_service(tmp_path, monkeypatch, calls, *, profile_name="fixture",
-                    installation_id="install-1"):
+def _browse_service(tmp_path, monkeypatch, calls, *, profile_name="fixture",  # pylint: disable=too-many-arguments
+                    installation_id="install-1", base_url="https://gateway.example",
+                    organization_id="org-1", account_id="account-1"):
     profile = (profile_name, tmp_path / profile_name)
     root = tmp_path / f"runtime-state-{profile_name}-{installation_id}"
     service = InvocationService(root, profile, state=JsonState(root))
     owner = {
         "profile_name": profile[0], "profile_home": str(profile[1]),
-        "account_id": "account-1", "organization_id": "org-1",
-        "base_url": "https://gateway.example", "installation_id": installation_id,
+        "account_id": account_id, "organization_id": organization_id,
+        "base_url": base_url, "installation_id": installation_id,
     }
     item = Model(value={"id": "skill-1", "slug": "incident-handoff", "latest_version": 2})
     service.account = SimpleNamespace(
@@ -141,6 +142,33 @@ def test_unfiltered_catalog_walks_are_shared_per_owner_binding_for_sixty_seconds
 
     _browse_service(tmp_path, monkeypatch, calls).search_skills("incident")
     assert calls[-1][2] == {"cursor": None, "limit": 100, "q": "incident"}
+
+
+@pytest.mark.parametrize(
+    "other_binding",
+    [
+        {"base_url": "https://other-gateway.example"},
+        {"organization_id": "org-2"},
+        {"account_id": "account-2"},
+    ],
+    ids=["gateway", "organization", "account"],
+)
+def test_a_different_gateway_organization_or_account_never_reads_another_bindings_rows(
+    tmp_path, monkeypatch, other_binding,
+):
+    """The owner record's Gateway, organization and account are each part of the key:
+    a reader bound differently in any one of them walks its own listing."""
+    calls = []
+
+    _browse_service(tmp_path, monkeypatch, calls).search_skills()
+    _browse_service(tmp_path, monkeypatch, calls).search_skills()
+    assert len(calls) == 1
+
+    _browse_service(tmp_path, monkeypatch, calls, **other_binding).search_skills()
+    assert len(calls) == 2
+    _browse_service(tmp_path, monkeypatch, calls, **other_binding).search_skills()
+    _browse_service(tmp_path, monkeypatch, calls).search_skills()
+    assert len(calls) == 2  # both bindings now served from their own entry
 
 
 def test_catalog_listing_cache_ttl_is_sixty_seconds(tmp_path, monkeypatch):
