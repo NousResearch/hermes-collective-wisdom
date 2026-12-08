@@ -119,6 +119,19 @@ def test_reads_leave_the_shared_listing_cache_in_place():
     assert [call[0] for call in client.session.calls] == ["GET", "GET", "GET"]
 
 
+def test_a_lookup_sent_as_post_leaves_the_shared_listing_cache_in_place():
+    """``recommendation_suppressions`` is a read shaped as POST (the key list travels
+    in the body); it changes nothing on the Gateway, so it must not cut into the
+    TTL the catalog and auto-install readers share."""
+    calls = _prime()
+    client = _client(Response(200, {"org_id": "org-1", "suppressions": []}))
+
+    assert client.recommendation_suppressions([HASH]) == []
+
+    assert [call[0] for call in client.session.calls] == ["POST"]
+    assert _still_cached(calls)
+
+
 def test_a_write_that_times_out_still_clears_the_cache():
     """A lost acknowledgement may have landed on the Gateway; the listing must be re-read."""
     calls = _prime()

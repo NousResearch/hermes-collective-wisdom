@@ -525,15 +525,19 @@ class WisdomClient:
                 code=code,
             )
 
-    def _request(self, path: str, *, method: str = "GET", **options: Any) -> Any:
+    def _request(
+        self, path: str, *, method: str = "GET", read: bool = False, **options: Any,
+    ) -> Any:
         """Send one request; every write drops this process's cached listing walks.
 
         The listing cache holds Gateway rows, so the writes this process makes
         (install, update, uninstall, publication, enrollment) are the only local
         events that can make it stale. Invalidation runs whether or not the write
-        is acknowledged: a timed-out POST may still have landed.
+        is acknowledged: a timed-out POST may still have landed. A lookup that
+        travels as POST because its arguments are a body (``read=True``) changes
+        nothing on the Gateway and leaves the cache alone.
         """
-        if method == "GET":
+        if method == "GET" or read:
             return self._send_request(path, method=method, **options)
         try:
             return self._send_request(path, method=method, **options)
@@ -646,7 +650,7 @@ class WisdomClient:
             raise WisdomValidationError("Expected up to 100 distinct suppression keys")
         result = self._preference_org(self._request(
             "agent-led/suppressions/check", model=WisdomSuppressionList, method="POST",
-            json_body={"keys": keys}))
+            read=True, json_body={"keys": keys}))
         if any(row.key not in keys for row in result.suppressions):
             raise WisdomError("Gateway returned unexpected suppression keys")
         return result.suppressions
