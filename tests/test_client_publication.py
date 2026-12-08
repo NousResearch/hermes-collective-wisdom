@@ -327,3 +327,45 @@ def test_draft_submission_sends_the_skill_category_only_when_known():
     first, second = (call[2]["json"] for call in session.calls)
     assert first["category"] == "research"
     assert "category" not in second
+
+
+class Responses(Session):  # pylint: disable=too-few-public-methods
+    """Session fixture that answers each request with the next configured response."""
+
+    def __init__(self, *responses):
+        super().__init__()
+        self.responses = list(responses)
+
+    def request(self, method, url, **kwargs):
+        self.calls.append((method, url, {**kwargs, "json": dict(kwargs.get("json") or {})}))
+        return self.responses.pop(0)
+
+
+def test_draft_submission_retries_uncategorized_on_a_gateway_without_categories():
+    fields = {
+        "slug": "reviewed-skill", "commit": "sha256:" + "1" * 64,
+        "content_hash": "sha256:" + "2" * 64, "description": "Description.",
+        "description_hash": "sha256:" + "3" * 64, "manifest_hash": "sha256:" + "4" * 64,
+    }
+    old_gateway = Response(400, {"error": "unknown draft submission field"})
+
+    session = Responses(old_gateway, Response(201, {"draft": draft_body()}))
+    value = WisdomClient(credentials([], "read"), "org-1", session=session,
+                         publish_credential_provider=credentials([], "publish"))
+    assert value.submit_draft(**fields, category="research").id == "draft-1"
+    first, second = (call[2]["json"] for call in session.calls)
+    assert first["category"] == "research"
+    assert "category" not in second
+    assert {k: v for k, v in first.items() if k != "category"} == second
+
+    # Any other rejection, or one for a payload that never carried a category, is not retried.
+    for response, category in (
+        (Response(400, {"error": "invalid JSON body"}), "research"),
+        (old_gateway, None),
+    ):
+        session = Responses(response)
+        value = WisdomClient(credentials([], "read"), "org-1", session=session,
+                             publish_credential_provider=credentials([], "publish"))
+        with pytest.raises(WisdomError):
+            value.submit_draft(**fields, category=category)
+        assert len(session.calls) == 1

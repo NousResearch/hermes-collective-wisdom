@@ -57,8 +57,9 @@ share) carries no token and stores nothing. Confirm records which publication op
 started; a retried or lost confirm reads that operation instead of submitting again. A Gateway
 advisory leaves the operation pending, and the next share review finishes it by acknowledging the
 Gateway's findings. A share sends the local skill's Hermes category (its folder under the
-skills root when nested, as Hermes derives it) with the draft. Gateway stores it on the skill;
-a Gateway without category support rejects the field, so it must be deployed first.
+skills root when nested, as Hermes derives it) with the draft. Gateway stores it on the skill.
+A Gateway without category support rejects the field before writing anything, and the share is
+sent once more without it, so the skill lands uncategorized.
 
 Known ineligibility hides the source; Gateway failure reports unavailable. Disable makes installs
 ordinary local skills. Re-enable claims only unchanged owned trees, leaving edited copies, missing

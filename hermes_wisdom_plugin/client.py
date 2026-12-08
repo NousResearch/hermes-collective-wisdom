@@ -720,16 +720,29 @@ class WisdomClient:
         }
         # The local skill's Hermes category, for the team library's grouping. Gateway normalizes it;
         # each publication sets the team copy's category, so a skill shared from outside any folder
-        # becomes uncategorized. Needs a Gateway whose WisdomDraftSubmitRequest accepts
-        # ``category`` (CONTRACT_PIN after the category change).
+        # becomes uncategorized.
         if category:
             payload["category"] = category
         if professionalism_review is not None:
             payload["professionalism_review"] = professionalism_review
-        return self._request(
-            "drafts", model=DraftResponse, method="POST",
-            json_body=payload, publish=True, package_io=True,
-        ).draft
+
+        def submit() -> Draft:
+            return self._request(
+                "drafts", model=DraftResponse, method="POST",
+                json_body=payload, publish=True, package_io=True,
+            ).draft
+
+        try:
+            return submit()
+        except WisdomError as exc:
+            # A Gateway from before the category change rejects the unknown field before it
+            # writes anything, so share the skill uncategorized rather than not at all.
+            if "category" not in payload or (exc.status, exc.code) != (
+                400, "unknown draft submission field"
+            ):
+                raise
+        del payload["category"]
+        return submit()
 
     def revise_draft(  # pylint: disable=too-many-arguments
         self,
