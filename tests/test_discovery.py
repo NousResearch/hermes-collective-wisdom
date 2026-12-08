@@ -5,12 +5,15 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import time
 from types import SimpleNamespace
 
 import pytest
 
+from hermes_wisdom_plugin.catalog_deadline import deadline_scope
 from hermes_wisdom_plugin.discovery import MAX_DISCOVERY_PAGES, Discovery
-from hermes_wisdom_plugin.errors import WisdomNotFound, WisdomValidationError
+from hermes_wisdom_plugin.errors import WisdomNotFound, WisdomUnavailable, WisdomValidationError
+from hermes_wisdom_plugin.listing_cache import ListingCache
 
 
 class _Model(SimpleNamespace):
@@ -50,8 +53,10 @@ class _Client:
         self.pages = [_page([_item()])]
         self.skill_calls = []
         self.version_calls = []
+        self.list_calls = []
 
-    def list_skills(self, *, cursor=None):
+    def list_skills(self, *, cursor=None, limit=None, q=None):
+        self.list_calls.append({"cursor": cursor, "limit": limit, "q": q})
         index = 0 if cursor is None else int(cursor)
         return self.pages[index]
 
@@ -97,23 +102,14 @@ def test_list_skills_preserves_wire_shape_and_checks_owner_before_and_after():
 
 def test_probe_reads_one_unenriched_row_between_owner_checks():
     """Availability needs authority and reachability, not a status for every row."""
-    class LimitClient(_Client):
-        def __init__(self):
-            super().__init__()
-            self.list_calls = []
-
-        def list_skills(self, *, cursor=None, limit=None):
-            self.list_calls.append({"cursor": cursor, "limit": limit})
-            return super().list_skills(cursor=cursor)
-
-    client, checks, enriched = LimitClient(), [], []
+    client, checks, enriched = _Client(), [], []
     discovery = Discovery(
         client, lambda: checks.append("owner"), "https://portal.example", "org-1",
         installation_status=lambda *args: enriched.append(args) or {"state": "not_installed"},
     )
 
     assert discovery.probe() is None
-    assert client.list_calls == [{"cursor": None, "limit": 1}]
+    assert client.list_calls == [{"cursor": None, "limit": 1, "q": None}]
     assert checks == ["owner", "owner"]
     assert not enriched
 
@@ -148,23 +144,146 @@ def test_owner_is_rechecked_when_client_raises():
     assert checks == ["owner", "owner"]
 
 
-def test_search_pages_and_casefolds_every_reference_author_field():
+def test_search_forwards_the_trimmed_query_to_every_gateway_page_and_filters_nothing_locally():
+    """The Gateway matches slug and author_description (ILIKE); the plugin no longer
+    re-filters rows against fields the listing does not carry (display names)."""
     client = _Client()
     client.pages = [
         _page([_item(id="one", slug="Deploy")], "1"),
-        _page(
-            [
-                _item(id="two", slug="other", created_by_display_name="DEPLOYER"),
-                _item(id="three", slug="third", author="deploy team"),
-            ]
-        ),
+        _page([_item(id="two", slug="other", author_description="a DEPLOYer wrote this")]),
     ]
     checks = []
 
     result = _discovery(client, checks).search_skills("  DEPLOY  ")
 
-    assert [item["id"] for item in result] == ["one", "two", "three"]
+    assert [item["id"] for item in result] == ["one", "two"]
+    assert client.list_calls == [
+        {"cursor": None, "limit": 100, "q": "DEPLOY"},
+        {"cursor": "1", "limit": 100, "q": "DEPLOY"},
+    ]
     assert len(checks) == 4
+
+
+@pytest.mark.parametrize("query", [None, "", "   "])
+def test_blank_queries_walk_the_whole_listing_at_one_hundred_per_page(query):
+    client = _Client()
+    client.pages = [_page([_item(id="one")], "1"), _page([_item(id="two")])]
+
+    result = _discovery(client).search_skills(query)
+
+    assert [item["id"] for item in result] == ["one", "two"]
+    assert client.list_calls == [
+        {"cursor": None, "limit": 100, "q": None},
+        {"cursor": "1", "limit": 100, "q": None},
+    ]
+
+
+def _cached_discovery(client, checks, cache, **overrides):
+    """Discovery over ``cache``; ``overrides``: key, ttl, status."""
+    return Discovery(
+        client, lambda: checks.append("owner"), "https://portal.example", "org-1",
+        installation_status=overrides.get("status"),
+        listing_cache=cache, listing_cache_key=overrides.get("key", ("binding",)),
+        listing_cache_ttl=overrides.get("ttl", 60),
+    )
+
+
+def test_unfiltered_results_are_equal_with_and_without_the_cache_and_hits_skip_the_gateway():
+    cache = ListingCache()
+    pages = [
+        _page([_item(id="old", latest_published_at="2026-09-17T00:32:42.877Z",
+                     latest_version=1)], "1"),
+        _page([_item(id="newest", latest_published_at="2026-10-22T17:21:16.842Z",
+                     latest_version=3)]),
+    ]
+    def status(_skill_id, _slug, latest):
+        return {"state": "not_installed", "latest_version": latest}
+    plain_client, plain_checks = _Client(), []
+    plain_client.pages = pages
+    cached_client, cached_checks = _Client(), []
+    cached_client.pages = pages
+
+    plain = Discovery(plain_client, lambda: plain_checks.append("owner"),
+                      "https://portal.example", "org-1",
+                      installation_status=status).search_skills()
+    first = _cached_discovery(cached_client, cached_checks, cache, status=status).search_skills()
+    second = _cached_discovery(cached_client, cached_checks, cache, status=status).search_skills()
+
+    assert plain == first == second
+    assert [item["id"] for item in second] == ["newest", "old"]
+    assert second[0]["installation_status"] == {"state": "not_installed", "latest_version": 3}
+    assert len(cached_client.list_calls) == 2  # one walk of two pages, then served from the cache
+    assert cached_checks == ["owner"] * 4 + ["owner"]  # a hit still fences the owner once
+
+
+def test_cache_hits_apply_the_current_local_installation_status():
+    """Only the Gateway rows are cached; what is installed locally is read fresh."""
+    cache, client = ListingCache(), _Client()
+    client.pages = [_page([_item(latest_version=2)])]
+
+    before = _cached_discovery(
+        client, [], cache, status=lambda *_: {"state": "not_installed"},
+    ).search_skills()
+    after = _cached_discovery(
+        client, [], cache, status=lambda *_: {"state": "installed", "installed_version": 2},
+    ).search_skills()
+
+    assert before[0]["installation_status"] == {"state": "not_installed"}
+    assert after[0]["installation_status"] == {"state": "installed", "installed_version": 2}
+    assert len(client.list_calls) == 1
+
+
+def test_cache_hit_still_runs_the_owner_check_and_the_catalog_deadline():
+    cache, client = ListingCache(), _Client()
+    _cached_discovery(client, [], cache).search_skills()
+
+    switched = Discovery(
+        client, lambda: (_ for _ in ()).throw(WisdomValidationError("owner changed")),
+        "https://portal.example", "org-1",
+        listing_cache=cache, listing_cache_key=("binding",), listing_cache_ttl=60,
+    )
+    with pytest.raises(WisdomValidationError, match="owner changed"):
+        switched.search_skills()
+    with deadline_scope(int(time.time() * 1000) + 30):
+        time.sleep(0.05)
+        with pytest.raises(WisdomUnavailable):
+            _cached_discovery(client, [], cache).search_skills()
+    assert len(client.list_calls) == 1
+
+
+def test_queries_bypass_the_cache_and_cache_misses_follow_key_and_ttl():
+    clock = {"now": 0.0}
+    cache, client = ListingCache(clock=lambda: clock["now"]), _Client()
+    _cached_discovery(client, [], cache).search_skills()
+
+    _cached_discovery(client, [], cache).search_skills("incident")
+    _cached_discovery(client, [], cache, key=("other-binding",)).search_skills()
+    clock["now"] = 61
+    _cached_discovery(client, [], cache).search_skills()
+
+    assert [(call["cursor"], call["q"]) for call in client.list_calls] == [
+        (None, None), (None, "incident"), (None, None), (None, None),
+    ]
+
+
+def test_cache_misses_do_not_store_a_failed_walk():
+    cache, client = ListingCache(), _Client()
+    client.pages = [_page([], "1"), _page([], "1")]
+    with pytest.raises(WisdomValidationError, match="repeated"):
+        _cached_discovery(client, [], cache).search_skills()
+
+    client.pages = [_page([_item(id="fixed")])]
+    rows = _cached_discovery(client, [], cache).search_skills()
+    assert [item["id"] for item in rows] == ["fixed"]
+
+
+def test_cache_wiring_requires_a_key_and_a_non_negative_ttl():
+    with pytest.raises(ValueError):
+        Discovery(_Client(), lambda: None, "https://portal.example", "org-1",
+                  listing_cache=ListingCache(), listing_cache_key=None)
+    with pytest.raises(ValueError):
+        Discovery(_Client(), lambda: None, "https://portal.example", "org-1",
+                  listing_cache=ListingCache(), listing_cache_key=("k",), listing_cache_ttl=-1)
 
 
 def test_search_rejects_repeated_cursor():
@@ -177,7 +296,7 @@ def test_search_rejects_repeated_cursor():
 
 def test_search_enforces_one_hundred_page_limit():
     class EndlessClient(_Client):
-        def list_skills(self, *, cursor=None):
+        def list_skills(self, *, cursor=None, **_page_options):
             number = int(cursor or 0)
             return _page([], str(number + 1))
 

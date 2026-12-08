@@ -6,19 +6,23 @@ kernel.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Hashable
 from typing import Any, cast
 
 from .catalog_deadline import check as deadline_check
 from .catalog_table import newest_first
 from .errors import WisdomNotFound, WisdomValidationError
+from .listing_cache import ListingCache
 from .portal_urls import portal_skill_url
 
 
 MAX_DISCOVERY_PAGES = 100
+# The Gateway's page maximum (WISDOM_PAGE_MAX); its default is 50, which doubled the
+# pages and the per-call identity hops of every unfiltered walk.
+DISCOVERY_PAGE_SIZE = 100
 
 
-class Discovery:
+class Discovery:  # pylint: disable=too-many-instance-attributes
     """Read the organization catalog while continuously checking ownership."""
 
     def __init__(  # pylint: disable=too-many-arguments
@@ -30,6 +34,9 @@ class Discovery:
         installation_status: Callable[[object, object, object], dict[str, Any]] | None = None,
         *,
         org_slug: Callable[[], str | None] | None = None,
+        listing_cache: ListingCache | None = None,
+        listing_cache_key: Hashable | None = None,
+        listing_cache_ttl: float = 60.0,
     ) -> None:
         required_client_methods = ("list_skills", "skill", "version")
         if any(not callable(getattr(client, name, None)) for name in required_client_methods):
@@ -40,12 +47,19 @@ class Discovery:
             raise ValueError("portal_base_url must be a non-empty string")
         if not isinstance(organization_id, str) or not organization_id.strip():
             raise ValueError("organization_id must be a non-empty string")
+        if listing_cache is not None and listing_cache_key is None:
+            raise ValueError("listing_cache_key is required with a listing cache")
+        if listing_cache_ttl < 0:
+            raise ValueError("listing_cache_ttl must not be negative")
         self.client = client
         self._check_owner = check_owner
         self.portal_base_url = portal_base_url.rstrip("/")
         self.organization_id = organization_id
         self._installation_status = installation_status
         self._org_slug = org_slug
+        self._listing_cache = listing_cache
+        self._listing_cache_key = listing_cache_key
+        self._listing_cache_ttl = listing_cache_ttl
 
     def _enrich(
         self, item: dict[str, Any], *, latest_version: object = None,
@@ -90,20 +104,53 @@ class Discovery:
         return result
 
     def search_skills(self, query: str | None = None) -> list[dict[str, Any]]:
-        """Search authoritative discovery pages without inventing authority, newest first."""
+        """Search authoritative discovery pages without inventing authority, newest first.
 
-        skills: list[dict[str, Any]] = []
+        A query is matched by the Gateway (``q``: slug and author description,
+        case-insensitive substring, the same two fields the listing carries); the
+        plugin no longer walks every page to filter locally. An unfiltered walk is
+        served from the shared listing cache when one is wired and fresh; only the
+        Gateway rows are cached, the local installation status is read every time.
+        """
+
+        needle = str(query or "").strip()
+        if needle:
+            rows = self._walk(needle)
+        elif self._listing_cache is None:
+            rows = self._walk(None)
+        else:
+            rows = self._cached_walk()
+        return newest_first([
+            self._enrich(value, latest_version=value.get("latest_version")) for value in rows
+        ])
+
+    def _cached_walk(self) -> list[dict[str, Any]]:
+        cache = cast(ListingCache, self._listing_cache)
+        hit = cache.get(self._listing_cache_key, max_age=self._listing_cache_ttl)
+        if hit is not None:
+            # A hit sends nothing, but the owner and the catalog deadline are still
+            # fenced exactly as a Gateway read would fence them.
+            deadline_check()
+            self._check_owner()
+            return hit
+        rows = self._walk(None)
+        cache.put(self._listing_cache_key, rows)
+        return rows
+
+    def _walk(self, q: str | None) -> list[dict[str, Any]]:
+        """Read every page of one listing (bounded pages, no repeated cursor)."""
+
+        rows: list[dict[str, Any]] = []
         cursor: str | None = None
         seen_cursors: set[str] = set()
         for _page in range(MAX_DISCOVERY_PAGES):
             response = self._response(
                 lambda current_cursor=cursor: self.client.list_skills(
-                    cursor=current_cursor
+                    cursor=current_cursor, limit=DISCOVERY_PAGE_SIZE, q=q,
                 )
             )
-            skills.extend(
-                self._enrich(value, latest_version=value.get("latest_version"))
-                for item in response.skills
+            rows.extend(
+                value for item in response.skills
                 if isinstance((value := item.model_dump(mode="json")), dict)
             )
             cursor = response.next_cursor
@@ -116,26 +163,7 @@ class Discovery:
             seen_cursors.add(cursor)
         else:
             raise WisdomValidationError("Wisdom discovery exceeded the page limit")
-
-        skills = newest_first(skills)
-        needle = str(query or "").strip().casefold()
-        if not needle:
-            return skills
-        return [
-            item
-            for item in skills
-            if any(
-                needle in str(item.get(field) or "").casefold()
-                for field in (
-                    "slug",
-                    "author_description",
-                    "created_by_user_id",
-                    "created_by_display_name",
-                    "author_name",
-                    "author",
-                )
-            )
-        ]
+        return rows
 
     def resolve_skill(self, reference: str) -> dict[str, Any]:
         """Resolve an opaque ID or exact slug while keeping misses opaque."""
