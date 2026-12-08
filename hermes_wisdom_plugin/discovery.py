@@ -69,6 +69,15 @@ class Discovery:
         finally:
             self._check_owner()
 
+    def probe(self) -> None:
+        """One owner-checked, one-row discovery read; nothing is enriched or returned.
+
+        Availability needs the library to be reachable and authorized, not a local
+        status for every row of a page it would discard.
+        """
+
+        self._response(lambda: self.client.list_skills(limit=1))
+
     def list_skills(self) -> dict[str, Any]:
         """Return the first authoritative discovery page."""
 

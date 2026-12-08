@@ -25,7 +25,7 @@ from .errors import (
     WisdomAuthError, WisdomConflict, WisdomNotFound, WisdomUnavailable, WisdomValidationError,
 )
 from .managed_target import validate_managed_target
-from .package import PackagePolicyError
+from .package import PackagePolicyError, source_fingerprint
 from .package_application import tree_hashes
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._~-]{0,191}", re.ASCII)
@@ -44,6 +44,15 @@ def digest(value):
 def failure(code, message):
     """Return provider-authored text, never a raw service exception."""
     return {"ok": False, "error": {"code": code, "message": message}}
+
+
+def _package_check_passes(target):
+    """The same package rule ``UpdateReviewer.check`` applies before it reads the Gateway."""
+    try:
+        source_fingerprint(target)
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 def _actions(state, status):
@@ -202,7 +211,7 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
         """
         try:
             with self.opened() as (service, _owner):
-                service.list_skills()
+                service.probe_discovery()
                 return {"state": "ready", "message": "", "shares": service.may_publish()}
         except WisdomAuthError:
             return {"state": "hidden", "message": ""}
@@ -279,7 +288,7 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
         from .package import verify_content_files  # pylint: disable=import-outside-toplevel
         with self.opened() as (service, _owner):
             skill_id = request["id"]
-            detail = service.resolve_skill(skill_id)
+            detail = service.skill_detail(skill_id)
             skill = detail["skill"]
             if skill.get("id") != skill_id:
                 raise WisdomValidationError("catalog identity changed")
@@ -310,15 +319,21 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
                               for path, _mode, body in files]}
 
     def installation(self, row, owner):
-        """Reclaim only exact matching trees; changed/replaced copies remain local."""
-        state = "unavailable"
+        """Edited trees stay managed, like bundled and hub skills; only absence changes state.
+
+        The review of an update or uninstall decides what happens to local edits
+        (preserve, then replace or delete after acknowledgement), not the listing.
+        An edited tree that the package check refuses (SKILL.md gone, emptied, over
+        the size limit) can never be reviewed for update, so it offers uninstall only.
+        """
+        state, updatable = "unavailable", False
         try:
             target = validate_managed_target(self.host, row, owner, require_tree=False)
             relative = target.relative_to(self.host.skills_root).as_posix()
             actual = tree_hashes(target)
             state = ("removed" if not os.path.lexists(target) else "unavailable") \
-                if actual is None else (
-                    "installed" if actual == row["baseline"] else "unmanaged_local")
+                if actual is None else "installed"
+            updatable = state == "installed" and _package_check_passes(target)
         except (OSError, ValueError, PackagePolicyError):
             # The record's canonical target is still useful display data, not a claim.
             relative = self._record_relative(row)
@@ -327,8 +342,8 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
             "target_relative_path": relative, "installed_version": str(row["version"]),
             "latest_version": None, "managed_state": state,
             "installation_revision": digest(row),
-            "actions": ["update", "uninstall"] if state == "installed" else (
-                ["install"] if state == "removed" else []),
+            "actions": (["update", "uninstall"] if updatable else ["uninstall"])
+            if state == "installed" else (["install"] if state == "removed" else []),
         }
 
     def _record_relative(self, row):

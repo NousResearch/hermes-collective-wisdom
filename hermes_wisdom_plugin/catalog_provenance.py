@@ -9,7 +9,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from .managed_target import validate_managed_target
-from .package_application import fsync_directory, tree_hashes
+from .package_application import fsync_directory
 
 MARKER = '.hermes-catalog.json'
 SETTING = 'catalog.local_edits'
@@ -71,7 +71,12 @@ def strip_marker(target):
 
 
 def adopt(store, host, plugin_key, edits='allow'):
-    """Mark exact native installs and repair our markers. A bad row never blocks others."""
+    """Mark every active owned install and repair our markers. A bad row never blocks others.
+
+    An edited tree stays managed, like an edited bundled or hub skill in Hermes, so it gets
+    the same marker protection as an unedited one; the update or uninstall review is where
+    the edits are decided on. Inactive records and publisher sources are never claimed.
+    """
     for row in store.installations():
         try:
             publisher = (row.get('target_provenance') or {}).get('kind') == 'publisher_source'
@@ -80,8 +85,6 @@ def adopt(store, host, plugin_key, edits='allow'):
             target = validate_managed_target(host, row, row['owner'], require_tree=True)
             marker = target / MARKER
             with marker_lock(host):
-                if not os.path.lexists(marker) and tree_hashes(target) != row['baseline']:
-                    continue  # never newly claim a skill whose bytes were edited
                 if not marker.is_file() or marker.is_symlink() or marker.read_bytes() != _content(
                         plugin_key, row['skill_id'], edits):
                     write_marker(target, plugin_key, row['skill_id'], edits)

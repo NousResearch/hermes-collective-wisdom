@@ -88,6 +88,88 @@ def test_catalog_browse_renders_owner_local_managed_install_status(tmp_path, mon
     assert "| `" in rendered and "| v2 | v1 (update to v2) |" in rendered
 
 
+def test_probe_and_exact_detail_read_the_gateway_without_status_scans(tmp_path, monkeypatch):
+    """Availability and preview read the Gateway, never the local skills tree row by row."""
+    profile = ("fixture", tmp_path / "profile")
+    root = tmp_path / "runtime-state"
+    service = InvocationService(root, profile, state=JsonState(root))
+    owner = {
+        "profile_name": profile[0], "profile_home": str(profile[1]),
+        "account_id": "account-1", "organization_id": "org-1",
+        "base_url": "https://gateway.example", "installation_id": "install-1",
+    }
+    item = Model(value={"id": "skill-1", "slug": "incident-handoff", "latest_version": 2})
+    calls = []
+    service.account = SimpleNamespace(
+        portal_base_url="https://portal.example", organization_id="org-1",
+    )
+    service.client = SimpleNamespace(
+        list_skills=lambda **kwargs: calls.append(("list", kwargs)) or Model(
+            value={"skills": [item.value], "next_cursor": None}, skills=[item], next_cursor=None,
+        ),
+        skill=lambda skill_id: calls.append(("skill", skill_id)) or Model(
+            value={"skill": {"id": skill_id, "slug": "incident-handoff"},
+                   "versions": [{"version": 2}]},
+            versions=[{"version": 2}],
+        ),
+        version=lambda skill_id, version: calls.append(("version", skill_id, version)) or Model(
+            value={"skill": {"id": skill_id}, "version": {"version": version}},
+        ),
+    )
+    monkeypatch.setattr(service, "require_setup", lambda: None)
+    monkeypatch.setattr(service, "_installation_owner", lambda: owner)
+    monkeypatch.setattr(service, "check_owner", lambda: owner)
+    monkeypatch.setattr("hermes_wisdom_plugin.runtime.current_profile", lambda: profile)
+    scans = []
+    monkeypatch.setattr(
+        "hermes_wisdom_plugin.catalog_status.CatalogInstallationStatus._unmanaged_status",
+        lambda _self, slug, latest: scans.append(slug)
+        or {"state": "not_installed", "latest_version": latest},
+    )
+
+    assert service.probe_discovery() is None
+    assert calls == [("list", {"limit": 1})]
+    assert not scans  # availability never resolves local copies row by row
+
+    calls.clear()
+    detail = service.skill_detail("skill-1")
+
+    assert detail["skill"]["id"] == "skill-1"
+    assert detail["latest_version_detail"]["version"]["version"] == 2
+    assert detail["installation_status"]["state"] == "not_installed"
+    assert [call[0] for call in calls] == ["skill", "version"], calls  # no slug search listing
+    assert scans == ["incident-handoff"]
+
+
+def test_check_installed_update_asks_the_checker_by_exact_id_without_a_reference_read(monkeypatch):
+    """The catalog's update check never resolves a reference: its ids are exact Gateway ids.
+
+    ``check_update`` serves readable slash references and pays one detail read
+    plus one slug listing per call; a page's update check for N installed team
+    skills paid that N times before the checker was even asked.
+    """
+    service = InvocationService.__new__(InvocationService)
+    calls = []
+    reviewer = SimpleNamespace(
+        check=lambda skill_id, **values: calls.append(("check", skill_id, values)) or {
+            "state": "update_available", "installed_version": 1, "latest_version": 2,
+        },
+    )
+    service._update_services = lambda: (reviewer, None)
+    service.check_owner = lambda: calls.append(("owner",))
+    monkeypatch.setattr(service, "resolve_skill",
+                        lambda _reference: pytest.fail("a reference read for an exact id"),
+                        raising=False)
+    monkeypatch.setattr(service, "skill_detail",
+                        lambda _skill_id: pytest.fail("a detail read before the checker"),
+                        raising=False)
+
+    assert service.check_installed_update("skill-1") == {
+        "state": "update_available", "installed_version": 1, "latest_version": 2,
+    }
+    assert calls == [("check", "skill-1", {}), ("owner",)]
+
+
 def test_public_update_routes_resolve_unique_skill_name_before_review():
     service = InvocationService.__new__(InvocationService)
     calls = []

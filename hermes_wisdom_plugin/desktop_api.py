@@ -32,6 +32,7 @@ from .errors import (
 from .direct_services import WISDOM_DISCLOSURE
 from .install_review import confirmed_file_change, confirmed_file_install
 from .release_scope import active as release_scope
+from .portal_urls import safe_portal_url
 
 
 _PRE_ENROLLMENT_CODES = frozenset({
@@ -141,7 +142,7 @@ class SuggestionBody(ViewBody):
     ``keep`` is the in-card share review's Cancel: the private draft stays unshared."""
 
     session_id: str = Field(min_length=1, max_length=256)
-    choice: str = Field(pattern=r"^(share|dismiss|never|keep)$")
+    choice: str = Field(pattern=r"^(share|dismiss|never|keep|resume)$")
 
 
 @dataclass(slots=True)
@@ -520,7 +521,20 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
         """The card for one automatic share suggestion made in this Desktop chat."""
         self._require_view(service, view_id)
         store, row = _suggestion(service, suggestion_id, session_id)
-        card = desktop_card(store, row, _row_publication(service, row))
+        publication = _row_publication(service, row)
+        if isinstance(publication, dict) and publication.get("publication_state") == "published":
+            skill_id = (publication.get("publication_result") or {}).get("skill_id")
+            if skill_id:
+                try:
+                    detail = service.show(skill_id)
+                except WisdomAuthError:
+                    raise
+                except WisdomError:
+                    detail = {}
+                publication = {**publication,
+                               "portal_url": safe_portal_url(detail.get("portal_url"))}
+        self._require_view(service, view_id)
+        card = desktop_card(store, row, publication)
         if row.get("enrollment_requested") and card["state"] == "pending":
             return {**card, "state": "enrollment_required", "view_id": view_id}
         return card
@@ -531,6 +545,15 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
         """Confirm share, Don't share or Never, once; Confirm prepares the private draft."""
         self._require_view(service, view_id)
         store, row = _suggestion(service, suggestion_id, session_id)
+        if choice == "resume":
+            if not row.get("kept") or not row.get("uploaded_private"):
+                raise WisdomConflict("Collective Wisdom review is not resumable")
+            if store.transition(suggestion_id, "confirmed", "confirmed", kept=False) is None:
+                raise WisdomConflict("Collective Wisdom review changed")
+            return self.suggestion(service, view_id, suggestion_id, session_id)
+        if choice == "keep" and _row_publication(service, row) is not None:
+            store.transition(suggestion_id, "confirmed", "confirmed", uploaded_private=True)
+            row = store.get(suggestion_id) or row
         if choice == "share" and "installation_id" not in self._owner(service):
             if desktop_card(store, row)["state"] != "pending":
                 raise WisdomConflict("Collective Wisdom suggestion is no longer open")
@@ -1085,6 +1108,16 @@ def build_router(  # pylint: disable=too-many-locals
             body.draft_id,
             accept_warnings=body.accept_warnings,
         ))
+
+    @router.get("/publication/{operation_id}/gateway-review")
+    def publication_gateway_review(operation_id: str, view_id: str = Query(min_length=8)):
+        def read(service):
+            api._require_view(service, view_id)  # pylint: disable=protected-access
+            result = service.publication_gateway_review(
+                operation_id, may_apply=lambda: api.current(service, view_id))
+            api._require_view(service, view_id)  # pylint: disable=protected-access
+            return result
+        return invoke(read)
 
     @router.post("/publication/confirm")
     def publication_confirm(body: ReceiptBody):

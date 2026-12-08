@@ -156,8 +156,9 @@ function FindingList({ empty = 'No findings reported.', items }) {
   return values.length
     ? jsx('ul', { className: 'list-disc space-y-1 pl-5 text-xs text-(--ui-text-secondary)', children: values.map((item, index) => {
         if (!isObject(item)) return jsx('li', { children: text(item) }, `${index}-${text(item)}`)
-        const provenance = [item.severity, item.category, item.path && `${item.path}${item.line ? `:${item.line}` : ''}`].filter(Boolean).join(' · ')
-        const message = text(item.message || item.summary || item.detail || 'Unspecified finding')
+        const path = item.path || item.file
+        const provenance = [item.severity, item.category, path && `${path}${item.line ? `:${item.line}` : ''}`].filter(Boolean).join(' · ')
+        const message = text(item.message || item.summary || item.detail || item.description || 'Unspecified finding')
         return jsx('li', { children: provenance ? `${provenance} — ${message}` : message }, `${index}-${text(item.path || message)}`)
       }) })
     : jsx('p', { className: 'text-xs text-(--ui-text-quaternary)', children: empty })
@@ -300,14 +301,15 @@ function hasReviewableWarnings(value) {
 function safeWarningFindings(value) {
   const findings = scanGuard(value)?.findings
   return Array.isArray(findings) ? findings.filter(item => isObject(item) &&
-    ['severity', 'category', 'path', 'line', 'message', 'summary', 'detail'].some(key => item[key] != null && item[key] !== '')) : []
+    ['severity', 'category', 'path', 'file', 'line', 'message', 'summary', 'detail', 'description', 'pattern_id'].some(key => item[key] != null && item[key] !== '')) : []
 }
 
 function warningIdentity(value) {
   return JSON.stringify(safeWarningFindings(value).map(item => ({
     severity: text(item.severity), category: text(item.category), path: text(item.path),
     line: Number.isInteger(item.line) ? item.line : null,
-    message: text(item.message), summary: text(item.summary), detail: text(item.detail)
+    message: text(item.message), summary: text(item.summary), detail: text(item.detail),
+    file: text(item.file), description: text(item.description), pattern_id: text(item.pattern_id)
   })))
 }
 
@@ -319,13 +321,16 @@ const draftReview = (client, viewId, draftId, hashes) => client.rest(`/drafts/${
 
 // The exact share review of one private draft, shared by Contribute and the chat card: inspect
 // its bytes, re-run the local checks, then freeze the publication review for those bytes.
-// stopAtWarnings: report scanner warnings ({ warnings: true }) instead of requiring an
-// acknowledgement here; only the Contribute page shows the findings to acknowledge.
+// stopAtWarnings returns the exact local facts for the card's acknowledgement, without
+// creating publication authority before the owner has seen those warnings.
 async function sharingReview(client, viewId, draft, { warningAccepted = false, stopAtWarnings = false } = {}) {
   const inspected = await draftInspect(client, viewId, draft.draft_id)
   const localReview = await draftReview(client, viewId, draft.draft_id, inspected.expected_hashes)
   const warnings = hasReviewableWarnings(localReview)
-  if (warnings && stopAtWarnings) return { warnings: true }
+  if (warnings && stopAtWarnings) return {
+    ...localReview, files: inspected.files, hashes: inspected.expected_hashes,
+    author_description: inspected.author_description, name: label(draft), warnings: true
+  }
   if (warnings && !safeWarningFindings(localReview).length) {
     throw new Error('Draft kept: scanner warning details are unavailable; acknowledgement is blocked.')
   }
@@ -361,7 +366,7 @@ function sharedMessage(result, name) {
   return result.publication_state === 'published' ? `✅ ${name} shared` : `${name} submitted for team review`
 }
 
-function reviewProblems(review, kind, acknowledgements = {}) {
+function reviewProblems(review, kind, acknowledgements = {}, preview = false) {
   const problems = []
   if (!isObject(review)) return ['Review response is missing.']
   if (kind === 'uninstall') {
@@ -369,7 +374,7 @@ function reviewProblems(review, kind, acknowledgements = {}) {
     if (!isObject(review.installation) || !text(review.installation.skill_id)) problems.push('Your installed copy could not be checked. Try again.')
     return problems
   }
-  if (!text(review.receipt)) problems.push('This review has expired. Start again.')
+  if (!preview && !text(review.receipt)) problems.push('This review has expired. Start again.')
   if (kind === 'publication') {
     if (!text(review.draft_id)) problems.push('This draft is unavailable. Open it again.')
     if (!isObject(review.hashes) || !['content', 'author_description', 'package_manifest'].every(key => text(review.hashes[key]))) {
@@ -381,8 +386,10 @@ function reviewProblems(review, kind, acknowledgements = {}) {
     }
     if (!isObject(review.local_scan)) problems.push('Safety check is unavailable. Try again.')
     if (!isObject(review.professionalism_check)) problems.push('Sharing check is unavailable. Try again.')
-    if (review.security_check?.upload_allowed !== true) problems.push('This skill is not cleared for sharing.')
-    if (!['open', 'moderated', 'managed'].includes(review.publication_mode) || !text(review.policy_version)) problems.push('Sharing is unavailable right now. Try again later.')
+    const uploadAllowed = review.security_check?.upload_allowed === true
+    const warningAllowed = review.security_check?.local_status === 'warning_required' && (preview || review.warning_acceptance?.accepted === true)
+    if (!uploadAllowed && !warningAllowed) problems.push('This skill is not cleared for sharing.')
+    if (!preview && (!['open', 'moderated', 'managed'].includes(review.publication_mode) || !text(review.policy_version))) problems.push('Sharing is unavailable right now. Try again later.')
     return problems
   }
   if (!text(review.skill_id) || !isPositiveInt(review.version)) problems.push('This skill version is unavailable. Open it again.')
@@ -495,7 +502,7 @@ function ReviewPanel({ acknowledgements, busy, cancelLabel, kind, onCancel, onCo
     isPublication && isObject(review?.server_checks) ? jsx(CheckSummary, { title: 'Gateway security scan', check: review.server_checks.security_check || review.server_checks.scan, authority: 'Gateway' }) : null,
     kind === 'update' ? jsxs('section', { className: 'space-y-2', children: [
       jsx('h4', { className: 'text-xs font-semibold', children: 'Local changes' }),
-      jsx('p', { className: 'text-xs', children: review?.modified ? review?.preservation?.action === 'preserve_unmanaged_copy' ? 'Your edited copy will be kept separately before updating.' : 'Local edits detected. Check how they will be protected before updating.' : 'No local edits reported.' }),
+      jsx('p', { className: 'text-xs', children: review?.modified ? review?.preservation?.action === 'preserve_unmanaged_copy' ? 'Your edited copy will be kept in the Hermes skill archive before updating.' : 'Local edits detected. Check how they will be protected before updating.' : 'No local edits reported.' }),
       review?.preservation?.destination ? jsx(KeyValue, { name: 'saved copy', value: review.preservation.destination }) : null,
       jsx(StringList, { items: review?.sensitive_expansion, empty: 'No sensitive expansion reported.' })
     ] }) : null,
@@ -944,9 +951,9 @@ function Installed({ bootstrap, client, lifecycle, viewId }) {
   return jsxs('div', { className: 'space-y-4', children: [
     jsxs('label', { className: 'flex items-center gap-2 text-xs', children: [
       jsx(Checkbox, { 'aria-label': 'Preserve locally modified files', checked: preserve, onCheckedChange: value => setPreserve(value === true) }),
-      'Preserve locally modified files when preparing updates'
+      'Preserve locally modified files when preparing updates (kept in the Hermes skill archive)'
     ] }),
-    decisions.length ? jsx(Section, { title: 'Updates needing your decision', description: 'Review the exact new version before choosing to update. Local edits are preserved when enabled above.', children:
+    decisions.length ? jsx(Section, { title: 'Updates needing your decision', description: 'Review the exact new version before choosing to update. Local edits are kept in the Hermes skill archive when enabled above.', children:
       jsx('ul', { className: 'space-y-2', children: decisions.map(item => {
         const result = checks[item.skill_id].result
         return jsxs('li', { className: 'flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-(--ui-stroke-secondary) p-3', children: [
@@ -1281,7 +1288,7 @@ function useShareHandoff(identity, onOffer) {
   }, [identity.connectionId, identity.profile])
 }
 
-function SuggestionCardView({ busy, card, children, onChoose, onFindings }) {
+function SuggestionCardView({ busy, card, children, onChoose }) {
   const items = Array.isArray(card?.items) ? card.items : []
   const actions = Array.isArray(card?.actions) ? card.actions : []
   const control = action => jsx(Button, { disabled: busy, onClick: () => onChoose(action.choice), size: action.link ? 'inline' : 'sm', type: 'button', variant: action.link ? 'link' : action.primary ? 'default' : 'secondary', children: text(action.label) }, action.choice)
@@ -1299,46 +1306,54 @@ function SuggestionCardView({ busy, card, children, onChoose, onFindings }) {
     card?.prompt ? jsx('p', { className: 'text-sm text-(--ui-text-primary)', children: text(card.prompt) }) : null,
     buttons.length ? jsx('div', { className: 'flex flex-wrap justify-end gap-2 pt-1', children: buttons.map(control) }) : null,
     links.length ? jsx('div', { className: 'flex justify-end', children: links.map(control) }) : null,
-    onFindings ? jsx(FindingsHandoff, { busy, onFindings }) : null,
+    card?.portal_url ? jsx('a', { href: card.portal_url, target: '_blank', rel: 'noreferrer', className: 'text-xs text-(--ui-accent)', children: 'View in team catalog' }) : null,
     card?.notice ? jsx('p', { className: 'text-xs text-(--ui-text-quaternary)', children: text(card.notice) }) : null
-  ] })
-}
-
-// The one way out of the chat: scanner findings are acknowledged on the Collective Wisdom page.
-function FindingsHandoff({ busy, onFindings }) {
-  return jsxs('div', { className: 'space-y-2', children: [
-    jsx('p', { className: 'text-xs leading-5 text-(--ui-text-secondary)', children: 'This skill needs a security review before it is shared.' }),
-    jsx('div', { className: 'flex justify-end pt-1', children:
-      jsx(Button, { disabled: busy, onClick: onFindings, size: 'sm', type: 'button', children: 'View and acknowledge findings' }) })
   ] })
 }
 
 const fileCount = files => Array.isArray(files) ? `${files.length} file${files.length === 1 ? '' : 's'}` : 'Unavailable'
 
-// Share on the suggestion card, completed in the card: the same exact review Contribute runs
-// (sharingReview + reviewProblems + /publication/confirm), shown as the messaging share card's
-// lines. Only scanner warnings leave the chat, for the page that shows them to acknowledge.
+// Share on the suggestion card uses Contribute's exact review and publication routes.
+// Local and Gateway warnings are acknowledged against the facts displayed in this card.
 function InCardShare({ busy, card, client, freshView, lifecycle, onDone, onFindings, onKeep }) {
   const name = text(card.skill)
-  const review = useQuery(queryOptions(['share-card-review', lifecycle.key, card.draft_id], async () => {
-    // The receipt is bound to the view that froze it; Share confirms through the same view.
+  const [accepted, setAccepted] = useState(false)
+  const gateway = card.state === 'review_required'
+  const review = useQuery(queryOptions(['share-card-review', lifecycle.key, card.draft_id, card.operation_id], async () => {
     const viewId = await freshView()
-    return { ...await sharingReview(client, viewId, { draft_id: card.draft_id, name }, { stopAtWarnings: true }), view_id: viewId }
+    const value = gateway
+      ? await client.rest(`/publication/${encodeURIComponent(card.operation_id)}/gateway-review?view_id=${encodeURIComponent(viewId)}`)
+      : await sharingReview(client, viewId, { draft_id: card.draft_id, name }, { stopAtWarnings: true })
+    return { ...value, name, view_id: viewId }
   }))
-  const publish = useCurrentMutation(client, lifecycle, current => client.rest('/publication/confirm', {
-    method: 'POST', body: requestBody(current.view_id, { receipt: current.receipt })
-  }), async result => {
+  const publish = useCurrentMutation(client, lifecycle, async (displayed, token, isCurrent) => {
+    const requiresAcknowledgement = gateway || displayed.warnings
+    let current = displayed
+    if (requiresAcknowledgement) {
+      if (!accepted) throw new Error('Acknowledge the displayed warnings before sharing.')
+      current = gateway
+        ? await client.rest('/publication/review', { method: 'POST', body: requestBody(displayed.view_id, { draft_id: card.operation_id, accept_warnings: true }) })
+        : await sharingReview(client, displayed.view_id, { draft_id: card.draft_id, name }, { warningAccepted: true })
+      assertSameShareReview(displayed, current, gateway)
+    }
+    if (!isCurrent(token)) throw Object.assign(new Error('This review is no longer current.'), { stale: true })
+    if (reviewProblems(current, 'publication').length) throw new Error('This skill is not cleared for sharing.')
+    return client.rest('/publication/confirm', {
+      method: 'POST', body: requestBody(displayed.view_id, { receipt: current.receipt })
+    })
+  }, async result => {
     const shared = sharedMessage(result, name)
-    if (shared) host.notify({ kind: 'success', message: shared })
-    await onDone()
-  }, 'Publication was not completed', () => { review.refetch(); onDone() })
+    try { await onDone() } finally { if (shared) host.notify({ kind: 'success', message: shared }) }
+  }, 'Publication was not completed', error => {
+    setAccepted(false)
+    if (!error?.stale) { review.refetch(); onDone() }
+  })
   const value = review.data
   const working = busy || publish.isPending || review.isFetching
   const header = { title: card.title, summary: card.summary }
-  if (review.isPending) return jsx(SuggestionCardView, { busy: true, card: { ...header, notice: 'Preparing the share review. Nothing has been uploaded.' } })
-  if (value?.warnings) return jsx(SuggestionCardView, { busy: working, card: header, onFindings })
+  if (review.isPending) return jsx(SuggestionCardView, { busy: true, card: { ...header, notice: 'Preparing the share review.' } })
   if (review.error) {
-    return jsx(SuggestionCardView, { busy: working, card: { ...header, notice: 'Nothing has been uploaded.' }, children: jsxs('div', { className: 'space-y-2', children: [
+    return jsx(SuggestionCardView, { busy: working, card: header, children: jsxs('div', { className: 'space-y-2', children: [
       jsx('p', { className: 'text-xs leading-5 text-(--ui-text-secondary)', children: isUnavailable(review.error) ? UNAVAILABLE_MESSAGE : "Couldn't prepare the share review." }),
       jsxs('div', { className: 'flex justify-end gap-2 pt-1', children: [
         jsx(Button, { disabled: working, onClick: onKeep, size: 'sm', type: 'button', variant: 'secondary', children: 'Cancel' }),
@@ -1346,21 +1361,57 @@ function InCardShare({ busy, card, client, freshView, lifecycle, onDone, onFindi
       ] })
     ] }) })
   }
-  const problems = reviewProblems(value, 'publication')
-  const handling = card.handling?.[value?.publication_mode] || 'Publication policy unavailable.'
+  const warningRequired = gateway || value?.warnings === true
+  const findings = gateway ? value?.server_checks?.security_check?.findings : safeWarningFindings(value)
+  const warningComplete = Array.isArray(findings) && findings.length > 0
+  const problems = warningRequired ? sharePreviewProblems(value, gateway) : reviewProblems(value, 'publication')
+  const handling = card.handling?.[value?.publication_mode] || 'Your team policy controls publication.'
   return jsx(SuggestionCardView, { busy: working, card: { title: '📤 Share skill', summary: text(value?.drafted_description || value?.description || value?.author_description) || 'Description unavailable' }, children: jsxs('div', { className: 'space-y-2', children: [
-    jsxs('div', { className: 'space-y-1', children: [
-      jsx(KeyValue, { name: 'Skill', value: label(value) }),
-      jsx(KeyValue, { name: 'Files', value: fileCount(value?.files) }),
-      jsx(KeyValue, { name: 'Checks', value: problems.length ? 'Not ready to share' : '🔒 Passed' })
-    ] }),
+    jsx(KeyValue, { name: 'Skill', value: name }),
+    jsx(KeyValue, { name: 'Files', value: fileCount(value?.files) }),
+    jsx(InlineShareFiles, { files: value?.files }),
+    jsx(CheckSummary, { title: 'Local package scanner', check: scanGuard(value), authority: 'Local scan', compact: true }),
+    jsx(CheckSummary, { title: 'Local security and upload gate', check: value?.security_check, authority: 'Local security', compact: true }),
+    jsx(CheckSummary, { title: 'Professionalism review', check: value?.professionalism_check, authority: 'Assessment', compact: true }),
+    gateway ? jsx(CheckSummary, { title: 'Gateway security scan', check: value?.server_checks?.security_check, authority: 'Gateway' }) : null,
+    warningRequired ? jsxs('div', { className: 'space-y-2', children: [
+      jsx(FindingList, { items: findings, empty: 'Warning details are unavailable; sharing is blocked.' }),
+      warningComplete ? jsxs('label', { className: 'flex items-start gap-2 text-xs', children: [
+        jsx(Checkbox, { 'aria-label': `Acknowledge displayed ${gateway ? 'Gateway' : 'scanner'} warnings for this exact package`, checked: accepted, disabled: working, onCheckedChange: next => setAccepted(next === true) }),
+        'I have read these warnings for this exact package.'
+      ] }) : null
+    ] }) : null,
     problems.length ? jsx(StringList, { items: problems }) : null,
-    jsx('p', { className: 'text-xs leading-5 text-(--ui-text-tertiary)', children: problems.length ? 'Nothing has been uploaded.' : handling }),
+    jsx('p', { className: 'text-xs leading-5 text-(--ui-text-tertiary)', children: gateway ? 'Uploaded privately. Nothing has been shared with your team.' : handling }),
     jsxs('div', { className: 'flex justify-end gap-2 pt-1', children: [
       jsx(Button, { disabled: working, onClick: onKeep, size: 'sm', type: 'button', variant: 'secondary', children: 'Cancel' }),
-      jsx(Button, { disabled: working || problems.length > 0, loading: publish.isPending, onClick: () => publish.mutate(value), size: 'sm', type: 'button', children: 'Share' })
-    ] })
+      jsx(Button, { disabled: working || problems.length > 0 || (warningRequired && (!warningComplete || !accepted)), loading: publish.isPending, onClick: () => publish.mutate(value), size: 'sm', type: 'button', children: 'Share' })
+    ] }),
+    jsx('a', { href: WISDOM_ROUTE, className: 'text-xs text-(--ui-accent)', onClick: event => { event.preventDefault(); if (!working) onFindings() }, children: 'Open in Wisdom' })
   ] }) })
+}
+
+function InlineShareFiles({ files }) {
+  return jsx('div', { className: 'space-y-1', children: (Array.isArray(files) ? files : []).map(file =>
+    jsxs('details', { children: [
+      jsx('summary', { className: 'cursor-pointer break-all font-mono text-xs', children: file.path }),
+      jsx(FileManifest, { files: [file], showContent: true })
+    ] }, file.path)) })
+}
+
+function sharePreviewProblems(value, gateway) {
+  const problems = reviewProblems(value, 'publication', {}, true)
+  if (gateway && !text(value?.gateway_evidence_hash)) problems.push('Gateway evidence is unavailable.')
+  return problems
+}
+
+function assertSameShareReview(displayed, current, gateway) {
+  if (!['content', 'author_description', 'package_manifest'].every(key => text(displayed?.hashes?.[key]) && displayed.hashes[key] === current?.hashes?.[key])) {
+    throw new Error('The exact package changed. Review it again before sharing.')
+  }
+  if (gateway ? displayed.gateway_evidence_hash !== current.gateway_evidence_hash : warningIdentity(displayed) !== warningIdentity(current)) {
+    throw new Error('The scanner findings changed. Review them again before sharing.')
+  }
 }
 
 function ShareSuggestionCard({ attrs, client, sessionId, streaming }) {
@@ -1371,6 +1422,7 @@ function ShareSuggestionCard({ attrs, client, sessionId, streaming }) {
   tracker.mounted = true
   const lifecycle = { ...lifecycleFor({ connectionId, profile }, gateway, 0, tracker), mounted: () => tracker.mounted }
   useEffect(() => () => { tracker.mounted = false }, [tracker])
+  const queryClient = useQueryClient()
   const [answered, setAnswered] = useState(null)
   // Attributes are model output: only an id of the shape the backend issues is used. Hosts before
   // the owning-chat prop omit sessionId; the focused chat is used and the backend still refuses
@@ -1395,9 +1447,19 @@ function ShareSuggestionCard({ attrs, client, sessionId, streaming }) {
   const [failed, setFailed] = useState(false)
   const choose = useCurrentMutation(client, lifecycle, async choice => client.rest(`/suggestions/${encodeURIComponent(id)}/choice`, {
     method: 'POST', body: requestBody(await freshView(), { session_id: session, choice })
-  }), value => { setFailed(false); setAnswered({ key: lifecycle.key, value }) }, CHOICE_FAILED, () => { setFailed(true); card.refetch() })
+  }), value => {
+    setFailed(false)
+    queryClient.setQueryData(key, value)
+    setAnswered({ key: lifecycle.key, value })
+  }, CHOICE_FAILED, () => { setFailed(true); card.refetch() })
   // After a share or a failed one, the server's card says how it ended (reloads see the same).
-  const reread = async () => { setAnswered(null); await card.refetch() }
+  // Keep the current in-card state mounted until refetch resolves so it never flashes back to pending.
+  const reread = async () => {
+    const readKey = lifecycle.key
+    const next = await card.refetch()
+    if (next?.data) setAnswered({ key: readKey, value: next.data })
+    else setAnswered(null)
+  }
   if (!ready) return null
   // Unknown here, another chat's or no longer current: the messaging cards' stale-control line.
   if (card.error) return jsx('p', { className: 'text-xs text-(--ui-text-secondary)', children: isUnavailable(card.error) ? UNAVAILABLE_MESSAGE : STALE_CONTROL_MESSAGE })
@@ -1409,13 +1471,12 @@ function ShareSuggestionCard({ attrs, client, sessionId, streaming }) {
     return jsx(Enrollment, { client, lifecycle, viewId: shown.view_id,
       onEnrolled: () => choose.mutate('share'), onCancel: () => choose.mutate('dismiss') }, lifecycle.key)
   }
-  if (shown.state === 'confirmed' && shown.draft_id) {
-    return jsx(InCardShare, { busy: choose.isPending, card: shown, client, freshView, lifecycle, onFindings: () => openReview(shown), onKeep: () => choose.mutate('keep'), onDone: reread })
+  if (['confirmed', 'review_required'].includes(shown.state) && shown.draft_id) {
+    return jsx(InCardShare, { busy: choose.isPending, card: shown, client, freshView, lifecycle, onFindings: () => openReview(shown), onKeep: () => choose.mutate('keep'), onDone: reread }, `${lifecycle.key}:${session}:${id}:${shown.state}`)
   }
   return jsx(SuggestionCardView, {
     busy: choose.isPending, card: shown,
-    onChoose: choice => { if (['share', 'dismiss', 'never'].includes(choice)) choose.mutate(choice) },
-    onFindings: shown.state === 'review_required' && shown.draft_id ? () => openReview(shown) : null
+    onChoose: choice => { if (['share', 'dismiss', 'never', 'resume'].includes(choice)) choose.mutate(choice) }
   })
 }
 
@@ -1609,8 +1670,23 @@ export default {
   defaultEnabled: false,
   register(ctx) {
     let active = true
-    const client = { active: () => active, rest: (...args) => {
-      if (!active) return Promise.reject(Object.assign(new Error('Collective Wisdom plugin is disabled.'), { stale: true }))
+    let warmed = false
+    let warming = null
+    // Serialize only until the first REST call succeeds so concurrent startup calls
+    // (/suggestions/desktop-card, /views, /bootstrap) cannot race core's cold hot-mount
+    // (NousResearch/hermes-agent issue 163818). Remove once the host re-routes the losing request.
+    const client = { active: () => active, rest: async (...args) => {
+      if (!active) throw Object.assign(new Error('Collective Wisdom plugin is disabled.'), { stale: true })
+      while (!warmed) {
+        if (warming) {
+          await warming
+          if (!active) throw Object.assign(new Error('Collective Wisdom plugin is disabled.'), { stale: true })
+        } else {
+          const first = Promise.resolve().then(() => ctx.rest(...args))
+          warming = first.then(() => { warmed = true; warming = null }, () => { warming = null })
+          return first
+        }
+      }
       return ctx.rest(...args)
     } }
     // /notices/end-turn consumes a human offer without session/message binding.

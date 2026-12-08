@@ -10,6 +10,9 @@ from pathlib import Path
 
 from .contract import org_directory_name
 from .errors import WisdomAuthError, WisdomConflict, WisdomValidationError
+from .managed_target import validate_managed_target
+from .package import PackagePolicyError
+from .package_application import tree_hashes
 from .setup_lock import managed_operation_guard
 from .skill_catalog import WisdomCatalog, digest, endpoint, failure
 from .uninstall_review import UninstallReceipts, UninstallReviewer
@@ -54,7 +57,62 @@ def findings(plan):
         result.append({"id": "sensitive-" + digest([index, text]), "severity": "medium",
                        "category": "sensitive_expansion", "file": None, "line": None,
                        "description": text, "acknowledgement_required": True})
+    edited = local_edits(plan)
+    if edited is not None:
+        result.append({"id": "local-edits-" + digest([plan.get("operation"), edited]),
+                       "severity": "info", "category": "local_edits", "file": None, "line": None,
+                       "description": edited, "acknowledgement_required": True})
     return result
+
+
+def local_edits(plan):
+    """Describe what a reviewed update or uninstall does with local edits, or None if none.
+
+    Edited team skills stay managed, as bundled and hub skills do in Hermes. Replacing or
+    archiving the user's edits is an explicit, acknowledged choice, never a rerun default.
+    """
+    if plan.get("operation") == "update":
+        return _update_local_edits(plan)
+    if plan.get("operation") == "uninstall":
+        baseline = (plan.get("installation") or {}).get("baseline")
+        snapshot = plan.get("local_snapshot")
+        if type(baseline) is not dict or snapshot is None or snapshot == baseline:
+            return None
+        return (f"{plan['slug']} was edited locally. Uninstall moves the skill, including "
+                f"your edits, to the Hermes skill archive.")
+    return None
+
+
+def _update_local_edits(plan):
+    """The update sentence names where the reviewed preservation really puts the copy."""
+    if plan.get("modified") is not True:
+        return None
+    preservation = plan.get("preservation") or {}
+    destination = preservation.get("destination")
+    if preservation.get("action") != "preserve_unmanaged_copy" or not destination:
+        return None  # blocked natively; the review is not confirmable
+    archived = _archive_folder(destination)
+    if archived is None:
+        # A receipt or journal from an earlier version: the copy lands beside the skills.
+        return (f"{plan['slug']} was edited locally. The edited copy is kept as a separate "
+                f"local skill in {Path(destination).name}, and team version "
+                f"{plan['version']} replaces the installed copy.")
+    return (f"{plan['slug']} was edited locally. Your edited copy is kept in the Hermes "
+            f"skill archive at {archived}, where Hermes can restore "
+            f"it, and team version {plan['version']} replaces the installed copy.")
+
+
+def _archive_folder(destination):
+    """The preserved copy's archive folder relative to the skills root, or None.
+
+    The native reviewer places it at ``.archive/collective-wisdom/<segment>/<slug>``;
+    receipts from earlier versions name a folder directly under the skills root, which
+    is a live local skill and not an archive, so they answer None.
+    """
+    parts = Path(destination).parts
+    if len(parts) >= 4 and parts[-4:-2] == (".archive", "collective-wisdom"):
+        return "/".join(parts[-4:])
+    return None
 
 
 def scan_verdict(plan):
@@ -239,13 +297,30 @@ class CatalogReviews(WisdomCatalog):
                                  accept_warnings=True)
         if action == "update":
             reviewer = service._update_services()[0]  # pylint: disable=protected-access
+            # An edited copy is kept in the Hermes skill archive before the team version
+            # replaces it; the catalog review carries that as an acknowledged finding.
+            # An unedited update plans exactly as before, so its review is unchanged.
             plan = reviewer.plan(skill_id, accept_warnings=True, accept_partial=True,
-                                 accept_sensitive=True)
+                                 accept_sensitive=True,
+                                 preserve_modified=self._edited(service, skill_id))
             if version is not None and str(plan["version"]) != version:
                 raise WisdomConflict("Review the current update version")
             return plan
         return UninstallReviewer(service.installed, self.receipts(service, action),
                                  self.host, service.native_owner).plan(skill_id)
+
+    def _edited(self, service, skill_id):
+        """True when the active managed tree differs from its install baseline."""
+        owner = service.native_owner()
+        row = service.installed.installation(skill_id, owner=owner)
+        if type(row) is not dict or row.get("state") != "active":
+            return False
+        try:
+            actual = tree_hashes(validate_managed_target(self.host, row, owner,
+                                                         require_tree=False))
+        except (OSError, ValueError, PackagePolicyError):
+            return False
+        return actual is not None and actual != row.get("baseline")
 
     def _save_review(self, service, owner, plan, action):
         """New consent may resume only the same retained native receipt."""
@@ -288,14 +363,15 @@ class CatalogReviews(WisdomCatalog):
         plan = receipts.load(record["native_receipt_id"], allow_started=True)
         if digest(plan) != record["plan_digest"]:
             return failure("review_changed", "The reviewed facts changed; review the skill again.")
-        # Preview planning may accept partial compatibility to expose the full review.
-        # A retained generic review cannot turn that preview choice into user consent.
-        compatibility = {row["id"] for row in findings(plan)
-                         if row["category"] == "compatibility"
-                         and row["acknowledgement_required"]}
-        if not compatibility.issubset(acknowledgements):
+        # Preview planning may accept partial compatibility and edited-copy preservation to
+        # expose the full review. A retained generic review cannot turn those preview
+        # choices into user consent: the finding must be acknowledged in this request.
+        preview_choices = {row["id"] for row in findings(plan)
+                           if row["category"] in {"compatibility", "local_edits"}
+                           and row["acknowledgement_required"]}
+        if not preview_choices.issubset(acknowledgements):
             return failure("acknowledgement_required",
-                           "Acknowledge the compatibility requirements.")
+                           "Acknowledge the compatibility and local edit findings.")
         return None
 
     def project_operation(self, service, row):

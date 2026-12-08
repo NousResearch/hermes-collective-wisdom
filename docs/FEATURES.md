@@ -62,10 +62,17 @@ A Gateway without category support rejects the field before writing anything, an
 sent once more without it, so the skill lands uncategorized.
 
 Known ineligibility hides the source; Gateway failure reports unavailable. Disable makes installs
-ordinary local skills. Re-enable claims only unchanged owned trees, leaving edited copies, missing
-trees and replacements alone. Author-source enrollment is metadata-only, not a catalog claim.
-An edited catalog update returns a refused outcome with archive/rename guidance; automatic
-second-target preservation is deferred. Setup approval remains independent of installation.
+ordinary local skills. Re-enable keeps every owned tree with an active record managed, edited or
+not, as Hermes does for bundled and hub skills; a missing tree reports removed and an unsafe one
+unavailable. Author-source enrollment is metadata-only, not a catalog claim. A catalog update or
+uninstall of an edited skill adds one `local_edits` finding that must be acknowledged: the update
+keeps the edited copy in the Hermes skill archive (`.archive/collective-wisdom/<id>/<slug>`, the
+folder uninstalled trees use, excluded from skill discovery and restorable by Hermes) before the
+team version replaces it, the uninstall moves the skill including the edits to that archive. A
+restore lands at `<skills>/<slug>` beside the team skill and must be renamed before either
+resolves by name again, and with several archived copies of one slug the restore takes the first
+it finds, so the folder to take is the one the review named.
+Setup approval remains independent of installation.
 
 Re-enrolling a profile for another account or team, then returning to the original account,
 or rotating an installation ID after an identity conflict can leave records owned by the prior
@@ -258,9 +265,13 @@ Cadence:
    group `suggestions`; the candidates tab stays off). Share prepares the private draft and
    the card walks its share review in place, through the Contribute page's own review routes:
    skill, description, files and checks with Cancel and **Share**; Share publishes and the card
-   settles to the outcome, Cancel keeps the draft (choice `keep`). Only scanner warnings leave
-   the chat: the card says the skill needs a security review and offers **View and acknowledge
-   findings**, which opens the draft on the Collective Wisdom page. A skill that cannot be
+   settles to **Shared** with a catalog link, or to the retained outcome. Cancel keeps the draft
+   (choice `keep`). Each file expands to its exact inert contents. Local scanner warnings and
+   Gateway advisories render their findings and only their required acknowledgement inline;
+   clean checks add no checkbox. One **Share** binds the displayed package and findings to the
+   existing publication receipt before confirming. **Open in Wisdom** is optional. Cancel after a
+   Gateway advisory retains the private upload and offers **Resume review** in the same card.
+   A skill that cannot be
    shared as written says why in the card, with Retry. A reloaded chat shows the same state
    (review, kept, or the retained publication outcome). When injection is denied or unavailable,
    nothing is recorded as dismissed and no further attempt is made that day.

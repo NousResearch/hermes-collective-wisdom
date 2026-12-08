@@ -30,6 +30,7 @@ class CatalogInstallationStatus:  # pylint: disable=too-few-public-methods
         self.owner = dict(owner)
         self.skills_root = Path(profile_home).expanduser().absolute() / "skills"
         self.host = host or _CatalogHost(self.skills_root)
+        self._local_index: dict[str, Path] | None = None
         try:
             self._find_skill_dir = getattr(import_module("tools.skill_usage"), "_find_skill_dir")
         except (AttributeError, ImportError, RuntimeError):
@@ -118,13 +119,28 @@ class CatalogInstallationStatus:  # pylint: disable=too-few-public-methods
         except (KeyError, OSError, PackagePolicyError, RuntimeError, TypeError, ValueError):
             return False
 
+    def _unmanaged_dir(self, slug: str) -> Path | None:
+        """The host's ``_find_skill_dir`` answer for ``slug``, from one read of the skills tree.
+
+        ``_find_skill_dir`` walks the whole profile skills tree and parses every
+        frontmatter on each call. One status reader serves one discovery read of
+        up to a hundred rows, so the same walk is done once and indexed by the
+        name the host would match (first SKILL.md in walk order wins, external
+        mounts excluded). A host without the walk primitives keeps the per-slug call.
+        """
+        if self._local_index is None:
+            self._local_index = _index_local_skills()
+        if self._local_index is _UNINDEXED:
+            return self._find_skill_dir(slug)
+        return self._local_index.get(slug)
+
     def _unmanaged_status(self, slug: object, latest: int | None) -> dict[str, Any]:
         if not isinstance(slug, str) or _safe_segment(slug, fail=False) is None:
             return {**_STATUS_UNAVAILABLE, "latest_version": latest}
         if self._find_skill_dir is None:
             return {**_STATUS_UNAVAILABLE, "latest_version": latest}
         try:
-            found = self._find_skill_dir(slug)
+            found = self._unmanaged_dir(slug)
         except (OSError, RuntimeError, TypeError, ValueError):
             return {**_STATUS_UNAVAILABLE, "latest_version": latest}
         if found is None:
@@ -147,6 +163,35 @@ class CatalogInstallationStatus:  # pylint: disable=too-few-public-methods
 
 def _positive_version(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+_UNINDEXED: dict[str, Path] = {}  # identity sentinel: host lacks the walk primitives
+
+
+def _index_local_skills() -> dict[str, Path]:
+    """Name -> directory for every profile skill, as the host's ``_find_skill_dir`` resolves them.
+
+    Same primitives, same order, same exclusion: the first ``SKILL.md`` the host's
+    index walk yields for a frontmatter name (folder name without one) wins, and
+    external mounts are skipped before any read. Missing primitives answer the
+    ``_UNINDEXED`` sentinel so the caller keeps the host's per-slug resolver.
+    """
+    try:
+        usage = import_module("tools.skill_usage")
+        utils = import_module("agent.skill_utils")
+        skills_dir, read_name = usage._skills_dir, usage.read_skill_name  # pylint: disable=protected-access
+        walk, external = utils.iter_skill_index_files, utils.is_external_skill_path
+    except (AttributeError, ImportError, RuntimeError):
+        return _UNINDEXED
+    base = skills_dir()
+    index: dict[str, Path] = {}
+    if not base.exists():
+        return index
+    for skill_md in walk(base, "SKILL.md"):
+        if external(skill_md):
+            continue
+        index.setdefault(read_name(skill_md, fallback=skill_md.parent.name), skill_md.parent)
+    return index
 
 
 def _safe_segment(value: object, *, fail: bool = True) -> str | None:

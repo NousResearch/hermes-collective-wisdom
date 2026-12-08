@@ -34,7 +34,9 @@ def catalog(tmp_path):
     service = SimpleNamespace(
         profile=("default", tmp_path), native_owner=lambda: dict(owner), installed=store,
         search_skills=lambda query: [row for row in rows if query in row["slug"]],
-        check_owner=lambda: None, list_skills=lambda: {"skills": rows}, executor=executor,
+        check_owner=lambda: None, executor=executor, probe_discovery=lambda: None,
+        list_skills=lambda: pytest.fail("availability lists rows it discards"),
+        resolve_skill=lambda _id: pytest.fail("the catalog reads exact ids, never slug searches"),
         may_publish=lambda: True,
     )
 
@@ -136,11 +138,15 @@ def test_availability_probes_gateway_and_hides_setup_pending(catalog):
     from hermes_wisdom_plugin.errors import WisdomValidationError
 
     provider, service, _rows, _target, _closed = catalog
+    probes = []
+    service.probe_discovery = lambda: probes.append(True)
+    assert provider.availability(request())["data"] == {"state": "ready", "message": "", "shares": True}
+    assert probes == [True]  # one bounded probe; the discarded rows are never listed or enriched
 
     def lost():
         raise WisdomUnavailable()
 
-    service.list_skills = lost
+    service.probe_discovery = lost
     assert provider.availability(request())["data"]["state"] == "unavailable"
 
     def pending():
@@ -150,7 +156,7 @@ def test_availability_probes_gateway_and_hides_setup_pending(catalog):
     assert provider.availability(request())["data"]["state"] == "hidden"
 
 
-def test_installed_is_local_only_and_reenable_reclaims_only_matching_trees(catalog):
+def test_installed_is_local_only_and_edited_trees_stay_managed(catalog):
     provider, service, _rows, target, _closed = catalog
     original = service.installed._read()
     first = provider.installed(request(limit=20, cursor=None))["data"]["items"][0]
@@ -159,8 +165,12 @@ def test_installed_is_local_only_and_reenable_reclaims_only_matching_trees(catal
         == target.relative_to(service.profile[1] / "skills").as_posix())
     assert first["installed_version"] == "2" and first["installation_revision"]
     (target / "SKILL.md").write_text("replaced while the provider was disabled")
-    changed = provider.installed(request())["data"]["items"][0]
-    assert changed["managed_state"] == "unmanaged_local" and changed["actions"] == []
+    # Like bundled and hub skills, an edited copy stays tracked: the review
+    # decides what update or uninstall does with the edits, not the listing.
+    edited = provider.installed(request())["data"]["items"][0]
+    assert edited["managed_state"] == "installed"
+    assert edited["actions"] == first["actions"] == ["update", "uninstall"]
+    assert edited["installed_version"] == "2"
     backup = target.with_name("backup")
     target.rename(backup)
     removed = provider.installed(request())["data"]["items"][0]
@@ -170,6 +180,28 @@ def test_installed_is_local_only_and_reenable_reclaims_only_matching_trees(catal
     assert refused["managed_state"] == "unavailable" and refused["actions"] == []
     assert service.installed._read() == original
     assert (backup / "SKILL.md").read_text() == "replaced while the provider was disabled"
+
+
+@pytest.mark.parametrize("damage", ["skill_md_deleted", "folder_emptied", "over_ten_megabytes"])
+def test_installed_edited_tree_that_is_no_longer_a_package_offers_only_uninstall(catalog, damage):
+    """An edited tree the package check refuses stays managed, but update cannot be reviewed."""
+    provider, service, _rows, target, _closed = catalog
+    original = service.installed._read()
+    if damage == "skill_md_deleted":
+        (target / "SKILL.md").unlink()
+    elif damage == "folder_emptied":
+        for path in sorted(target.rglob("*"), reverse=True):
+            if path.is_file():
+                path.unlink()
+            else:
+                path.rmdir()
+    else:
+        (target / "huge.bin").write_bytes(b"\0" * (11 * 1024 * 1024))
+    row = provider.installed(request())["data"]["items"][0]
+    assert row["managed_state"] == "installed"
+    assert row["actions"] == ["uninstall"]
+    assert row["installed_version"] == "2"
+    assert service.installed._read() == original
 
 
 def test_installed_refuses_inner_symlinks_and_file_replacement_instead_of_removed(catalog):
@@ -192,7 +224,7 @@ def test_inspect_uses_exact_downloaded_bytes_but_never_creates_install_receipt(c
     provider, service, _rows, target, _closed = catalog
     client = Client()
     service.client = client
-    service.resolve_skill = lambda _id: {
+    service.skill_detail = lambda _id: {
         "skill": {"id": "skill-1", "slug": "managed-skill"},
         "latest_version_detail": {"version": {"version": 2}},
     }
