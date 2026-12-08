@@ -1046,6 +1046,19 @@ def _search_query(value: object) -> str:
     return text
 
 
+def searchable_query(value: object) -> str | None:
+    """The trimmed ``q`` the Gateway accepts, or ``None`` when it would refuse it.
+
+    Discovery uses this to answer a query the Gateway cannot take (over 256
+    characters, a NUL byte) the way the local filter did: no rows, no request.
+    """
+
+    try:
+        return _search_query(value)
+    except WisdomValidationError:
+        return None
+
+
 def _quoted_identifier(value: object, name: str) -> str:
     return quote(_text(value, name, _MAX_IDENTIFIER_BYTES), safe="")
 

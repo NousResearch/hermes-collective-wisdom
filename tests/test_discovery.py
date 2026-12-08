@@ -10,7 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from test_client import Response, Session
 from hermes_wisdom_plugin.catalog_deadline import deadline_scope
+from hermes_wisdom_plugin.client import WisdomClient, WisdomGatewayCredentials
 from hermes_wisdom_plugin.discovery import MAX_DISCOVERY_PAGES, Discovery
 from hermes_wisdom_plugin.errors import WisdomNotFound, WisdomUnavailable, WisdomValidationError
 from hermes_wisdom_plugin.listing_cache import ListingCache
@@ -467,3 +469,38 @@ def test_search_lists_newest_publication_first_across_pages():
     result = _discovery(client).search_skills()
 
     assert [item["id"] for item in result] == ["newest", "first-only", "old", "undated"]
+
+
+def _real_client(response):
+    """The real wire client over a recording session (what every surface calls)."""
+    def credentials():
+        return WisdomGatewayCredentials("https://gateway.example", "token", "org-1")
+    return WisdomClient(
+        credentials, "org-1", session=Session(response),
+        install_credential_provider=credentials, publish_credential_provider=credentials,
+    )
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["x" * 300, "a\x00b", "  " + "y" * 257 + "  "],
+    ids=["300 chars", "NUL inside", "257 chars once trimmed"],
+)
+def test_a_query_the_gateway_would_refuse_finds_nothing_as_the_local_filter_did(query):
+    """main matched these locally and found nothing (one Gateway call, ``[]``); the
+    Skills tab, slash browse and resolve_skill must still get ``[]``, never a
+    validation error, and nothing is sent for a query the Gateway rejects."""
+    client = _real_client(Response(200, {"skills": [], "next_cursor": None}))
+
+    result = Discovery(client, lambda: None, "https://portal.example", "org-1").search_skills(query)
+
+    assert result == []
+    assert client.session.calls == []
+
+
+def test_resolving_an_overlong_reference_stays_an_opaque_not_found():
+    client = _real_client(Response(404, {"error": "not_found"}))
+    discovery = Discovery(client, lambda: None, "https://portal.example", "org-1")
+
+    with pytest.raises(WisdomNotFound):
+        discovery.resolve_skill("x" * 300)

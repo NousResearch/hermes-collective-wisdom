@@ -11,6 +11,7 @@ from typing import Any, cast
 
 from .catalog_deadline import check as deadline_check
 from .catalog_table import newest_first
+from .client import searchable_query
 from .errors import WisdomNotFound, WisdomValidationError
 from .listing_cache import ListingCache
 from .portal_urls import portal_skill_url
@@ -108,13 +109,17 @@ class Discovery:  # pylint: disable=too-many-instance-attributes
 
         A query is matched by the Gateway (``q``: slug and author description,
         case-insensitive substring, the same two fields the listing carries); the
-        plugin no longer walks every page to filter locally. An unfiltered walk is
-        served from the shared listing cache when one is wired and fresh; only the
+        plugin no longer walks every page to filter locally. A query the Gateway
+        would refuse (over 256 characters, a NUL byte) matches nothing, as it did
+        under the local filter, and sends nothing. An unfiltered walk is served
+        from the shared listing cache when one is wired and fresh; only the
         Gateway rows are cached, the local installation status is read every time.
         """
 
         needle = str(query or "").strip()
         if needle:
+            if searchable_query(needle) is None:
+                return []
             rows = self._walk(needle)
         elif self._listing_cache is None:
             rows = self._walk(None)
