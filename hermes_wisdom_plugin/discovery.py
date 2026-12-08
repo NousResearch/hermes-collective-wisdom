@@ -109,7 +109,9 @@ class Discovery:  # pylint: disable=too-many-instance-attributes
 
         A query is matched by the Gateway (``q``: slug and author description,
         case-insensitive substring, the same two fields the listing carries); the
-        plugin no longer walks every page to filter locally. A query the Gateway
+        plugin no longer walks every page to filter locally, so the Gateway must
+        honour ``q`` (gateway-gateway ``8fb1bc5a``, 2026-09-27, or later; the
+        production Gateway does). A query the Gateway
         would refuse (over 256 characters, a NUL byte) matches nothing, as it did
         under the local filter, and sends nothing. An unfiltered walk is served
         from the shared listing cache when one is wired and fresh; only the
