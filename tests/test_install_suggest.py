@@ -120,6 +120,13 @@ def test_everything_else_stays_out_of_the_pool(why, row, changes):
     assert _pool([row], **changes) == [], why
 
 
+def test_the_pool_names_the_recommended_version_not_the_latest():
+    """m13: under review policy the recommendation can lag the latest published version."""
+    [found] = _pool([_row(recommendation={**RECOMMENDED, "version": 1}, latest=3)])
+    assert found["version"] == 1
+    assert install_lines([found])[0].startswith("- incident-handoff (v1): ")
+
+
 def test_a_newer_recommended_version_is_a_new_candidate():
     seen = {("skill-1", "1")}
     rows = [_row(recommendation={**RECOMMENDED, "version": 2}, version=2)]
@@ -305,6 +312,116 @@ def test_live_agent_and_other_plugins_cannot_suggest_an_install(tmp_path):
     _turn(controller, signals=DUE)
     assert isinstance(host.install_results[0], PermissionError)
     assert host.install_store.snapshot()["pending"] == {}
+
+
+def test_the_install_tool_binds_to_the_forks_own_session(tmp_path):
+    """m16: a call carrying another session id is refused."""
+    host = _InstallHost(tmp_path)
+    host.fork_script = []
+    host.install_script = []
+    original = host.fork_session
+
+    def fork_session(token, prompt, **options):
+        handle = original(token, prompt, **options)
+        with pytest.raises(PermissionError):
+            host.live.install_tool({"skill": "incident-handoff"}, turn_origin=host.origin,
+                                   session_id="s2")
+        host.install_results.append(json.loads(host.live.install_tool(
+            {"skill": "incident-handoff"}, turn_origin=host.origin, session_id="s1")))
+        return handle
+
+    host.fork_session = fork_session
+    controller = host.build()
+    _turn(controller, signals=DUE)
+    assert host.install_results[0]["status"] == "suggested"
+
+
+def test_the_install_tool_refuses_once_the_offer_is_settled(tmp_path):
+    """m17: the fork ended without a pick and the offer is settled (closed) but still the
+    controller's current offer while its log rows are written; a fork-origin call in that
+    window is refused."""
+    host = _InstallHost(tmp_path)
+    host.fork_script = []
+    host.install_script = []
+    late: list = []
+    record = host.install_store.record
+
+    def recording(event, skill, **detail):
+        if event == "verdict":
+            with pytest.raises(PermissionError):
+                host.live.install_tool({"skill": "incident-handoff"}, turn_origin=host.origin,
+                                       session_id="s1")
+            late.append(skill)
+        record(event, skill, **detail)
+
+    host.install_store.record = recording
+    controller = host.build()
+    _turn(controller, signals=DUE)
+    assert late == ["incident-handoff"]
+    assert host.install_store.snapshot()["pending"] == {}
+
+
+def test_the_install_tool_refuses_an_expired_offer(tmp_path):
+    """m18: a fork that outlives the offer's TTL can no longer pick."""
+    host = _InstallHost(tmp_path)
+    host.fork_script = []
+    host.install_script = []
+    original = host.fork_session
+
+    def fork_session(token, prompt, **options):
+        handle = original(token, prompt, **options)
+        host.clock.now += 30 * 60 + 1
+        with pytest.raises(PermissionError):
+            host.live.install_tool({"skill": "incident-handoff"}, turn_origin=host.origin,
+                                   session_id="s1")
+        return handle
+
+    host.fork_session = fork_session
+    controller = host.build()
+    _turn(controller, signals=DUE)
+    assert host.install_store.snapshot()["pending"] == {}
+
+
+def test_share_candidates_are_held_back_when_the_share_day_is_closed(tmp_path):
+    """m23: once today's share card is spent, the fork judges the pool alone; the share
+    candidate is neither offered nor marked, and waits for a later day."""
+    host = _InstallHost(tmp_path)
+    host.fork_script = []
+    host.install_script = []
+    assert host.store.reserve_today(1) is not None
+    controller = host.build()
+    _learn(controller)
+    _turn(controller, signals=DUE)
+    fork = host.forks[0]
+    assert len(host.forks) == 1 and fork["tools"] == (TOOL, INSTALL_TOOL)
+    assert "These are my own Hermes skills" not in fork["prompt"]
+    assert "Review incident notes." not in fork["prompt"], "the share candidate is not offered"
+    assert not host.store.seen("incident", "sha-i")
+    assert host.store.snapshot()["decisions"] == [], "the candidate stays queued, unseen"
+
+
+def test_auto_suggest_off_stops_install_checks_too(tmp_path):
+    """m40: ``auto_suggest: false`` is the switch for the whole background check."""
+    host = _InstallHost(tmp_path)
+    host.settings["auto_suggest"] = False
+    host.fork_script = []
+    host.install_script = []
+    controller = host.build()
+    _learn(controller)
+    _turn(controller, signals=DUE)
+    assert not host.forks and host.pool_reads == 0
+
+
+def test_the_install_store_has_its_own_key_by_default(tmp_path):
+    """m39: a controller built without an install store still never writes the share key."""
+    host = _InstallHost(tmp_path)
+    host.fork_script = []
+    host.install_script = []
+    controller = host.build(install_store=None)
+    assert controller.install_store.key == INSTALL_STATE_KEY
+    _turn(controller, signals=DUE)
+    assert host.store.snapshot()["decisions"] == []
+    assert controller.install_store.snapshot()["decisions"], "the install log took the rows"
 
 
 def test_a_finished_fork_that_picks_nothing_leaves_the_pool_for_later_sessions(tmp_path):
@@ -667,6 +784,28 @@ def test_the_host_rereads_the_recommended_row_by_skill_id(tmp_path, monkeypatch,
     assert controller.install_current("skill-1", 2) is expected, why
     assert real.detail_reads == 1
     assert all(value._closed for value in real.services)
+
+
+def test_the_host_pool_is_empty_when_the_owner_changes_during_the_read(tmp_path, monkeypatch):
+    """m26: the owner is rechecked after the listing read, not only before it."""
+    rows, _target = _real_rows(tmp_path)
+    real = _RealHost(tmp_path, monkeypatch, rows)
+    real.bindings = [real.bindings[0], {**real.bindings[0], "account_id": "account-2"}]
+    controller = real.build()
+    assert controller.install_pool() == []
+    assert real.gateway_reads == 1
+
+
+def test_the_host_keeps_install_memory_under_its_own_state_key(tmp_path, monkeypatch):
+    """m30: Never for a team skill never lands in the share store."""
+    rows, _target = _real_rows(tmp_path)
+    real = _RealHost(tmp_path, monkeypatch, rows)
+    controller = real.build()
+    assert controller.install_store.key == INSTALL_STATE_KEY
+    controller.install_store.set_suppressed("skill-wanted", True, source="test")
+    assert "skill-wanted" in (real.state.get(INSTALL_STATE_KEY) or {})["suppressed"]
+    assert not (real.state.get("wisdom-auto-suggest") or {}).get("suppressed")
+    assert "skill-wanted" not in [item["slug"] for item in controller.install_pool()]
 
 
 def test_the_host_reread_fails_closed_on_an_owner_change(tmp_path, monkeypatch):
