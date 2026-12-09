@@ -51,11 +51,14 @@ def _method(ctx: Any, name: str) -> Callable[..., Any] | None:
 
 
 def build(ctx: Any, runtime: Any, profile: tuple[str, Path],
-          setting: Callable[[str, Any], Any], *, fork_task: str | None = None) -> AutoSuggest:
+          setting: Callable[[str, Any], Any], *, fork_task: str | None = None,
+          installs: bool = False) -> AutoSuggest:
     """Wire the controller to this plugin's host context and runtime.
 
     ``ctx.fork_session``, ``ctx.side_question`` and ``ctx.post_card`` are detected here, at
     register time; which one runs is decided per turn by the capability the user granted.
+    ``installs`` says the install tool is registered (``__init__``): only then is the pool
+    wired, so the fork never names a tool the session does not advertise.
     """
     store = SuggestionStore(ctx.state, runtime.root)
 
@@ -101,10 +104,7 @@ def build(ctx: Any, runtime: Any, profile: tuple[str, Path],
 
     return AutoSuggest(
         store=store, install_store=install_store,
-        # The pool is read only when the install tool is registered (``__init__``: a host
-        # that forks and registered the auxiliary task). Otherwise the fork would name a
-        # tool the plugin does not own, and core refuses such a fork.
-        install_pool=install_pool if fork_task is not None else None,
+        install_pool=install_pool if installs and fork_task is not None else None,
         side_question=_method(ctx, "side_question"), has_capability=ctx.has_capability,
         fork_session=_method(ctx, "fork_session"), fork_task=fork_task,
         plugin_id=str(getattr(runtime, "plugin_id", "") or "collective-wisdom"),

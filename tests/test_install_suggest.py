@@ -514,7 +514,7 @@ class _RealHost:
         values = {INSTALL_SETTING: True, **(settings or {})}
         return auto_suggest_host.build(self.ctx, self.host, self.profile,
                                        lambda key, default: values.get(key, default),
-                                       fork_task=FORK_TASK)
+                                       fork_task=FORK_TASK, installs=True)
 
 
 def _real_rows(tmp_path):
@@ -606,7 +606,7 @@ def test_the_host_pool_is_empty_before_enrollment(tmp_path, monkeypatch):
                            native=SimpleNamespace(auto_suggest_available=lambda _p: False,
                                                   present_auto_suggest=lambda *_a: None))
     controller = auto_suggest_host.build(ctx, host, profile, lambda key, default: (
-        True if key == INSTALL_SETTING else default), fork_task=FORK_TASK)
+        True if key == INSTALL_SETTING else default), fork_task=FORK_TASK, installs=True)
     assert controller.install_pool() == []
 
 
@@ -615,5 +615,9 @@ def test_the_pool_is_wired_only_with_the_fork_task(tmp_path, monkeypatch):
     rows, _target = _real_rows(tmp_path)
     real = _RealHost(tmp_path, monkeypatch, rows)
     controller = auto_suggest_host.build(real.ctx, real.host, real.profile,
-                                         lambda key, default: True, fork_task=None)
+                                         lambda key, default: True, fork_task=None,
+                                         installs=True)
     assert controller.install_pool is None and not controller._installs_on()
+    controller = auto_suggest_host.build(real.ctx, real.host, real.profile,
+                                         lambda key, default: True, fork_task=FORK_TASK)
+    assert controller.install_pool is None, "the tool was not registered: no pool"

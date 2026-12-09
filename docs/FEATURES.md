@@ -151,12 +151,19 @@ The pool reaches the fork as one prompt section (slug, recommended version, clip
 description; never ids, hashes or session content) and the fork may call
 `wisdom_install_suggestion` once for one listed skill. That call records one row in the
 install suggestion log (`wisdom-install-suggest`, keyed by Gateway skill id and version,
-separate from the share log); entries the fork did not pick are marked judged when the
-fork finished. Nothing is shown yet: the install card, delivery and Not now / Never
-controls are the next slice. Off unless `install_suggest` is explicitly `true`; off, the
-share fork is byte for byte what it was. Fork only: the tool registers only on a host with
-`ctx.fork_session`, and the side question has no install path. Design and slices:
-`SPEC.md` of the install-suggestions lane.
+separate from the share log). Entries the fork did not pick are judged for that session
+only, in memory: durable memory holds what was shown and what the owner decided, so
+another session of the profile is asked about the same recommended version again. The
+install daily limit (`install_suggest_daily_limit`, default 1) is checked before the fork;
+a closed day means the pool is neither read nor judged. The Gateway rows come through the
+shared listing cache with a 15 minute bound for this reader (one walk per quarter hour per
+owner binding); local installation status is read every time. Nothing is shown yet: the
+install card, delivery and Not now / Never controls are the next slice. Off unless
+`install_suggest` is explicitly `true` when the plugin loads; off, the install tool is not
+registered, so every session's tool list and the share fork are byte for byte what they
+were. Fork only: the tool registers only on a host with `ctx.fork_session` that accepted
+the auxiliary task, and the pool is wired on exactly that condition; the side question has
+no install path. Design and slices: `SPEC.md` of the install-suggestions lane.
 
 ## Automatic share suggestions
 

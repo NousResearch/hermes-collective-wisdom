@@ -253,24 +253,31 @@ def _register_fork_task(ctx, runtime, scope) -> str | None:
 def _register_auto_suggest(ctx, runtime, profile, scope, config_value) -> None:
     """Automatic share suggestions, only where the host can fork or ask a side question.
 
-    The install suggestion tool (the org-recommended pool) registers only on a host that forks:
-    the side question has no install path.
+    The install suggestion tool (the org-recommended pool) registers only on a host that forks
+    (the side question has no install path) and only when install suggestions are on at load:
+    off, every session's tool list, which the fork inherits, is exactly what it was before the
+    tool existed. The pool is wired on the same condition, so the fork never names a tool the
+    session does not advertise.
     """
     from .auto_suggest import TOOL, TOOL_SCHEMA, host_supports  # pylint: disable=import-outside-toplevel
     from .auto_suggest_host import build  # pylint: disable=import-outside-toplevel
-    from .install_suggest import INSTALL_TOOL, INSTALL_TOOL_SCHEMA  # pylint: disable=import-outside-toplevel
+    from .install_suggest import (  # pylint: disable=import-outside-toplevel
+        INSTALL_TOOL, INSTALL_TOOL_SCHEMA, installs_enabled,
+    )
 
     if not scope.auto_suggest or not host_supports(ctx):
         return  # Older Hermes: no hooks, no tool; manual sharing is unchanged.
     fork_task = _register_fork_task(ctx, runtime, scope)
-    controller = build(ctx, runtime, profile, config_value, fork_task=fork_task)
+    installs = fork_task is not None and installs_enabled(config_value)
+    controller = build(ctx, runtime, profile, config_value, fork_task=fork_task,
+                       installs=installs)
     runtime.auto_suggest = controller
     for name, callback in (("on_skill_lifecycle", controller.on_skill_lifecycle),
                            ("post_tool_call", controller.on_tool_call),
                            ("post_llm_call", controller.on_llm_call)):
         runtime.registrations.append(ctx.register_hook(name, callback))
     tools = [(TOOL, TOOL_SCHEMA, controller.tool)]
-    if fork_task is not None:
+    if installs:
         tools.append((INSTALL_TOOL, INSTALL_TOOL_SCHEMA, controller.install_tool))
     for name, schema, handler in tools:
         if name in scope.model_tools:

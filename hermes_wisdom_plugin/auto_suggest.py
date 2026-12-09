@@ -67,8 +67,8 @@ from .card_delivery import REFUSED as CARD_REFUSED
 from .card_delivery import CardPoster
 from .delivery_fence import DeliveryFence
 from .install_suggest import (
-    INSTALL_DAILY_LIMIT_SETTING, INSTALL_SETTING, INSTALL_STATE_KEY, INSTALL_TOOL, install_lines,
-    suggestion_tool_parameters,
+    INSTALL_DAILY_LIMIT_SETTING, INSTALL_STATE_KEY, INSTALL_TOOL, install_lines,
+    installs_enabled, suggestion_tool_parameters,
 )
 from .session_fork import REFUSED, ForkRunner
 from .setup_lock import managed_operation_guard
@@ -736,9 +736,10 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
             logger.warning("Collective Wisdom suggestion check could not start", exc_info=True)
 
     def _installs_on(self) -> bool:
-        """Whether this check may also judge the org-recommended pool (explicit opt-in while the
-        install card is not shipped; the pool is read only inside the fork path)."""
-        return self.install_pool is not None and self.setting(INSTALL_SETTING, False) is True
+        """Whether this check may also judge the org-recommended pool: the install tool was
+        registered (the host wired a pool) and the setting is on now (``installs_enabled``;
+        turning it off at runtime stops the pool reads, the registered tool only refuses)."""
+        return self.install_pool is not None and installs_enabled(self.setting)
 
     @staticmethod
     def _skip_reason(route: dict[str, Any] | None, mode: str | None, share_open: bool,

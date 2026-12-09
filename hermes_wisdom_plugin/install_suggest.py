@@ -33,6 +33,14 @@ _DESCRIPTION_LIMIT = 160
 _ABSENT = frozenset({"not_installed"})
 
 
+def installs_enabled(setting: Callable[[str, Any], Any]) -> bool:
+    """Whether install suggestions are on (``install_suggest``; explicit ``true`` while the
+    card is a preview). One predicate for the tool's registration at load and for every
+    check, so the fork never names a tool the session does not advertise.
+    """
+    return setting(INSTALL_SETTING, False) is True
+
+
 
 def suggestion_tool_parameters() -> dict[str, Any]:
     """The one argument shape both suggestion tools take: a skill name and a short reason."""
