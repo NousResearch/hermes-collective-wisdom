@@ -18,7 +18,7 @@ from hermes_wisdom_plugin.contract import (
     canonical_json_bytes, org_directory_name, sha256_address,
 )
 from hermes_wisdom_plugin.direct_services import DirectState, SetupService
-from hermes_wisdom_plugin.errors import WisdomAuthError, WisdomConflict
+from hermes_wisdom_plugin.errors import WisdomAuthError, WisdomConflict, WisdomValidationError
 from hermes_wisdom_plugin import package_application
 from hermes_wisdom_plugin.package import PackagePolicyError, verify_content_files
 from hermes_wisdom_plugin.runtime import InvocationService
@@ -299,6 +299,163 @@ def test_modified_update_preserves_exact_reviewed_bytes(executor):
     assert Path(first["recovery_path"]).joinpath("SKILL.md").read_bytes() == edited
     assert target.joinpath("SKILL.md").read_bytes() == V2
     assert second == first
+
+
+def _edited_receipt(executor, destination):
+    """A reviewed, edited update whose receipt names *destination* for the preserved copy."""
+    value, _store, _client, receipts, plan, target, _owner = executor
+    edited = b"# precious raccoon edits\n"
+    target.joinpath("SKILL.md").write_bytes(edited)
+    payload = {
+        key: val for key, val in plan.items()
+        if key not in {"receipt", "operation", "owner", "created_at", "expires_at"}
+    }
+    reviewed = receipts.create({
+        **payload, "local_snapshot": {"SKILL.md": _hash(edited)}, "modified": True,
+        "preservation": {"action": "preserve_unmanaged_copy", "destination": str(destination)},
+    })
+    return value, target, edited, reviewed
+
+
+@pytest.mark.parametrize("boundary", ["none", "old_preserved", "files_committed"])
+def test_old_form_preservation_receipt_still_resumes(executor, monkeypatch, boundary):
+    """A receipt or journal written before the archive location keeps its destination."""
+    destination = executor[0].host.skills_root / "managed-skill-local-before-v2-abcdef012345"
+    value, target, edited, reviewed = _edited_receipt(executor, destination)
+    replace = package_application.durable_replace
+
+    def interrupt(source, destination_path):
+        replace(source, destination_path)
+        if (boundary == "old_preserved" and source == target) or (
+            boundary == "files_committed" and destination_path == target
+        ):
+            raise OSError("interrupted filesystem boundary")
+
+    if boundary != "none":
+        monkeypatch.setattr(package_application, "durable_replace", interrupt)
+        with pytest.raises(OSError, match="interrupted filesystem boundary"):
+            value.apply(reviewed["receipt"])
+        monkeypatch.undo()
+        assert not destination.exists()
+    result = value.apply(reviewed["receipt"])
+    assert result["updated"] is True and result["preserved_copy"] == str(destination)
+    assert destination.joinpath("SKILL.md").read_bytes() == edited
+    assert target.joinpath("SKILL.md").read_bytes() == V2
+
+
+@pytest.mark.parametrize("boundary", ["none", "old_preserved", "files_committed"])
+def test_archive_form_preservation_lands_under_the_plugin_archive(executor, monkeypatch, boundary):
+    root = executor[0].host.skills_root
+    destination = root / ".archive" / "collective-wisdom" / ("ab" * 16) / "managed-skill"
+    value, target, edited, reviewed = _edited_receipt(executor, destination)
+    replace = package_application.durable_replace
+
+    def interrupt(source, destination_path):
+        replace(source, destination_path)
+        if (boundary == "old_preserved" and source == target) or (
+            boundary == "files_committed" and destination_path == target
+        ):
+            raise OSError("interrupted filesystem boundary")
+
+    if boundary != "none":
+        monkeypatch.setattr(package_application, "durable_replace", interrupt)
+        with pytest.raises(OSError, match="interrupted filesystem boundary"):
+            value.apply(reviewed["receipt"])
+        monkeypatch.undo()
+        assert not destination.exists()
+    first = value.apply(reviewed["receipt"])
+    second = value.apply(reviewed["receipt"])
+    assert first["updated"] is True and first["preserved_copy"] == str(destination)
+    assert destination.joinpath("SKILL.md").read_bytes() == edited
+    assert sorted(path.name for path in destination.iterdir()) == ["SKILL.md"]
+    assert target.joinpath("SKILL.md").read_bytes() == V2
+    assert second == first
+    # The archive root is created like the uninstall archive; nothing else lands beside it.
+    assert sorted(path.name for path in (root / ".archive").iterdir()) == [
+        "collective-wisdom", "collective-wisdom-updates"]
+
+
+@pytest.mark.parametrize("escape", [
+    ".archive/collective-wisdom/../../stolen",
+    ".archive/collective-wisdom/.hidden/managed-skill",
+    ".archive/collective-wisdom/" + "ab" * 16 + "/_private",
+    ".archive/collective-wisdom/" + "ab" * 16 + "/.hermes-catalog.json",
+    ".archive/other-plugin/" + "ab" * 16 + "/managed-skill",
+    ".archive/collective-wisdom/managed-skill",
+    ".archive/managed-skill-20260101000000",
+    ".hub/collective-wisdom/" + "ab" * 16 + "/managed-skill",
+    "_wisdom/managed-skill",
+    ".managed-skill",
+])
+def test_preservation_destination_outside_both_accepted_forms_is_refused(executor, escape):
+    root = executor[0].host.skills_root
+    destination = Path(str(root / escape))
+    value, target, edited, reviewed = _edited_receipt(executor, destination)
+    before = sorted(str(path.relative_to(root)) for path in root.rglob("*"))
+    with pytest.raises(PackagePolicyError, match="preservation destination is invalid"):
+        value.apply(reviewed["receipt"])
+    assert target.joinpath("SKILL.md").read_bytes() == edited
+    assert sorted(str(path.relative_to(root)) for path in root.rglob("*")) == before
+
+
+def _listing(root):
+    """Every entry under *root* without following links, symlinks shown as such."""
+    out = {}
+    for path in sorted(Path(root).rglob("*")):
+        rel = str(path.relative_to(root))
+        if path.is_symlink():
+            out[rel] = "-> " + str(path.readlink())
+        elif path.is_file():
+            out[rel] = path.read_bytes()
+        else:
+            out[rel] = "dir"
+    return out
+
+
+@pytest.mark.parametrize("linked", ["collective-wisdom", "segment"])
+def test_symlinked_archive_parent_is_refused_before_any_effect(executor, tmp_path, linked):
+    """A link planted under .archive must not carry the edited copy outside the skills root."""
+    root = executor[0].host.skills_root
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside.joinpath("keep.txt").write_text("outside bytes")
+    archive = root / ".archive" / "collective-wisdom"
+    segment = "cd" * 16
+    if linked == "collective-wisdom":
+        archive.parent.mkdir()
+        archive.symlink_to(outside, target_is_directory=True)
+    else:
+        archive.mkdir(parents=True)
+        archive.joinpath(segment).symlink_to(outside, target_is_directory=True)
+    destination = archive / segment / "managed-skill"
+    value, target, edited, reviewed = _edited_receipt(executor, destination)
+    outside_before, root_before = _listing(outside), _listing(root)
+    with pytest.raises(PackagePolicyError, match="contains a symlink"):
+        value.apply(reviewed["receipt"])
+    assert target.joinpath("SKILL.md").read_bytes() == edited
+    assert _listing(outside) == outside_before == {"keep.txt": b"outside bytes"}
+    assert _listing(root) == root_before
+
+
+@pytest.mark.parametrize("form", ["archive", "old"])
+def test_existing_destination_is_never_overwritten(executor, form):
+    """Whatever already sits at the reviewed destination stays; the edits stay on disk too."""
+    root = executor[0].host.skills_root
+    foreign = b"# somebody else's archive\n"
+    if form == "archive":
+        destination = root / ".archive" / "collective-wisdom" / ("cd" * 16) / "managed-skill"
+    else:
+        destination = root / "managed-skill-local-before-v2-abcdef012345"
+    destination.mkdir(parents=True)
+    destination.joinpath("SKILL.md").write_bytes(foreign)
+    value, target, edited, reviewed = _edited_receipt(executor, destination)
+    with pytest.raises(WisdomValidationError, match="do not match the recovery journal"):
+        value.apply(reviewed["receipt"])
+    assert _listing(destination) == {"SKILL.md": foreign}
+    edited_at = [path.parent for path in root.rglob("SKILL.md")
+                 if path.is_file() and path.read_bytes() == edited]
+    assert len(edited_at) == 1 and edited_at[0] != destination
+    assert target.joinpath("SKILL.md").read_bytes() in {edited, V2}
 
 
 @pytest.mark.parametrize("boundary", ["old", "new"])

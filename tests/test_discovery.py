@@ -95,6 +95,29 @@ def test_list_skills_preserves_wire_shape_and_checks_owner_before_and_after():
     assert checks == ["owner", "owner"]
 
 
+def test_probe_reads_one_unenriched_row_between_owner_checks():
+    """Availability needs authority and reachability, not a status for every row."""
+    class LimitClient(_Client):
+        def __init__(self):
+            super().__init__()
+            self.list_calls = []
+
+        def list_skills(self, *, cursor=None, limit=None):
+            self.list_calls.append({"cursor": cursor, "limit": limit})
+            return super().list_skills(cursor=cursor)
+
+    client, checks, enriched = LimitClient(), [], []
+    discovery = Discovery(
+        client, lambda: checks.append("owner"), "https://portal.example", "org-1",
+        installation_status=lambda *args: enriched.append(args) or {"state": "not_installed"},
+    )
+
+    assert discovery.probe() is None
+    assert client.list_calls == [{"cursor": None, "limit": 1}]
+    assert checks == ["owner", "owner"]
+    assert not enriched
+
+
 def test_local_status_overwrites_untrusted_remote_status():
     client = _Client()
     client.pages = [_page([_item(

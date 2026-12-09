@@ -1198,7 +1198,7 @@ test('update re-review binds warning partial sensitive and preservation acknowle
   await click(button(mounted, 'Review update'))
   assert.match(mounted.container.textContent, /new network destinations/)
   assert.match(mounted.container.textContent, /Review update host/)
-  assert.match(mounted.container.textContent, /edited copy will be kept separately/)
+  assert.match(mounted.container.textContent, /edited copy will be kept in the Hermes skill archive/)
   assert.equal(button(mounted, 'Acknowledge and update').disabled, true)
   await click(mounted.container.querySelector('[role="checkbox"][aria-label="Acknowledge update scanner warnings"]'))
   await click(mounted.container.querySelector('[role="checkbox"][aria-label="Accept update partial compatibility"]'))

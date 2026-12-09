@@ -502,7 +502,7 @@ function ReviewPanel({ acknowledgements, busy, cancelLabel, kind, onCancel, onCo
     isPublication && isObject(review?.server_checks) ? jsx(CheckSummary, { title: 'Gateway security scan', check: review.server_checks.security_check || review.server_checks.scan, authority: 'Gateway' }) : null,
     kind === 'update' ? jsxs('section', { className: 'space-y-2', children: [
       jsx('h4', { className: 'text-xs font-semibold', children: 'Local changes' }),
-      jsx('p', { className: 'text-xs', children: review?.modified ? review?.preservation?.action === 'preserve_unmanaged_copy' ? 'Your edited copy will be kept separately before updating.' : 'Local edits detected. Check how they will be protected before updating.' : 'No local edits reported.' }),
+      jsx('p', { className: 'text-xs', children: review?.modified ? review?.preservation?.action === 'preserve_unmanaged_copy' ? 'Your edited copy will be kept in the Hermes skill archive before updating.' : 'Local edits detected. Check how they will be protected before updating.' : 'No local edits reported.' }),
       review?.preservation?.destination ? jsx(KeyValue, { name: 'saved copy', value: review.preservation.destination }) : null,
       jsx(StringList, { items: review?.sensitive_expansion, empty: 'No sensitive expansion reported.' })
     ] }) : null,
@@ -951,9 +951,9 @@ function Installed({ bootstrap, client, lifecycle, viewId }) {
   return jsxs('div', { className: 'space-y-4', children: [
     jsxs('label', { className: 'flex items-center gap-2 text-xs', children: [
       jsx(Checkbox, { 'aria-label': 'Preserve locally modified files', checked: preserve, onCheckedChange: value => setPreserve(value === true) }),
-      'Preserve locally modified files when preparing updates'
+      'Preserve locally modified files when preparing updates (kept in the Hermes skill archive)'
     ] }),
-    decisions.length ? jsx(Section, { title: 'Updates needing your decision', description: 'Review the exact new version before choosing to update. Local edits are preserved when enabled above.', children:
+    decisions.length ? jsx(Section, { title: 'Updates needing your decision', description: 'Review the exact new version before choosing to update. Local edits are kept in the Hermes skill archive when enabled above.', children:
       jsx('ul', { className: 'space-y-2', children: decisions.map(item => {
         const result = checks[item.skill_id].result
         return jsxs('li', { className: 'flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-(--ui-stroke-secondary) p-3', children: [

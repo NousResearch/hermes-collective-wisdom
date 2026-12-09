@@ -74,6 +74,27 @@ def test_native_adoption_is_local_and_marker_does_not_change_integrity(tmp_path)
     assert json.loads(first)['plugin_id'] == 'collective-wisdom'
 
 
+def test_adoption_marks_an_edited_tree_whose_record_is_active(tmp_path):
+    """Edited team skills stay managed, so re-enable gives them the same marker protection."""
+    from test_uninstall_review import _installed
+    from hermes_wisdom_plugin.catalog_provenance import adopt
+    from hermes_wisdom_plugin.package_application import tree_hashes
+    _executor, store, _client, _owner, target = _installed(tmp_path)
+    edited = b'# refined locally while the plugin was disabled\n'
+    target.joinpath('SKILL.md').write_bytes(edited)
+    assert tree_hashes(target) != store.installation('skill-1')['baseline']
+    adopt(store, _executor.host, 'collective-wisdom')
+    marker = json.loads((target / '.hermes-catalog.json').read_text())
+    assert marker['plugin_id'] == 'collective-wisdom'
+    assert marker['identifier'].endswith(':skill-1') and marker['local_edits'] == 'allow'
+    assert target.joinpath('SKILL.md').read_bytes() == edited
+    # An inactive record is still never claimed, edited or not.
+    store.deactivate_install('skill-1')
+    (target / '.hermes-catalog.json').unlink()
+    adopt(store, _executor.host, 'collective-wisdom')
+    assert not (target / '.hermes-catalog.json').exists()
+
+
 def test_pending_review_reuses_native_receipt(tmp_path):
     provider, service, executor, _host = fixture(tmp_path)
     def unavailable(**_kwargs):

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import copy
+import os
 import uuid
 from dataclasses import dataclass
 from importlib import import_module
@@ -17,6 +18,7 @@ from pydantic import ValidationError
 from .contract import SystemSpecification, parse_manifest_bytes
 from .errors import WisdomAuthError, WisdomValidationError
 from .install_execution import (
+    _safe_segment,
     _tree_hashes,
 )
 from .install_review import InstallReviewer
@@ -380,10 +382,7 @@ class UpdateReviewer:  # pylint: disable=too-many-instance-attributes
             automatic and authority["update_mode"] == "REQUIRED" and modified
         )
         preservation = self._preservation(
-            installation,
-            authority["latest_version"],
-            modified=modified,
-            accepted=preserve_edited,
+            installation, modified=modified, accepted=preserve_edited,
         )
         manual_allowed = bool(
             incoming["allowed"]
@@ -453,18 +452,22 @@ class UpdateReviewer:  # pylint: disable=too-many-instance-attributes
         return self.plan(skill_id, automatic=True)
 
     def _preservation(
-        self, installation: dict[str, Any], version: int, *, modified: bool, accepted: bool
+        self, installation: dict[str, Any], *, modified: bool, accepted: bool
     ) -> dict[str, Any]:
         if not modified:
             return {"action": "none", "destination": None}
         if not accepted:
             return {"action": "block", "destination": None}
+        # The edited copy is kept where the plugin archives uninstalled trees, inside the
+        # Hermes skill archive (``skills/.archive``). Skill discovery excludes that folder,
+        # so the archived copy never competes with the team skill for its name, and
+        # Hermes can restore it (``hermes curator restore <slug>``).
         root = Path(self.host.skills_root).expanduser().absolute()
-        slug = str(installation["slug"])
-        destination = root / (
-            f"{slug}-local-before-v{version}-{uuid.uuid4().hex[:12]}"
-        )
-        if destination.parent != root or destination.exists() or destination.is_symlink():
+        archive = root / ".archive" / "collective-wisdom"
+        slug = _safe_segment(installation["slug"], "managed skill slug")
+        destination = archive / uuid.uuid4().hex / slug
+        if (slug.startswith((".", "_")) or destination.parent.parent != archive
+                or os.path.lexists(destination.parent)):
             raise PackagePolicyError("edited-copy preservation destination is unavailable")
         self.host.validate_target(Path(installation["target_path"]))
         return {"action": "preserve_unmanaged_copy", "destination": str(destination)}
