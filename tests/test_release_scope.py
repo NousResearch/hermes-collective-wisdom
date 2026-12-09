@@ -207,11 +207,31 @@ def test_fork_host_registers_the_suggestion_task_on_background_review(tmp_path, 
         _unload(module_name)
 
 
-@pytest.mark.parametrize("settings", [{}, {"install_suggest": False}, {"install_suggest": "yes"}])
-def test_the_install_tool_registers_only_when_installs_are_on_at_load(tmp_path, monkeypatch,
-                                                                       settings):
-    """S4: off, every session's tools[] (which the fork inherits) is what it was before the
-    install tool existed; no tool that always refuses is advertised."""
+def test_the_install_tool_does_not_register_when_installs_are_off_at_load(tmp_path, monkeypatch):
+    """S4: off (explicit ``false``, as for ``auto_suggest``), every session's tools[] (which the
+    fork inherits) is what it was before the install tool existed; no tool that always refuses
+    is advertised."""
+    module_name, plugin = _load_root_plugin()
+    runtime_module = importlib.import_module(f"{module_name}.hermes_wisdom_plugin.runtime")
+    monkeypatch.setattr(runtime_module, "current_profile", lambda: ("default", tmp_path))
+    sink: dict = {}
+    entries, context = _fork_context(tmp_path, sink, {"install_suggest": False})
+    try:
+        plugin.register(context)
+        assert entries["auxiliary"] == ["hermes_collective_wisdom_share_suggest"]
+        assert entries["tools"] == ["wisdom_share_suggestion"]
+        controller = sink["handlers"][0].__self__
+        assert controller.install_pool is None, "no tool, no pool: the fork never names it"
+        entries["unload"]()
+    finally:
+        _unload(module_name)
+
+
+@pytest.mark.parametrize("settings", [{}, {"install_suggest": "yes"}])
+def test_install_suggestions_are_on_by_default_at_load(tmp_path, monkeypatch, settings):
+    """Slice 2 (Q9): the card ships, so ``install_suggest`` mirrors ``auto_suggest``: on unless
+    explicitly ``false``. Unset and a non-boolean value register the install tool and wire
+    the pool."""
     module_name, plugin = _load_root_plugin()
     runtime_module = importlib.import_module(f"{module_name}.hermes_wisdom_plugin.runtime")
     monkeypatch.setattr(runtime_module, "current_profile", lambda: ("default", tmp_path))
@@ -219,10 +239,9 @@ def test_the_install_tool_registers_only_when_installs_are_on_at_load(tmp_path, 
     entries, context = _fork_context(tmp_path, sink, settings)
     try:
         plugin.register(context)
-        assert entries["auxiliary"] == ["hermes_collective_wisdom_share_suggest"]
-        assert entries["tools"] == ["wisdom_share_suggestion"]
+        assert entries["tools"] == ["wisdom_share_suggestion", "wisdom_install_suggestion"]
         controller = sink["handlers"][0].__self__
-        assert controller.install_pool is None, "no tool, no pool: the fork never names it"
+        assert controller.install_pool is not None
         entries["unload"]()
     finally:
         _unload(module_name)

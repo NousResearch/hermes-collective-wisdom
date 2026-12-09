@@ -41,11 +41,12 @@ _ABSENT = frozenset({"not_installed"})
 
 
 def installs_enabled(setting: Callable[[str, Any], Any]) -> bool:
-    """Whether install suggestions are on (``install_suggest``; explicit ``true`` while the
-    card is a preview). One predicate for the tool's registration at load and for every
-    check, so the fork never names a tool the session does not advertise.
+    """Whether install suggestions are on (``install_suggest``: on unless explicitly ``false``,
+    exactly as ``auto_suggest`` is read, now that the card ships). One predicate for the tool's
+    registration at load and for every check, so the fork never names a tool the session does
+    not advertise.
     """
-    return setting(INSTALL_SETTING, False) is True
+    return setting(INSTALL_SETTING, True) is not False
 
 
 

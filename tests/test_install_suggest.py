@@ -534,9 +534,10 @@ def test_the_check_fires_for_the_pool_alone_when_the_session_learned_nothing(tmp
     assert host.install_results[0]["status"] == "suggested"
 
 
-def test_off_by_default_keeps_the_share_fork_byte_identical(tmp_path):
+def test_off_keeps_the_share_fork_byte_identical(tmp_path):
+    """Explicit ``install_suggest: false`` (the only off value, as for ``auto_suggest``)."""
     host = _InstallHost(tmp_path)
-    del host.settings[INSTALL_SETTING]
+    host.settings[INSTALL_SETTING] = False
     host.fork_script = []
     host.install_script = []
     controller = host.build()
@@ -548,6 +549,22 @@ def test_off_by_default_keeps_the_share_fork_byte_identical(tmp_path):
     assert fork["tools"] == (TOOL,) and fork["max_iterations"] == 4
     assert "recommended" not in fork["prompt"]
     assert host.install_store.snapshot()["decisions"] == []
+
+
+def test_on_by_default_reads_the_pool_and_names_both_tools(tmp_path):
+    """Slice 2 (Q9): unset means on, like ``auto_suggest``, now that the card ships."""
+    host = _InstallHost(tmp_path)
+    del host.settings[INSTALL_SETTING]
+    host.fork_script = []
+    host.install_script = []
+    controller = host.build()
+    _learn(controller)
+    _turn(controller, signals=DUE)
+    fork = host.forks[0]
+    assert len(host.forks) == 1
+    assert host.pool_reads == 1
+    assert fork["tools"] == (TOOL, INSTALL_TOOL) and fork["max_iterations"] == 5
+    assert "recommended" in fork["prompt"]
 
 
 def test_without_a_pool_or_candidates_nothing_starts(tmp_path):

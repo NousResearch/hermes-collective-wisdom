@@ -36,13 +36,15 @@ day, a skill revision is asked about once, and a skill the owner chose
 "Don't ask again for this skill" for is not suggested again until they allow it. Once
 the plugin starts unloading, no suggestion turn starts.
 
-Install suggestions (``install_suggest``, opt-in while their card is unbuilt): the same fork
-also sees the organization's Recommended team skills that are not installed here and may call
-``wisdom_install_suggestion`` once for one of them. That pick is recorded in a separate log
-(``INSTALL_STATE_KEY``); nothing is shown yet. The side question has no install path. Durable
-memory for installs holds only what was shown and what the owner decided (Not now, Never):
-an entry the fork did not pick is judged for that session only (in memory), and the install
-daily limit is checked before a fork is started for the pool.
+Install suggestions (``install_suggest``, on unless ``false``, read as ``auto_suggest`` is): the
+same fork also sees the organization's Recommended team skills that are not installed here and
+may call ``wisdom_install_suggestion`` once for one of them. The pick is shown as its own card
+(``_deliver_install``: Not now, Install, Don't suggest this skill again; Install turns the card
+into the install review) after the recommended row is reread, and recorded in a separate log
+(``INSTALL_STATE_KEY``). The side question has no install path. Durable memory for installs
+holds only what was shown and what the owner decided (Not now, Never): an entry the fork did
+not pick is judged for that session only (in memory), and the install daily limit is checked
+before a fork is started for the pool.
 """
 # pylint: disable=too-many-lines
 
