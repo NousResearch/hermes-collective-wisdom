@@ -539,6 +539,39 @@ def test_the_install_day_is_checked_before_a_fork_with_no_share_candidates(tmp_p
     assert host.forks[1]["tools"] == (TOOL, INSTALL_TOOL)
 
 
+def test_the_install_day_is_read_only_on_a_due_turn(tmp_path):
+    """S6 (round 2): the install day is plugin state; with the default on, reading it before
+    the cadence gate would cost one state read per attended turn of every session. It is read
+    after the gate, on due turns only, and still before any fork starts."""
+    host = _InstallHost(tmp_path)
+    host.fork_script = []
+    host.install_script = []
+    state = host.install_store.state
+    reads = []
+    real_get = state.get
+
+    def counting_get(key, default=None):
+        reads.append(key)
+        return real_get(key, default)
+
+    state.get = counting_get
+    controller = host.build()
+    for _ in range(5):
+        _turn(controller, signals={**DUE, "skill_review_due": False})
+    _turn(controller, tools=2)  # The plugin's own counter, below its interval.
+    assert INSTALL_STATE_KEY not in reads, "not due: the install store is not read"
+    assert not host.forks and host.pool_reads == 0
+    _turn(controller, signals=DUE)
+    assert INSTALL_STATE_KEY in reads and len(host.forks) == 1
+    assert host.forks[0]["tools"] == (TOOL, INSTALL_TOOL)
+    # A closed day still stops the fork before the pool is read (B1).
+    host.install_store.reserve_today(1)
+    reads.clear()
+    controller.on_llm_call(session_id="s2", side_question_token="tok", platform="cli",
+                           review_signals=DUE)
+    assert INSTALL_STATE_KEY in reads and len(host.forks) == 1 and host.pool_reads == 1
+
+
 def test_a_pick_is_dropped_when_the_recommendation_is_gone_before_it_is_recorded(tmp_path):
     """S5: the row is reread before anything is kept; withdrawn, moved to another version or
     installed meanwhile means no pending row (and so no card)."""

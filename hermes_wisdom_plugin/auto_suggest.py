@@ -44,7 +44,7 @@ into the install review) after the recommended row is reread, and recorded in a 
 (``INSTALL_STATE_KEY``). The side question has no install path. Durable memory for installs
 holds only what was shown and what the owner decided (Not now, Never): an entry the fork did
 not pick is judged for that session only (in memory), and the install daily limit is checked
-before a fork is started for the pool.
+on due turns only, before a fork is started for the pool.
 """
 # pylint: disable=too-many-lines
 
@@ -713,19 +713,21 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
         if (not isinstance(token, str) or not token or not session_id or self._closed
                 or not self.profile_current()):
             return
-        # The install day is checked here, before any fork: a closed day means the pool is
-        # neither read nor judged, and the pool alone cannot start a check.
-        installs_on = self._installs_due()
+        installs_wired = self._installs_on()  # Setting and wiring only: no state read yet.
         with self._lock:
             state = self._sessions.get(session_id)
-            if state is None and installs_on:
+            if state is None and installs_wired:
                 state = self._session_state(session_id)  # The pool alone can start a check.
-            if state is None or (not state["candidates"] and not installs_on) or self._busy:
+            if state is None or (not state["candidates"] and not installs_wired) or self._busy:
                 return
         if self.setting(SETTING, True) is False or not self._cadence_due(facts, state):
             return
+        # Due: the install day (plugin state) is read now, after the cadence gate and before
+        # any fork. A closed day means the pool is neither read nor judged, and the pool alone
+        # cannot start a check.
+        installs_on = installs_wired and self._install_day_open()
         with self._lock:
-            if self._busy:
+            if self._busy or (not state["candidates"] and not installs_on):
                 return
             state["tools"] = 0
             candidates = dict(state["candidates"])
@@ -769,10 +771,10 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
         turning it off at runtime stops the pool reads, the registered tool only refuses)."""
         return self.install_pool is not None and installs_enabled(self.setting)
 
-    def _installs_due(self) -> bool:
-        """``_installs_on`` and the install day is still open: checked before any fork starts."""
-        return self._installs_on() and self.install_store.day_open(
-            self._daily_limit(INSTALL_DAILY_LIMIT_SETTING))
+    def _install_day_open(self) -> bool:
+        """Whether the install day is still open (a plugin state read): checked on due turns
+        only, before any fork starts."""
+        return self.install_store.day_open(self._daily_limit(INSTALL_DAILY_LIMIT_SETTING))
 
     @staticmethod
     def _skip_reason(route: dict[str, Any] | None, mode: str | None, share_open: bool,
