@@ -848,6 +848,7 @@ def test_the_host_pool_is_empty_before_enrollment(tmp_path, monkeypatch):
                                                latest=3), "not_installed"),
     ("archived", _row(state="archived"), "not_installed"),
     ("installed meanwhile", _row(), "installed"),
+    ("the detail names another skill", _row("skill-other"), "not_installed"),
     ("gone", None, "not_installed"),
 ])
 def test_the_host_rereads_the_recommended_row_by_skill_id(tmp_path, monkeypatch, why, detail,

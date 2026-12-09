@@ -232,15 +232,15 @@ def _app(service):
 
 
 def _pending(service, *, sid="inst-0001", state="presented", platform="desktop",
-             session_id=SESSION):
+             session_id=SESSION, ttl=600, version=2):
     store = SuggestionStore(service._state, service.root, key=INSTALL_STATE_KEY)
     store.add_pending({
         "id": sid, "kind": "install", "skill": "incident-handoff", "skill_id": "skill-1",
-        "version": 2, "description": "Summarize an incident for the handoff.",
+        "version": version, "description": "Summarize an incident for the handoff.",
         "reason": "You were writing a handoff.", "session_id": session_id, "state": state,
         "created_at": time.time(), "owner": {"account_id": "a"},
         "route": {"kind": "local", "native": False, "platform": platform, "session_key": KEY},
-        "expires_at": time.time() + 600,
+        "expires_at": time.time() + ttl,
     })
     return store
 
@@ -415,6 +415,68 @@ def test_not_now_and_never_are_remembered_by_skill_id(tmp_path, choice, title, s
     assert _pool(rows, suppressed=store.suppressed, seen=store.seen) == []
     assert not (service._state.get("wisdom-auto-suggest") or {}).get("suppressed"), (
         "share store untouched")
+
+
+def test_a_desktop_card_settles_once_never_was_chosen_elsewhere(tmp_path):
+    """X11: Never is by Gateway skill id, rows are per recommended version. Never chosen on the
+    card for a newer recommended version (another chat) closes the older version's card too,
+    though its row was never touched."""
+    service = _Service(tmp_path)
+    store = _pending(service)  # v2, shown in this chat.
+    _pending(service, sid="inst-0002", session_id="s2", version=3)  # v3, shown in another.
+    http = _app(service)
+    assert _card(http).json()["state"] == "pending"
+    answered = _choose(http, "never", sid="inst-0002", session="s2").json()
+    assert answered["state"] == "settled" and store.suppressed("skill-1")
+    assert store.get("inst-0001")["state"] == "presented", "the v2 row itself is untouched"
+    card = _card(http).json()
+    assert card["state"] == "settled" and card["title"] == "Not installed"
+    assert "won't suggest incident-handoff again" in card["summary"]
+    assert _choose(http, "install").status_code == 409 and not service.detail_reads
+    assert _choose(http, "dismiss").status_code == 409
+
+
+def test_a_desktop_card_settles_after_its_bound(tmp_path):
+    """X12: past ``expires_at`` (24 h for a Desktop card) the card is settled and refuses."""
+    service = _Service(tmp_path)
+    store = _pending(service, ttl=-1)
+    http = _app(service)
+    card = _card(http).json()
+    assert card["state"] == "settled" and "closed" in card["summary"]
+    assert _choose(http, "install").status_code == 409 and not service.detail_reads
+    assert _choose(http, "never").status_code == 409
+    assert store.get("inst-0001")["state"] == "presented" and not store.suppressed("skill-1")
+
+
+def test_installed_is_refused_on_a_row_that_was_never_confirmed(tmp_path):
+    """X13: only a confirmed review (Install, reread, then the Desktop applied it) settles as
+    installed; a presented row never did, so nothing is logged."""
+    service = _Service(tmp_path)
+    store = _pending(service)
+    http = _app(service)
+    assert _choose(http, "installed").status_code == 409
+    assert store.get("inst-0001")["state"] == "presented"
+    assert store.snapshot()["decisions"] == [], "no installed row"
+    assert _card(http).json()["state"] == "pending"
+
+
+def test_the_live_tool_refuses_a_pending_card_from_another_conversation(tmp_path):
+    """X34: the live ``wisdom_install_suggestion`` shows a pending card only in the chat it was
+    made for; another session of the profile sees nothing and marks nothing."""
+    host, _cards, controller = _build(tmp_path, api=False,
+                                      surface={"source": "cli", "session_key": "c-1"})
+    _turn(controller, signals=DUE, platform="cli")  # The pending row belongs to s1 / c-1.
+    [row] = _rows(host)
+    assert row["state"] == "pending" and row["session_id"] == SESSION
+    host.surface = {"source": "cli", "session_key": "c-2"}
+    with pytest.raises(PermissionError):
+        controller.install_tool({"skill": "incident-handoff"}, session_id="s2")
+    assert host.install_store.get(row["id"])["state"] == "pending"
+    assert not host.install_store.seen("skill-1", "2")
+    assert _decisions(host) == [("injected", "cli", None)]
+    host.surface = {"source": "cli", "session_key": "c-1"}
+    shown = json.loads(controller.install_tool({"skill": "incident-handoff"}, session_id=SESSION))
+    assert shown["status"] == "shown"
 
 
 def test_desktop_install_answer_refuses_unknown_choices_and_closed_rows(tmp_path):
