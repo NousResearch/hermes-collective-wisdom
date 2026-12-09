@@ -39,6 +39,22 @@ def _require_current(may_apply: Callable[[], bool] | None) -> None:
 
 SLASH_BUDGET_SECONDS = 25.0
 NATIVE_INSPECTION_CHARS = 500
+# Unfiltered catalog walks are shared per owner binding for this long; every Gateway
+# write made by this process drops them earlier (listing_cache module docstring).
+LISTING_CACHE_TTL_SECONDS = 60.0
+_LISTING_CACHE_BINDING_FIELDS = (
+    "base_url", "organization_id", "account_id", "installation_id", "profile_name", "profile_home",
+)
+
+
+def _listing_cache_key(owner: dict[str, Any], profile: tuple[str, Path]) -> tuple[object, ...]:
+    """Gateway binding + organization + account + enrollment + captured profile."""
+    return (
+        "listing",
+        *(str(owner.get(field)) for field in _LISTING_CACHE_BINDING_FIELDS),
+        profile[0], str(profile[1]),
+    )
+
 _UNAVAILABLE = "Collective Wisdom is unavailable. Complete setup in your terminal."
 _REVIEW_UNAVAILABLE = "Couldn't open Collective Wisdom right now. Please try again."
 _INSTALL_UNCERTAIN = (
@@ -1769,11 +1785,12 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
             raise WisdomError("Collective Wisdom plugin is unloaded")
         return self._local_identity() is None
 
-    def _discovery(self):
+    def _discovery(self, *, listing_ttl: float | None = None):
         from .catalog_status import (  # pylint: disable=import-outside-toplevel
             CatalogInstallationStatus,
         )
         from .discovery import Discovery  # pylint: disable=import-outside-toplevel
+        from .listing_cache import SHARED  # pylint: disable=import-outside-toplevel
 
         self.require_setup()
         owner = self._installation_owner()
@@ -1784,6 +1801,9 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
             organization_id=self.account.organization_id,
             installation_status=local_status.for_skill,
             org_slug=getattr(self.account, "organization_slug", None),
+            listing_cache=SHARED,
+            listing_cache_key=_listing_cache_key(owner, self.profile),
+            listing_cache_ttl=LISTING_CACHE_TTL_SECONDS if listing_ttl is None else listing_ttl,
         )
 
     def probe_discovery(self):
@@ -1798,9 +1818,13 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         """Read one skill by its exact Gateway id; catalog ids are never slugs."""
         return self._discovery().show(skill_id)
 
-    def search_skills(self, query=None):
-        """Read published skills matching the supplied query."""
-        return self._discovery().search_skills(query)
+    def search_skills(self, query=None, *, listing_ttl=None):
+        """Read published skills matching the supplied query.
+
+        ``listing_ttl`` is this reader's freshness bound on the shared listing cache (the
+        catalog's ``LISTING_CACHE_TTL_SECONDS`` when None); it applies to unfiltered walks only.
+        """
+        return self._discovery(listing_ttl=listing_ttl).search_skills(query)
 
     def show(self, skill_id):
         """Inspect published metadata only."""

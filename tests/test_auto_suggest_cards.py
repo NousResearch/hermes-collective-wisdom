@@ -46,8 +46,8 @@ class _Cards:  # pylint: disable=too-few-public-methods
         return {**self.result, "card_id": card.get("id")}
 
 
-def _build(tmp_path, *, granted=True, api=True, surface=None, **changes):
-    host = _Host(tmp_path)
+def _build(tmp_path, *, granted=True, api=True, surface=None, host=None, **changes):
+    host = host or _Host(tmp_path)
     if granted:
         host.granted.add(CARD_CAPABILITY)
     host.surface = dict(surface or DESKTOP)

@@ -79,7 +79,7 @@ def test_active_release_is_manual_sharing_plus_auto_suggest() -> None:
     assert active.slash_commands - manual.slash_commands == {"suggestions"}
     assert set(active.hooks) - set(manual.hooks) == {
         "post_llm_call", "post_tool_call", "on_skill_lifecycle"}
-    assert active.model_tools == ("wisdom_share_suggestion",)
+    assert active.model_tools == ("wisdom_share_suggestion", "wisdom_install_suggestion")
     assert (active.notification_settings, active.model_editorial) == (False, False)
 
 
@@ -145,38 +145,55 @@ def test_side_question_host_registers_auto_suggest_hooks_and_tool(tmp_path, monk
         plugin.register(context)
         assert entries["hooks"] == [
             "pre_gateway_dispatch", "on_skill_lifecycle", "post_tool_call", "post_llm_call"]
-        assert entries["tools"] == ["wisdom_share_suggestion"]
+        assert entries["tools"] == ["wisdom_share_suggestion"], "install suggestions need the fork"
         assert not entries["auxiliary"]
         entries["unload"]()
     finally:
         _unload(module_name)
 
 
-def test_fork_host_registers_the_suggestion_task_on_background_review(tmp_path, monkeypatch):
-    module_name, plugin = _load_root_plugin()
-    runtime_module = importlib.import_module(f"{module_name}.hermes_wisdom_plugin.runtime")
-    monkeypatch.setattr(runtime_module, "current_profile", lambda: ("default", tmp_path))
-    forks, tasks = [], []
+def _fork_context(tmp_path, entries_sink, settings=None, *, task_registration=None):
+    """A fork host; ``settings`` is what ``ctx.get_config`` answers for plugin settings."""
+    values = dict(settings or {})
+    forks, tasks, handlers = [], [], []
     entries, context = _context(
         tmp_path, plugin_id="collective-wisdom", has_capability=lambda _name: True,
         side_question=lambda *_a, **_k: None,
         fork_session=lambda *args, **kwargs: forks.append((args, kwargs)),
     )
-    handlers = []
-    context.register_auxiliary_task = lambda key, **kwargs: (
-        tasks.append((key, kwargs)) or entries["auxiliary"].append(key)
-        or SimpleNamespace(dispose=lambda: None))
+    context.get_config = lambda key, default=None: values.get(key.rsplit(".", 1)[-1], default)
+
+    def register_task(key, **kwargs):
+        if task_registration is not None:
+            raise task_registration
+        tasks.append((key, kwargs))
+        entries["auxiliary"].append(key)
+        return SimpleNamespace(dispose=lambda: None)
+    context.register_auxiliary_task = register_task
     context.register_tool = lambda **definition: (
         handlers.append(definition["handler"]) or entries["tools"].append(definition["name"])
         or SimpleNamespace(dispose=lambda: None))
+    entries_sink.update(forks=forks, tasks=tasks, handlers=handlers)
+    return entries, context
+
+
+def test_fork_host_registers_the_suggestion_task_on_background_review(tmp_path, monkeypatch):
+    module_name, plugin = _load_root_plugin()
+    runtime_module = importlib.import_module(f"{module_name}.hermes_wisdom_plugin.runtime")
+    monkeypatch.setattr(runtime_module, "current_profile", lambda: ("default", tmp_path))
+    sink: dict = {}
+    entries, context = _fork_context(tmp_path, sink, {"install_suggest": True})
+    forks, tasks, handlers = sink["forks"], sink["tasks"], sink["handlers"]
     try:
         plugin.register(context)
         assert entries["auxiliary"] == ["hermes_collective_wisdom_share_suggest"]
         assert tasks[0][1]["inherit_from"] == "background_review"
         assert entries["hooks"] == [
             "pre_gateway_dispatch", "on_skill_lifecycle", "post_tool_call", "post_llm_call"]
-        assert entries["tools"] == ["wisdom_share_suggestion"]
+        assert entries["tools"] == ["wisdom_share_suggestion", "wisdom_install_suggestion"]
         controller = handlers[0].__self__
+        assert handlers[1].__self__ is controller and handlers[1].__name__ == "install_tool"
+        assert controller.install_pool is not None
         assert controller.fork_session is context.fork_session
         assert controller.side_question is context.side_question
         assert controller.fork_task == "hermes_collective_wisdom_share_suggest"
@@ -186,6 +203,68 @@ def test_fork_host_registers_the_suggestion_task_on_background_review(tmp_path, 
         assert controller._forks.run(  # pylint: disable=protected-access
             context.fork_session, "tok", "p", wait=1.0)["outcome"] == "refused"
         assert not forks, "on_unload closes the fork runner: nothing new starts"
+    finally:
+        _unload(module_name)
+
+
+def test_the_install_tool_does_not_register_when_installs_are_off_at_load(tmp_path, monkeypatch):
+    """S4: off (explicit ``false``, as for ``auto_suggest``), every session's tools[] (which the
+    fork inherits) is what it was before the install tool existed; no tool that always refuses
+    is advertised."""
+    module_name, plugin = _load_root_plugin()
+    runtime_module = importlib.import_module(f"{module_name}.hermes_wisdom_plugin.runtime")
+    monkeypatch.setattr(runtime_module, "current_profile", lambda: ("default", tmp_path))
+    sink: dict = {}
+    entries, context = _fork_context(tmp_path, sink, {"install_suggest": False})
+    try:
+        plugin.register(context)
+        assert entries["auxiliary"] == ["hermes_collective_wisdom_share_suggest"]
+        assert entries["tools"] == ["wisdom_share_suggestion"]
+        controller = sink["handlers"][0].__self__
+        assert controller.install_pool is None, "no tool, no pool: the fork never names it"
+        entries["unload"]()
+    finally:
+        _unload(module_name)
+
+
+@pytest.mark.parametrize("settings", [{}, {"install_suggest": "yes"}])
+def test_install_suggestions_are_on_by_default_at_load(tmp_path, monkeypatch, settings):
+    """Slice 2 (Q9): the card ships, so ``install_suggest`` mirrors ``auto_suggest``: on unless
+    explicitly ``false``. Unset and a non-boolean value register the install tool and wire
+    the pool."""
+    module_name, plugin = _load_root_plugin()
+    runtime_module = importlib.import_module(f"{module_name}.hermes_wisdom_plugin.runtime")
+    monkeypatch.setattr(runtime_module, "current_profile", lambda: ("default", tmp_path))
+    sink: dict = {}
+    entries, context = _fork_context(tmp_path, sink, settings)
+    try:
+        plugin.register(context)
+        assert entries["tools"] == ["wisdom_share_suggestion", "wisdom_install_suggestion"]
+        controller = sink["handlers"][0].__self__
+        assert controller.install_pool is not None
+        entries["unload"]()
+    finally:
+        _unload(module_name)
+
+
+def test_a_fork_host_whose_task_registration_fails_keeps_its_share_fork(tmp_path, monkeypatch):
+    """S2: with no auxiliary task the install tool is not registered, so the pool must not be
+    read either, or the fork would name a tool the plugin does not own and core would refuse
+    the fork (and the plugin would fall back to the side question until restart)."""
+    module_name, plugin = _load_root_plugin()
+    runtime_module = importlib.import_module(f"{module_name}.hermes_wisdom_plugin.runtime")
+    monkeypatch.setattr(runtime_module, "current_profile", lambda: ("default", tmp_path))
+    sink: dict = {}
+    entries, context = _fork_context(tmp_path, sink, {"install_suggest": True},
+                                     task_registration=ValueError("no auxiliary tasks"))
+    try:
+        plugin.register(context)
+        assert not entries["auxiliary"]
+        assert entries["tools"] == ["wisdom_share_suggestion"]
+        controller = sink["handlers"][0].__self__
+        assert controller.fork_task is None and controller.mode() == "fork"
+        assert controller.install_pool is None
+        entries["unload"]()
     finally:
         _unload(module_name)
 

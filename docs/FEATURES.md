@@ -135,6 +135,62 @@ advisory lease, liveness registry, rescue queue, retry worker, synthetic continu
 or exact cross-device delivery cap. Opening a notice starts the ordinary explicit
 review. It never grants consent.
 
+## Install suggestions from the org-recommended pool
+
+The same background fork may judge whether a team skill the organization marked
+Recommended, and the profile has not installed, would have helped the session's work.
+`hermes_wisdom_plugin/install_suggest.py` builds the pool from one owner-checked
+discovery read: the Gateway listing's `recommendation` per skill (the org recommended
+tier: `version`, `source` `admin_approval` or `open_policy`, `set_at`), filtered to
+active skills whose local status is `not_installed` (installed, removed on purpose, a
+local skill of the same name and an unreadable status stay out), not chosen Never, this
+recommended version not yet judged, and not declared for another platform in the
+recorded manifest (a hint; the install review gates). Most recently recommended first,
+then most installed. Each check carries at most eight of them to the fork, after the
+entries this session already judged are removed, so a skill ranked past the cap is
+reached on a later check. Empty before enrollment and on any Wisdom failure.
+
+The pool reaches the fork as one prompt section (slug, recommended version, clipped
+description; never ids, hashes or session content) and the fork may call
+`wisdom_install_suggestion` once for one listed skill. Entries the fork did not pick are
+judged for that session only, in memory: durable memory holds what was shown and what the
+owner decided, so another session of the profile is asked about the same recommended
+version again. The install daily limit (`install_suggest_daily_limit`, default 1, its own
+counter beside the share limit) is checked before the fork; a closed day means the pool is
+neither read nor judged. The Gateway rows come through the shared listing cache with a 15
+minute bound for this reader (one walk per quarter hour per owner binding); local
+installation status is read every time.
+
+The fork's pick becomes one card (`hermes_wisdom_plugin/install_suggest_card.py`,
+`AutoSuggest._deliver_install`), after the recommended row is reread by Gateway skill id
+(still active, still recommended at exactly that version, still `not_installed` here;
+anything else drops the pick with no card) and the install day is reserved. "Your team
+recommends <slug>", the author description, Hermes's reason, and three choices: Not now
+(this recommended version is not suggested again), Install, Don't suggest this skill again
+(the team skill is suppressed until `/wisdom suggestions allow install:<slug>`). Desktop
+renders it from the `::wisdom-install{id=...}` transcript directive through the same
+`GET/POST /suggestions/<id>` routes as the share card; Slack and Telegram get the
+`install_suggest` OperationCard in the private chat; CLI and TUI get the text card with
+`hermes wisdom install <id>@v<N>` and `/wisdom suggestions dismiss|never install:<slug>`;
+a host without cards is asked with one injected turn, whose live `wisdom_install_suggestion`
+call shows the pending card and never proposes. Install rereads the row again, then turns
+the card into the normal install review in place: files, compatibility, scanner verdict and
+findings, the acknowledgement bound to the exact findings, and the executor behind the
+reviewed receipt (`POST /install/review` and `/install/confirm` on Desktop,
+`request_install` natively). A recommendation that changed since the card was shown closes
+it with "Nothing was installed". No path installs without the review. Only a shown card
+marks `(skill id, version)` asked; a card that could not be sent blocks the install day
+and marks nothing. Every step is recorded in the install suggestion log
+(`wisdom-install-suggest`, keyed by Gateway skill id and version, separate from the share
+log), read by `hermes wisdom suggestions` beside the share log.
+
+On unless `install_suggest` is explicitly `false` when the plugin loads (read as
+`auto_suggest` is); `false`, the install tool is not registered, so every session's tool
+list and the share fork are byte for byte what they were. Fork only: the tool registers
+only on a host with `ctx.fork_session` that accepted the auxiliary task, and the pool is
+wired on exactly that condition; the side question has no install path. Design and slices:
+`SPEC.md` of the install-suggestions lane.
+
 ## Automatic share suggestions
 
 A current team account with `wisdom:read` can receive local suggestions without an
@@ -306,7 +362,8 @@ small JSON record:
 - qualification counters and candidates;
 - notice cursor and bounded offer markers;
 - explicit native review records;
-- automatic share suggestion choices and decisions (`wisdom-auto-suggest`); and
+- automatic share suggestion choices and decisions (`wisdom-auto-suggest`);
+- install suggestion candidates, verdicts and recorded picks (`wisdom-install-suggest`); and
 - managed install/update records owned by the install subsystem.
 
 Shared timestamps use one short aggregate read-modify-write lock. No network call,
