@@ -1035,9 +1035,10 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
         """Show the fork's one install suggestion as a card, the way ``_deliver`` shows a share.
 
         The recommended row is reread first (a recommendation withdrawn or moved, or an install
-        made meanwhile, drops the pick), then the install day is reserved, then the card is
-        posted (Desktop directive or text), sent natively (Slack/Telegram) or asked for with one
-        injected turn. Only a shown card marks ``(skill_id, version)`` asked.
+        made meanwhile, drops the pick and judges it for this session), then the install day is
+        reserved, then the card is posted (Desktop directive or text), sent natively
+        (Slack/Telegram) or asked for with one injected turn. Only a shown card marks
+        ``(skill_id, version)`` asked.
         """
         slug, skill_id, version = chosen["slug"], chosen["skill_id"], int(chosen["version"])
         if self._closed:
@@ -1045,6 +1046,9 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
         if not self._install_still_recommended(chosen):
             self.install_store.record("not_shown", slug, skill_id=skill_id, version=version,
                                       why="not_recommended")
+            with self._lock:  # Judged for this session: no fork and reread per due turn.
+                if not self._closed:
+                    self._session_state(session_id)["judged"].add((skill_id, str(version)))
             return False
         reserved_day = self.install_store.reserve_today(
             self._daily_limit(INSTALL_DAILY_LIMIT_SETTING))

@@ -555,6 +555,31 @@ def test_a_pick_is_dropped_when_the_recommendation_is_gone_before_it_is_recorded
     assert host.install_store.snapshot()["decisions"][-1]["why"] == "not_recommended"
 
 
+def test_a_pick_dropped_by_the_reread_is_judged_for_this_session(tmp_path):
+    """S1 (round 2): the dropped pick is not marked durably and the day is not reserved, so
+    without a session-side mark the same session would fork and reread it on every due turn
+    (one fork per due turn all day when the detail read keeps failing). It joins the
+    session's judged set instead: one fork, one reread; another session is asked again."""
+    host = _InstallHost(tmp_path)
+    host.fork_script = []
+    host.current = False  # Not recommended any more, or the detail read keeps failing.
+    controller = host.build()
+    forks = []
+    for _ in range(6):
+        _turn(controller, signals=DUE)
+        forks.append(len(host.forks))
+    assert forks == [1, 1, 1, 1, 1, 1]
+    assert host.current_checks == [("skill-1", 2)]
+    snapshot = host.install_store.snapshot()
+    assert not host.install_store.seen("skill-1", "2"), "nothing durable for a dropped pick"
+    assert snapshot["day"].get("shown", 0) == 0 and not snapshot["day"].get("blocked")
+    assert snapshot["pending"] == {}
+    # Another session of this profile is asked (and the row reread) again.
+    controller.on_llm_call(session_id="s2", side_question_token="tok2", platform="cli",
+                           review_signals=DUE)
+    assert len(host.forks) == 2 and "- incident-handoff (v2)" in host.forks[1]["prompt"]
+
+
 @pytest.mark.parametrize("outcome", ["cancelled", "timeout"])
 def test_an_interrupted_fork_judges_no_install(tmp_path, outcome):
     host = _InstallHost(tmp_path)
