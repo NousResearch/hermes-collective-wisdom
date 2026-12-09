@@ -17,6 +17,7 @@ import requests
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from .contract import SystemSpecification, parse_manifest_bytes
+from .listing_cache import invalidate as invalidate_listing_cache
 from .errors import (
     WisdomAuthError,
     WisdomUnavailable,
@@ -40,6 +41,7 @@ MAX_CONTENT_RESPONSE_BYTES = (
 _READ_CHUNK_BYTES = 64 * 1024
 _MAX_IDENTIFIER_BYTES = 512
 _MAX_CURSOR_BYTES = 4096
+_MAX_SEARCH_QUERY_CHARS = 256
 _MAX_TOKEN_BYTES = 16 * 1024
 
 
@@ -538,7 +540,26 @@ class WisdomClient:
                 code=code,
             )
 
-    def _request(  # pylint: disable=too-many-arguments,too-many-locals
+    def _request(
+        self, path: str, *, method: str = "GET", read: bool = False, **options: Any,
+    ) -> Any:
+        """Send one request; every write drops this process's cached listing walks.
+
+        The listing cache holds Gateway rows, so the writes this process makes
+        (install, update, uninstall, publication, enrollment) are the only local
+        events that can make it stale. Invalidation runs whether or not the write
+        is acknowledged: a timed-out POST may still have landed. A lookup that
+        travels as POST because its arguments are a body (``read=True``) changes
+        nothing on the Gateway and leaves the cache alone.
+        """
+        if method == "GET" or read:
+            return self._send_request(path, method=method, **options)
+        try:
+            return self._send_request(path, method=method, **options)
+        finally:
+            invalidate_listing_cache()
+
+    def _send_request(  # pylint: disable=too-many-arguments,too-many-locals
         self,
         path: str,
         *,
@@ -644,7 +665,7 @@ class WisdomClient:
             raise WisdomValidationError("Expected up to 100 distinct suppression keys")
         result = self._preference_org(self._request(
             "agent-led/suppressions/check", model=WisdomSuppressionList, method="POST",
-            json_body={"keys": keys}))
+            read=True, json_body={"keys": keys}))
         if any(row.key not in keys for row in result.suppressions):
             raise WisdomError("Gateway returned unexpected suppression keys")
         return result.suppressions
@@ -853,9 +874,9 @@ class WisdomClient:
         self.session.close()
 
     def list_skills(
-        self, *, cursor: str | None = None, limit: int | None = None
+        self, *, cursor: str | None = None, limit: int | None = None, q: str | None = None,
     ) -> SkillList:
-        """Return one stable discovery page."""
+        """Return one stable discovery page; ``q`` is the Gateway's slug/description match."""
 
         params: dict[str, Any] = {}
         if cursor is not None:
@@ -864,6 +885,8 @@ class WisdomClient:
             if not _is_plain_int(limit) or not 1 <= limit <= 100:
                 raise WisdomValidationError("limit must be an integer from 1 through 100")
             params["limit"] = str(limit)
+        if q is not None:
+            params["q"] = _search_query(q)
         return self._request("skills", model=SkillList, params=params or None)
 
     def skill(self, skill_id: str) -> SkillDetail:
@@ -1027,6 +1050,28 @@ def _text(value: object, name: str, max_bytes: int) -> str:
     if len(encoded) > max_bytes or "\x00" in value:
         raise WisdomValidationError(f"{name} is invalid")
     return value
+
+
+def _search_query(value: object) -> str:
+    """The Gateway trims ``q`` and rejects more than 256 characters (``invalid_search_query``)."""
+
+    text = _text(value, "q", _MAX_SEARCH_QUERY_CHARS * 4).strip()
+    if len(text) > _MAX_SEARCH_QUERY_CHARS:
+        raise WisdomValidationError("q is invalid")
+    return text
+
+
+def searchable_query(value: object) -> str | None:
+    """The trimmed ``q`` the Gateway accepts, or ``None`` when it would refuse it.
+
+    Discovery uses this to answer a query the Gateway cannot take (over 256
+    characters, a NUL byte) the way the local filter did: no rows, no request.
+    """
+
+    try:
+        return _search_query(value)
+    except WisdomValidationError:
+        return None
 
 
 def _quoted_identifier(value: object, name: str) -> str:
