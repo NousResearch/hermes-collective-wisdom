@@ -582,10 +582,14 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
         plugin_id: str = "collective-wisdom", cards: CardPoster | None = None,
         install_pool: Callable[[], list[dict[str, Any]]] | None = None,
         install_store: SuggestionStore | None = None,
+        install_current: Callable[[str, int], bool] | None = None,
     ) -> None:
         self.store = store
-        # Install suggestions: the org-recommended pool (``install_suggest``) and their own log.
+        # Install suggestions: the org-recommended pool (``install_suggest``), their own log,
+        # and the reread of one recommended row (still recommended at that version, still
+        # not installed) before anything is kept or shown.
         self.install_pool = install_pool
+        self.install_current = install_current
         self.install_store = install_store or SuggestionStore(
             store.state, store.root, clock=clock, key=INSTALL_STATE_KEY)
         self.side_question = side_question
@@ -979,14 +983,34 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
             task=self.fork_task, timeout=FORK_TIMEOUT,
         )["outcome"]
 
+    def _install_still_recommended(self, chosen: Mapping[str, Any]) -> bool:
+        """Reread the recommended row: recommended at this exact version and not installed.
+
+        No reread wired, or a failing one, means not current: nothing is kept or shown from a
+        pool entry the Gateway cannot confirm.
+        """
+        if self.install_current is None or not self.profile_current():
+            return False
+        try:
+            return self.install_current(str(chosen["skill_id"]), int(chosen["version"])) is True
+        except Exception:  # pylint: disable=broad-exception-caught
+            logger.info("Collective Wisdom: the recommended row could not be reread",
+                        exc_info=True)
+            return False
+
     def _record_install(self, chosen: dict[str, Any], reason: str, session_id: str,
                         route: dict[str, Any]) -> None:
         """Keep the fork's one install suggestion as a row of the install log.
 
         Nothing is shown yet: the install card is the next slice, and it will read this row the
-        way the share card reads its pending row.
+        way the share card reads its pending row. The row is reread first: a recommendation
+        withdrawn or moved, or an install made meanwhile, drops the pick.
         """
         if self._closed:
+            return
+        if not self._install_still_recommended(chosen):
+            self.install_store.record("not_shown", chosen["slug"], skill_id=chosen["skill_id"],
+                                      version=chosen["version"], why="not_recommended")
             return
         self.install_store.add_pending({
             "id": secrets.token_urlsafe(12), "kind": "install",

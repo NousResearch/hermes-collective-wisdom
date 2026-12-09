@@ -15,7 +15,8 @@ from .card_delivery import CardPoster
 from .errors import WisdomError
 from .gateway_endpoint import host_config_loader
 from .install_suggest import (
-    INSTALL_LISTING_TTL_SECONDS, INSTALL_STATE_KEY, install_candidates, local_os,
+    INSTALL_LISTING_TTL_SECONDS, INSTALL_STATE_KEY, install_candidates, install_recommended,
+    local_os,
 )
 from . import runtime as _runtime
 from .top_skills import _home_override, _profile_home, session_surface
@@ -102,9 +103,26 @@ def build(ctx: Any, runtime: Any, profile: tuple[str, Path],
         finally:
             runtime._close_service(service)  # pylint: disable=protected-access
 
+    def install_current(skill_id: str, version: int) -> bool:
+        """Reread one recommended row by Gateway skill id, owner-checked on both sides: still
+        active, recommended at exactly ``version``, and ``not_installed`` here."""
+        service = runtime._service()  # pylint: disable=protected-access
+        try:
+            owner = service.binding()
+            try:
+                detail = service.skill_detail(skill_id)
+            except WisdomError:
+                return False
+            if service.binding() != owner:
+                return False
+            return install_recommended(detail, skill_id, version)
+        finally:
+            runtime._close_service(service)  # pylint: disable=protected-access
+
     return AutoSuggest(
         store=store, install_store=install_store,
         install_pool=install_pool if installs and fork_task is not None else None,
+        install_current=install_current,
         side_question=_method(ctx, "side_question"), has_capability=ctx.has_capability,
         fork_session=_method(ctx, "fork_session"), fork_task=fork_task,
         plugin_id=str(getattr(runtime, "plugin_id", "") or "collective-wisdom"),

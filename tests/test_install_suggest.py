@@ -180,12 +180,18 @@ class _InstallHost(_Host):
         self.install_results: list = []
         self.install_store = SuggestionStore(self.store.state, tmp_path, clock=self.clock,
                                              key=INSTALL_STATE_KEY)
+        self.current = True  # What the reread of the recommended row answers.
+        self.current_checks: list[tuple[str, int]] = []
 
     def install_pool(self):
         self.pool_reads += 1
         if self.pool_error is not None:
             raise self.pool_error
         return list(self.pool)
+
+    def install_current(self, skill_id, version):
+        self.current_checks.append((skill_id, version))
+        return self.current
 
     def fork_session(self, token, prompt, **options):  # pylint: disable=arguments-differ
         handle = super().fork_session(token, prompt, **options)
@@ -203,6 +209,7 @@ class _InstallHost(_Host):
     def build(self, **changes):  # pylint: disable=arguments-differ
         changes.setdefault("install_pool", self.install_pool)
         changes.setdefault("install_store", self.install_store)
+        changes.setdefault("install_current", self.install_current)
         return super().build(**changes)
 
 
@@ -363,6 +370,22 @@ def test_the_install_day_is_checked_before_a_fork_with_no_share_candidates(tmp_p
     _turn(controller, signals=DUE)
     assert len(host.forks) == 2 and host.pool_reads == 1
     assert host.forks[1]["tools"] == (TOOL, INSTALL_TOOL)
+
+
+def test_a_pick_is_dropped_when_the_recommendation_is_gone_before_it_is_recorded(tmp_path):
+    """S5: the row is reread before anything is kept; withdrawn, moved to another version or
+    installed meanwhile means no pending row (and so no card)."""
+    host = _InstallHost(tmp_path)
+    host.fork_script = []
+    host.current = False
+    controller = host.build()
+    _learn(controller)
+    _turn(controller, signals=DUE)
+    assert host.install_results[0]["status"] == "suggested"
+    assert host.current_checks == [("skill-1", 2)]
+    assert host.install_store.snapshot()["pending"] == {}
+    assert _install_events(host)[-1] == ("not_shown", "incident-handoff")
+    assert host.install_store.snapshot()["decisions"][-1]["why"] == "not_recommended"
 
 
 @pytest.mark.parametrize("outcome", ["cancelled", "timeout"])
@@ -608,6 +631,52 @@ def test_the_host_pool_is_empty_before_enrollment(tmp_path, monkeypatch):
     controller = auto_suggest_host.build(ctx, host, profile, lambda key, default: (
         True if key == INSTALL_SETTING else default), fork_task=FORK_TASK, installs=True)
     assert controller.install_pool() == []
+
+
+@pytest.mark.parametrize("why, detail, status", [
+    ("still recommended at v2, not installed", _row(), "not_installed"),
+    ("recommendation withdrawn", _row(recommendation=None), "not_installed"),
+    ("recommended at another version now", _row(recommendation={**RECOMMENDED, "version": 3},
+                                               latest=3), "not_installed"),
+    ("archived", _row(state="archived"), "not_installed"),
+    ("installed meanwhile", _row(), "installed"),
+    ("gone", None, "not_installed"),
+])
+def test_the_host_rereads_the_recommended_row_by_skill_id(tmp_path, monkeypatch, why, detail,
+                                                           status):
+    """S5: ``install_current`` reads the Gateway detail (its ``skill.recommendation``) and the
+    local installation status again; only the exact recommended version, active and
+    ``not_installed``, is current."""
+    rows, target = _real_rows(tmp_path)
+    real = _RealHost(tmp_path, monkeypatch, rows)
+    if detail is not None:
+        detail = {key: value for key, value in detail.items() if key != "installation_status"}
+        real.details["skill-1"] = detail
+    if status == "installed":
+        first = real.service()
+        first.installed.record_install({
+            "skill_id": "skill-1", "slug": "incident-handoff", "version": 2,
+            "content_hash": "sha256:one", "baseline": {"SKILL.md": "sha256:one"},
+            "target_path": str(target), "update_mode": "MANUAL", "state": "active",
+            "owner": real.owner,
+        })
+        first.close()
+    controller = real.build()
+    assert controller.install_current is not None
+    expected = why.startswith("still recommended")
+    assert controller.install_current("skill-1", 2) is expected, why
+    assert real.detail_reads == 1
+    assert all(value._closed for value in real.services)
+
+
+def test_the_host_reread_fails_closed_on_an_owner_change(tmp_path, monkeypatch):
+    rows, _target = _real_rows(tmp_path)
+    real = _RealHost(tmp_path, monkeypatch, rows)
+    real.details["skill-1"] = {key: value for key, value in _row().items()
+                               if key != "installation_status"}
+    real.bindings = [real.bindings[0], {**real.bindings[0], "account_id": "account-2"}]
+    controller = real.build()
+    assert controller.install_current("skill-1", 2) is False
 
 
 def test_the_pool_is_wired_only_with_the_fork_task(tmp_path, monkeypatch):

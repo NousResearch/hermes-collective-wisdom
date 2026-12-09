@@ -135,6 +135,22 @@ def install_candidates(
     return found[:max(int(limit), 0)]
 
 
+def install_recommended(detail: Any, skill_id: str, version: int) -> bool:
+    """Whether one reread Gateway detail (``{"skill": {...recommendation}, "installation_status"}``)
+    still says: this skill, active, recommended at exactly ``version``, not installed here.
+
+    The recheck before a card is shown and again on Install: a recommendation withdrawn or
+    moved to another version, an archived skill or an install made meanwhile all answer False.
+    """
+    if not isinstance(detail, Mapping):
+        return False
+    skill = detail.get("skill")
+    if not isinstance(skill, Mapping) or skill.get("id") != skill_id:
+        return False
+    item = _candidate({**skill, "installation_status": detail.get("installation_status")})
+    return item is not None and item["version"] == version
+
+
 def install_lines(candidates: list[Mapping[str, Any]]) -> list[str]:
     """The prompt lines for the pool: slug, recommended version, clipped description. No ids."""
     return [
