@@ -145,7 +145,9 @@ active skills whose local status is `not_installed` (installed, removed on purpo
 local skill of the same name and an unreadable status stay out), not chosen Never, this
 recommended version not yet judged, and not declared for another platform in the
 recorded manifest (a hint; the install review gates). Most recently recommended first,
-then most installed, at most eight. Empty before enrollment and on any Wisdom failure.
+then most installed. Each check carries at most eight of them to the fork, after the
+entries this session already judged are removed, so a skill ranked past the cap is
+reached on a later check. Empty before enrollment and on any Wisdom failure.
 
 The pool reaches the fork as one prompt section (slug, recommended version, clipped
 description; never ids, hashes or session content) and the fork may call
