@@ -13,6 +13,7 @@ from test_contribution_review import reviewer
 from test_direct_services import Account, Capability, Identity
 from test_publication import RecordingPublicationClient
 from hermes_wisdom_plugin.errors import WisdomAuthError
+from hermes_wisdom_plugin import listing_cache, runtime
 from hermes_wisdom_plugin.contract import org_directory_name
 from hermes_wisdom_plugin.commands import parse_slash, run_slash
 from hermes_wisdom_plugin.runtime import InvocationService
@@ -86,6 +87,103 @@ def test_catalog_browse_renders_owner_local_managed_install_status(tmp_path, mon
         "installed_version": 1, "latest_version": 2,
     }
     assert "| `" in rendered and "| v2 | v1 (update to v2) |" in rendered
+
+
+def _browse_service(tmp_path, monkeypatch, calls, *, profile_name="fixture",  # pylint: disable=too-many-arguments
+                    installation_id="install-1", base_url="https://gateway.example",
+                    organization_id="org-1", account_id="account-1"):
+    profile = (profile_name, tmp_path / profile_name)
+    root = tmp_path / f"runtime-state-{profile_name}-{installation_id}"
+    service = InvocationService(root, profile, state=JsonState(root))
+    owner = {
+        "profile_name": profile[0], "profile_home": str(profile[1]),
+        "account_id": account_id, "organization_id": organization_id,
+        "base_url": base_url, "installation_id": installation_id,
+    }
+    item = Model(value={"id": "skill-1", "slug": "incident-handoff", "latest_version": 2})
+    service.account = SimpleNamespace(
+        portal_base_url="https://portal.example", organization_id="org-1",
+    )
+    service.client = SimpleNamespace(
+        list_skills=lambda **kwargs: calls.append((profile_name, installation_id, kwargs)) or Model(
+            value={"skills": [item.value], "next_cursor": None}, skills=[item], next_cursor=None,
+        ),
+        skill=lambda _skill_id: None,
+        version=lambda _skill_id, _version: None,
+    )
+    monkeypatch.setattr(service, "require_setup", lambda: None)
+    monkeypatch.setattr(service, "_installation_owner", lambda: owner)
+    monkeypatch.setattr(service, "check_owner", lambda: owner)
+    monkeypatch.setattr("hermes_wisdom_plugin.runtime.current_profile", lambda: profile)
+    return service
+
+
+def test_unfiltered_catalog_walks_are_shared_per_owner_binding_for_sixty_seconds(
+    tmp_path, monkeypatch,
+):
+    """Two invocations (two services, as the Desktop routes build them) share one walk;
+    a Gateway write or another binding (profile, enrollment) walks again."""
+    calls = []
+
+    first = _browse_service(tmp_path, monkeypatch, calls).search_skills()
+    second = _browse_service(tmp_path, monkeypatch, calls).search_skills()
+    assert first == second
+    assert [call[2] for call in calls] == [{"cursor": None, "limit": 100, "q": None}]
+
+    _browse_service(tmp_path, monkeypatch, calls, profile_name="other").search_skills()
+    _browse_service(tmp_path, monkeypatch, calls, installation_id="install-2").search_skills()
+    assert [(call[0], call[1]) for call in calls] == [
+        ("fixture", "install-1"), ("other", "install-1"), ("fixture", "install-2"),
+    ]
+
+    listing_cache.invalidate()  # what every Gateway write does (test_listing_cache_invalidation)
+    _browse_service(tmp_path, monkeypatch, calls).search_skills()
+    assert len(calls) == 4
+
+    _browse_service(tmp_path, monkeypatch, calls).search_skills("incident")
+    assert calls[-1][2] == {"cursor": None, "limit": 100, "q": "incident"}
+
+
+@pytest.mark.parametrize(
+    "other_binding",
+    [
+        {"base_url": "https://other-gateway.example"},
+        {"organization_id": "org-2"},
+        {"account_id": "account-2"},
+    ],
+    ids=["gateway", "organization", "account"],
+)
+def test_a_different_gateway_organization_or_account_never_reads_another_bindings_rows(
+    tmp_path, monkeypatch, other_binding,
+):
+    """The owner record's Gateway, organization and account are each part of the key:
+    a reader bound differently in any one of them walks its own listing."""
+    calls = []
+
+    _browse_service(tmp_path, monkeypatch, calls).search_skills()
+    _browse_service(tmp_path, monkeypatch, calls).search_skills()
+    assert len(calls) == 1
+
+    _browse_service(tmp_path, monkeypatch, calls, **other_binding).search_skills()
+    assert len(calls) == 2
+    _browse_service(tmp_path, monkeypatch, calls, **other_binding).search_skills()
+    _browse_service(tmp_path, monkeypatch, calls).search_skills()
+    assert len(calls) == 2  # both bindings now served from their own entry
+
+
+def test_catalog_listing_cache_ttl_is_sixty_seconds(tmp_path, monkeypatch):
+    clock = {"now": 0.0}
+    monkeypatch.setattr(listing_cache.SHARED, "_clock", lambda: clock["now"])
+    calls = []
+    assert runtime.LISTING_CACHE_TTL_SECONDS == 60
+
+    _browse_service(tmp_path, monkeypatch, calls).search_skills()
+    clock["now"] = 59.0
+    _browse_service(tmp_path, monkeypatch, calls).search_skills()
+    assert len(calls) == 1
+    clock["now"] = 61.0
+    _browse_service(tmp_path, monkeypatch, calls).search_skills()
+    assert len(calls) == 2
 
 
 def test_probe_and_exact_detail_read_the_gateway_without_status_scans(tmp_path, monkeypatch):
