@@ -100,7 +100,11 @@ def build(ctx: Any, runtime: Any, profile: tuple[str, Path],
             runtime._close_service(service)  # pylint: disable=protected-access
 
     return AutoSuggest(
-        store=store, install_store=install_store, install_pool=install_pool,
+        store=store, install_store=install_store,
+        # The pool is read only when the install tool is registered (``__init__``: a host
+        # that forks and registered the auxiliary task). Otherwise the fork would name a
+        # tool the plugin does not own, and core refuses such a fork.
+        install_pool=install_pool if fork_task is not None else None,
         side_question=_method(ctx, "side_question"), has_capability=ctx.has_capability,
         fork_session=_method(ctx, "fork_session"), fork_task=fork_task,
         plugin_id=str(getattr(runtime, "plugin_id", "") or "collective-wisdom"),

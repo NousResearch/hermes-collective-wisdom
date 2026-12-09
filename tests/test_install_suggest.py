@@ -20,7 +20,7 @@ from test_auto_suggest_fork import ORIGIN, _Host, _learn, _turn
 from test_runtime_composition import Model
 
 from hermes_wisdom_plugin import auto_suggest_host, listing_cache
-from hermes_wisdom_plugin.auto_suggest import TOOL, SuggestionStore
+from hermes_wisdom_plugin.auto_suggest import FORK_TASK, TOOL, SuggestionStore
 from hermes_wisdom_plugin.client import SkillList, SkillSummary
 from hermes_wisdom_plugin.contract import org_directory_name
 from hermes_wisdom_plugin.errors import WisdomNotFound, WisdomValidationError
@@ -513,7 +513,8 @@ class _RealHost:
     def build(self, settings=None):
         values = {INSTALL_SETTING: True, **(settings or {})}
         return auto_suggest_host.build(self.ctx, self.host, self.profile,
-                                       lambda key, default: values.get(key, default))
+                                       lambda key, default: values.get(key, default),
+                                       fork_task=FORK_TASK)
 
 
 def _real_rows(tmp_path):
@@ -605,5 +606,14 @@ def test_the_host_pool_is_empty_before_enrollment(tmp_path, monkeypatch):
                            native=SimpleNamespace(auto_suggest_available=lambda _p: False,
                                                   present_auto_suggest=lambda *_a: None))
     controller = auto_suggest_host.build(ctx, host, profile, lambda key, default: (
-        True if key == INSTALL_SETTING else default))
+        True if key == INSTALL_SETTING else default), fork_task=FORK_TASK)
     assert controller.install_pool() == []
+
+
+def test_the_pool_is_wired_only_with_the_fork_task(tmp_path, monkeypatch):
+    """S2: no auxiliary task, no install tool (``__init__``), so no pool either."""
+    rows, _target = _real_rows(tmp_path)
+    real = _RealHost(tmp_path, monkeypatch, rows)
+    controller = auto_suggest_host.build(real.ctx, real.host, real.profile,
+                                         lambda key, default: True, fork_task=None)
+    assert controller.install_pool is None and not controller._installs_on()
