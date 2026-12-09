@@ -11,6 +11,7 @@ holds the fork's install tool contract. Nothing here reads the network or the se
 from __future__ import annotations
 
 import platform
+import shlex
 from typing import Any, Callable, Mapping
 
 from .compatibility import _normalized_os
@@ -21,6 +22,12 @@ INSTALL_SETTING = "install_suggest"
 INSTALL_DAILY_LIMIT_SETTING = "install_suggest_daily_limit"
 INSTALL_STATE_KEY = "wisdom-install-suggest"
 INSTALL_POOL_LIMIT = 8
+# The Desktop transcript directive the install card is rendered from (beside ``wisdom-share``).
+INSTALL_DESKTOP_DIRECTIVE = "wisdom-install"
+# ``/wisdom suggestions dismiss|never|allow install:<slug>``: the kind is explicit because a team
+# slug and a local skill name can collide.
+INSTALL_PREFIX = "install:"
+INSTALL_KIND = "install"
 # The pool's freshness bound on the shared listing cache (``listing_cache``): one Gateway walk
 # per quarter hour per owner binding at most, however many due turns there are. The Wisdom
 # tab keeps its own, shorter bound on the same stored walk.
@@ -158,3 +165,64 @@ def install_lines(candidates: list[Mapping[str, Any]]) -> list[str]:
         f"{clean_text(item.get('description'), _DESCRIPTION_LIMIT) or '(no description)'}"
         for item in candidates
     ]
+
+
+# The card's words, shared by every surface --------------------------------------------------------
+
+def install_reference(suggestion: Mapping[str, Any]) -> str:
+    """The exact ``<skill id>@v<version>`` the install review opens for this suggestion."""
+    return f"{clean_text(suggestion.get('skill_id'), 512)}@v{int(suggestion.get('version') or 0)}"
+
+
+def install_card_title(suggestion: Mapping[str, Any]) -> str:
+    """\"Your team recommends <slug>\": the recommender's name is not on the listing (Q1)."""
+    return f"Your team recommends {clean_text(suggestion.get('skill'), _NAME_LIMIT)}"
+
+
+def install_local_card(suggestion: Mapping[str, Any], profile: str = "default") -> str:
+    """The text form of the install card for the CLI, TUI and Desktop."""
+    from .share_suggest import hermes_command  # pylint: disable=import-outside-toplevel
+
+    slug = clean_text(suggestion.get("skill"), _NAME_LIMIT)
+    quoted = shlex.quote(INSTALL_PREFIX + slug)
+    lines = [f"Collective Wisdom: {install_card_title(suggestion)}. Install it?"]
+    if suggestion.get("description"):
+        lines.append(clean_text(suggestion["description"]))
+    if suggestion.get("reason"):
+        lines.append(f"Hermes's reason: {clean_text(suggestion['reason'], _REASON_LIMIT)}")
+    lines.extend((
+        "", "Choose one:",
+        f"  Install: run `{hermes_command(profile)} wisdom install "
+        f"{shlex.quote(install_reference(suggestion))}` in your terminal (the review shows the "
+        "files and findings before anything is installed)",
+        f"  Not now: /wisdom suggestions dismiss {quoted}",
+        f"  Don't suggest this skill again: /wisdom suggestions never {quoted}",
+    ))
+    return "\n".join(lines)
+
+
+def install_chat_card_line(suggestion: Mapping[str, Any]) -> str:
+    """The text core records for a native Slack/Telegram install card."""
+    return f"{install_card_title(suggestion)}. Install it?"
+
+
+def install_approval_prompt(slug: str) -> str:
+    """The injected user turn on hosts without cards: ask for the card, never for an install."""
+    return (
+        f'Collective Wisdom: my team recommends the skill "{slug}" and it may fit what I am '
+        f'doing. Call the {INSTALL_TOOL} tool with skill "{slug}" so I can choose. Don\'t install, '
+        "download or change anything yourself. After the tool returns, reply with one short "
+        "sentence."
+    )
+
+
+def install_desktop_directive(suggestion_id: str) -> str:
+    """The transcript line the Desktop plugin renders as this install suggestion's card."""
+    return f'::{INSTALL_DESKTOP_DIRECTIVE}{{id="{suggestion_id}"}}'
+
+
+def split_install_target(skill: str) -> tuple[bool, str]:
+    """``install:<slug>`` -> (True, slug); anything else -> (False, skill)."""
+    if skill.casefold().startswith(INSTALL_PREFIX):
+        return True, skill[len(INSTALL_PREFIX):]
+    return False, skill

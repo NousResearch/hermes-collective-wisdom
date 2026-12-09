@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 from installed_test_support import JsonState
 from test_auto_suggest import DUE
-from test_auto_suggest_fork import ORIGIN, _Host, _learn, _turn
+from test_auto_suggest_fork import ORIGIN, _Host, _learn, _turn, approval_prompt
 from test_runtime_composition import Model
 
 from hermes_wisdom_plugin import auto_suggest_host, listing_cache
@@ -26,7 +26,8 @@ from hermes_wisdom_plugin.contract import org_directory_name
 from hermes_wisdom_plugin.errors import WisdomNotFound, WisdomValidationError
 from hermes_wisdom_plugin.install_suggest import (
     INSTALL_LISTING_TTL_SECONDS, INSTALL_POOL_LIMIT, INSTALL_SETTING, INSTALL_STATE_KEY,
-    INSTALL_TOOL, INSTALL_TOOL_SCHEMA, install_candidates, install_lines,
+    INSTALL_TOOL, INSTALL_TOOL_SCHEMA, install_approval_prompt, install_candidates,
+    install_lines,
 )
 from hermes_wisdom_plugin.runtime import InvocationService
 
@@ -250,14 +251,15 @@ def test_the_forks_install_call_records_exactly_one_suggestion(tmp_path):
     [row] = host.install_store.snapshot()["pending"].values()
     assert (row["skill"], row["skill_id"], row["version"]) == ("incident-handoff", "skill-1", 2)
     assert row["reason"] == "You were writing a handoff." and row["session_id"] == "s1"
-    assert row["route"]["platform"] == "cli" and row["state"] == "recorded"
+    assert row["route"]["platform"] == "cli" and row["state"] == "pending"
     assert row["description"] == "Summarize an incident for the handoff."
-    assert not host.install_store.seen("skill-1", "2"), "remembered once the card is shown"
     assert _install_events(host) == [
         ("candidate", "incident-handoff"), ("asked", "incident-handoff"),
-        ("verdict", "incident-handoff"), ("recorded", "incident-handoff"),
+        ("verdict", "incident-handoff"), ("injected", "incident-handoff"),
     ]
-    assert not host.injected, "nothing is shown yet: slice 1 records"
+    # A host without cards: one injected turn asks the model to show the card.
+    assert host.injected == [(install_approval_prompt("incident-handoff"), "user", {})]
+    assert host.install_store.snapshot()["day"]["shown"] == 1
 
 
 def test_the_share_path_is_unchanged_by_an_install_suggestion(tmp_path):
@@ -267,7 +269,9 @@ def test_the_share_path_is_unchanged_by_an_install_suggestion(tmp_path):
     _turn(controller, signals=DUE)
     assert host.fork_results[0]["status"] == "suggested"
     assert host.install_results[0]["status"] == "suggested"
-    assert len(host.injected) == 1, "the share suggestion is still delivered"
+    assert [content for content, _role, _target in host.injected] == [
+        approval_prompt("incident"), install_approval_prompt("incident-handoff"),
+    ], "the share suggestion is still delivered first, then the install suggestion"
     assert len(host.store.snapshot()["pending"]) == 1
     assert len(host.install_store.snapshot()["pending"]) == 1
 

@@ -98,8 +98,10 @@ def build(ctx: Any, runtime: Any, profile: tuple[str, Path],
                 return []
             if service.binding() != owner:
                 return []
-            return install_candidates(rows, suppressed=install_store.suppressed,
-                                      seen=install_store.seen, local_os=local_os())
+            # The owner rides on each entry so the card can refuse another account later.
+            return [{**item, "owner": owner} for item in install_candidates(
+                rows, suppressed=install_store.suppressed, seen=install_store.seen,
+                local_os=local_os())]
         finally:
             runtime._close_service(service)  # pylint: disable=protected-access
 
@@ -132,5 +134,6 @@ def build(ctx: Any, runtime: Any, profile: tuple[str, Path],
         candidate=candidate, session=host_session,
         native_available=runtime.native.auto_suggest_available,
         present=runtime.native.present_auto_suggest,
+        present_install=getattr(runtime.native, "present_install_suggest", None),
         profile=profile[0], profile_current=lambda: _runtime.current_profile() == profile,
     )
