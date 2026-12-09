@@ -238,7 +238,7 @@ def test_the_forks_install_call_records_exactly_one_suggestion(tmp_path):
     assert row["reason"] == "You were writing a handoff." and row["session_id"] == "s1"
     assert row["route"]["platform"] == "cli" and row["state"] == "recorded"
     assert row["description"] == "Summarize an incident for the handoff."
-    assert host.install_store.seen("skill-1", "2")
+    assert not host.install_store.seen("skill-1", "2"), "remembered once the card is shown"
     assert _install_events(host) == [
         ("candidate", "incident-handoff"), ("asked", "incident-handoff"),
         ("verdict", "incident-handoff"), ("recorded", "incident-handoff"),
@@ -300,16 +300,69 @@ def test_live_agent_and_other_plugins_cannot_suggest_an_install(tmp_path):
     assert host.install_store.snapshot()["pending"] == {}
 
 
-def test_a_finished_fork_that_picks_nothing_marks_the_pool_judged(tmp_path):
+def test_a_finished_fork_that_picks_nothing_leaves_the_pool_for_later_sessions(tmp_path):
+    """B1: "no fit" is a property of this session's work, not of the skill. Nothing durable
+    is written for an unpicked entry; the next session may be the work it fits."""
     host = _InstallHost(tmp_path)
     host.fork_script = []
     host.install_script = []
     controller = host.build()
     _learn(controller)
     _turn(controller, signals=DUE)
-    assert host.install_store.seen("skill-1", "2")
+    assert not host.install_store.seen("skill-1", "2")
+    assert host.install_store.state.get(INSTALL_STATE_KEY)["seen"] == {}
     assert _install_events(host)[-1] == ("verdict", "incident-handoff")
     assert host.install_store.snapshot()["pending"] == {}
+    # Another session of this profile is asked about the same recommended version again.
+    controller.on_llm_call(session_id="s2", side_question_token="tok2", platform="cli",
+                           review_signals=DUE)
+    assert len(host.forks) == 2 and host.forks[1]["tools"] == (TOOL, INSTALL_TOOL)
+    assert "- incident-handoff (v2)" in host.forks[1]["prompt"]
+
+
+def test_one_session_never_re_asks_about_the_same_recommended_version(tmp_path):
+    """B1's cost bound: the judged set is per session, in memory."""
+    host = _InstallHost(tmp_path)
+    host.fork_script = []
+    host.install_script = []
+    controller = host.build()
+    _turn(controller, signals=DUE)
+    assert len(host.forks) == 1 and host.pool_reads == 1
+    _turn(controller, signals=DUE)
+    assert len(host.forks) == 1, "the pool holds nothing this session has not judged"
+    host.pool.append(_pool([_row("skill-2", "release-notes")])[0])
+    _turn(controller, signals=DUE)
+    assert len(host.forks) == 2
+    assert "- release-notes (v2)" in host.forks[1]["prompt"]
+    assert "incident-handoff" not in host.forks[1]["prompt"]
+
+
+def test_a_pick_that_is_never_shown_is_not_marked_judged(tmp_path):
+    host = _InstallHost(tmp_path)
+    host.fork_script = []
+    controller = host.build()
+    _learn(controller)
+    _turn(controller, signals=DUE)
+    assert host.install_results[0]["status"] == "suggested"
+    assert not host.install_store.seen("skill-1", "2"), "only a shown card is remembered"
+
+
+def test_the_install_day_is_checked_before_a_fork_with_no_share_candidates(tmp_path):
+    host = _InstallHost(tmp_path)
+    host.fork_script = []
+    host.install_script = []
+    assert host.install_store.reserve_today(1) is not None  # Today's install card is spent.
+    controller = host.build()
+    _turn(controller, signals=DUE)
+    assert not host.forks and host.pool_reads == 0, "no fork, no listing read"
+    _learn(controller)
+    _turn(controller, signals=DUE)
+    assert len(host.forks) == 1 and host.pool_reads == 0
+    assert host.forks[0]["tools"] == (TOOL,), "share alone: the pool is not judged today"
+    host.settings["install_suggest_daily_limit"] = 2
+    _turn(controller, signals=DUE)
+    assert len(host.forks) == 2 and host.pool_reads == 1
+    assert host.forks[1]["tools"] == (TOOL, INSTALL_TOOL)
 
 
 @pytest.mark.parametrize("outcome", ["cancelled", "timeout"])

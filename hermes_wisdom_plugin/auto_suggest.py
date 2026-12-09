@@ -39,7 +39,10 @@ the plugin starts unloading, no suggestion turn starts.
 Install suggestions (``install_suggest``, opt-in while their card is unbuilt): the same fork
 also sees the organization's Recommended team skills that are not installed here and may call
 ``wisdom_install_suggestion`` once for one of them. That pick is recorded in a separate log
-(``INSTALL_STATE_KEY``); nothing is shown yet. The side question has no install path.
+(``INSTALL_STATE_KEY``); nothing is shown yet. The side question has no install path. Durable
+memory for installs holds only what was shown and what the owner decided (Not now, Never):
+an entry the fork did not pick is judged for that session only (in memory), and the install
+daily limit is checked before a fork is started for the pool.
 """
 # pylint: disable=too-many-lines
 
@@ -64,7 +67,8 @@ from .card_delivery import REFUSED as CARD_REFUSED
 from .card_delivery import CardPoster
 from .delivery_fence import DeliveryFence
 from .install_suggest import (
-    INSTALL_SETTING, INSTALL_STATE_KEY, INSTALL_TOOL, install_lines, suggestion_tool_parameters,
+    INSTALL_DAILY_LIMIT_SETTING, INSTALL_SETTING, INSTALL_STATE_KEY, INSTALL_TOOL, install_lines,
+    suggestion_tool_parameters,
 )
 from .session_fork import REFUSED, ForkRunner
 from .setup_lock import managed_operation_guard
@@ -647,7 +651,12 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
         return None
 
     def _session_state(self, session_id: str) -> dict[str, Any]:
-        state = self._sessions.pop(session_id, None) or {"tools": 0, "candidates": {}}
+        # ``judged``: the recommended (skill id, version) pairs a finished fork of this session
+        # did not pick. In memory only: "no fit" is about this session's work, not the skill,
+        # so another session of this profile is asked again (durable memory holds only what
+        # was shown and what the owner decided).
+        state = self._sessions.pop(session_id, None) or {"tools": 0, "candidates": {},
+                                                          "judged": set()}
         self._sessions[session_id] = state
         while len(self._sessions) > _MAX_SESSIONS:
             self._sessions.popitem(last=False)
@@ -684,7 +693,10 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
         if (not isinstance(token, str) or not token or not session_id or self._closed
                 or not self.profile_current()):
             return
-        installs_on = self._installs_on()
+        # The install day is checked here, before any fork: a closed day means the pool is
+        # neither read nor judged, and the pool alone cannot start a check.
+        installs_on = self._installs_on() and self.install_store.day_open(
+            self._daily_limit(INSTALL_DAILY_LIMIT_SETTING))
         with self._lock:
             state = self._sessions.get(session_id)
             if state is None and installs_on:
@@ -713,8 +725,12 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
             logger.info("Collective Wisdom suggestion check started (%s, %d skill(s)%s)",
                         mode, len(candidates), ", with the recommended pool" if installs_on
                         and mode == "fork" else "")
-            check = self._fork_check if mode == "fork" else self._check
-            self.start(lambda: check(token, session_id, route, candidates))
+            if mode == "fork":
+                installs = installs_on
+                self.start(lambda: self._fork_check(token, session_id, route, candidates,
+                                                    installs=installs))
+            else:
+                self.start(lambda: self._check(token, session_id, route, candidates))
         except Exception:  # pylint: disable=broad-exception-caught
             self._release()
             logger.warning("Collective Wisdom suggestion check could not start", exc_info=True)
@@ -752,8 +768,9 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
         with self._lock:
             self._busy = False
 
-    def _daily_limit(self) -> int:
-        raw = self.setting(DAILY_LIMIT_SETTING, DEFAULT_DAILY_LIMIT)
+    def _daily_limit(self, key: str = DAILY_LIMIT_SETTING) -> int:
+        """The share (default) or install daily limit; an unreadable value is the default."""
+        raw = self.setting(key, DEFAULT_DAILY_LIMIT)
         if isinstance(raw, bool):
             return DEFAULT_DAILY_LIMIT
         try:
@@ -858,19 +875,20 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
 
     # Background fork -----------------------------------------------------------------------
     def _fork_check(self, token: str, session_id: str, route: dict[str, Any],
-                    candidates: dict[str, str]) -> None:
+                    candidates: dict[str, str], *, installs: bool = False) -> None:
         """Fork the session agent over the viable candidates and the org-recommended pool; it may
-        suggest one skill to share and one team skill to install."""
+        suggest one skill to share and one team skill to install (``installs``: the pool is
+        read and judged on this check)."""
         offer: dict[str, Any] | None = None
         try:
             offered = self._viable(session_id, candidates, limit=FORK_CANDIDATES)
-            installs = self._install_candidates()
-            if not offered and not installs:
+            pool = self._install_candidates(session_id) if installs else []
+            if not offered and not pool:
                 return
-            offer = self._open_offer(session_id, route, offered, installs)
+            offer = self._open_offer(session_id, route, offered, pool)
             with self._lock:
                 self._offer = offer  # Before the fork starts: it may call the tool at once.
-            outcome = self._run_fork(token, offered, installs)
+            outcome = self._run_fork(token, offered, pool)
             self._settle(offer, outcome)
             self._deliver_picks(offer, session_id, route)
             if outcome == REFUSED and self._side_question_ready() and not self._closed:
@@ -927,8 +945,9 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
             self._record_install(offer["installs"][install_suggested],
                                  str(offer.get("install_reason") or ""), session_id, route)
 
-    def _install_candidates(self) -> list[dict[str, Any]]:
-        """The org-recommended pool for this check, or nothing when off or unreadable."""
+    def _install_candidates(self, session_id: str) -> list[dict[str, Any]]:
+        """The org-recommended pool for this check, less what this session already judged, or
+        nothing when off or unreadable."""
         if not self._installs_on() or self.install_pool is None:
             return []
         try:
@@ -937,8 +956,12 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
             logger.info("Collective Wisdom: the recommended pool could not be read; "
                         "no install suggestion this check", exc_info=True)
             return []
+        with self._lock:
+            state = self._sessions.get(session_id)
+            judged = set(state["judged"]) if state is not None else set()
         return [dict(item) for item in pool if isinstance(item, Mapping)
-                and isinstance(item.get("skill_id"), str) and isinstance(item.get("slug"), str)]
+                and isinstance(item.get("skill_id"), str) and isinstance(item.get("slug"), str)
+                and (item["skill_id"], str(item.get("version"))) not in judged]
 
     def _run_fork(self, token: str, offered: list[dict[str, Any]],
                   installs: list[dict[str, Any]] | None = None) -> str:
@@ -994,15 +1017,19 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
                     pending = self._session_state(offer["session_id"])["candidates"]
                     if pending.get(name) not in _CREATED:
                         pending[name] = item["action"]
-        # The pool is re-read on every check, so an unjudged entry simply stays a candidate.
+        # Unpicked pool entries are judged for this session only (in memory); the pool is
+        # re-read on every check, so an unjudged entry simply stays a candidate.
         for slug, item in (offer.get("installs") or {}).items():
             if slug == install_suggested:
                 continue
-            if outcome == "ok":
-                self.install_store.mark_seen(item["skill_id"], str(item["version"]), "asked")
-                self.install_store.record("verdict", slug, install=False, via="fork")
-            else:
+            if outcome != "ok":
                 self.install_store.record("not_asked", slug, why=outcome)
+                continue
+            self.install_store.record("verdict", slug, install=False, via="fork")
+            with self._lock:
+                if not self._closed:
+                    self._session_state(offer["session_id"])["judged"].add(
+                        (item["skill_id"], str(item["version"])))
 
     def _candidate_current(self, chosen: dict[str, Any]) -> bool:
         """Revalidate account and exact bytes after the model returns, before rendering."""
@@ -1246,7 +1273,7 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
                                       "team skills it listed, once.")
             offer["install_suggested"] = skill
             offer["install_reason"] = reason
-        self.install_store.mark_seen(item["skill_id"], str(item["version"]), "asked")
+        # Not marked judged here: only a shown card is remembered (see _deliver_picks).
         self.install_store.record("verdict", skill, install=True, reason=reason or None,
                                   via="fork", skill_id=item["skill_id"], version=item["version"])
         return json.dumps({
