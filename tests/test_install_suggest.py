@@ -465,7 +465,7 @@ def test_one_session_never_re_asks_about_the_same_recommended_version(tmp_path):
     assert "incident-handoff" not in host.forks[1]["prompt"]
 
 
-class _PoolRuntime:
+class _PoolRuntime:  # pylint: disable=too-few-public-methods
     """A runtime whose service answers one scripted listing for the host's own pool reader."""
 
     def __init__(self, rows):

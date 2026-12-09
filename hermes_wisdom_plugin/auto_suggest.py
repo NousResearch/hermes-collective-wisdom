@@ -70,9 +70,9 @@ from .card_delivery import CardPoster
 from .delivery_fence import DeliveryFence
 from .install_suggest import (
     INSTALL_DAILY_LIMIT_SETTING, INSTALL_DESKTOP_DIRECTIVE, INSTALL_KIND, INSTALL_POOL_LIMIT,
-    INSTALL_PREFIX, INSTALL_STATE_KEY, INSTALL_TOOL, card_body, install_approval_prompt, install_chat_card_line,
-    install_desktop_directive, install_lines, install_local_card, installs_enabled,
-    split_install_target, suggestion_tool_parameters,
+    INSTALL_PREFIX, INSTALL_STATE_KEY, INSTALL_TOOL, card_body, install_approval_prompt,
+    install_chat_card_line, install_desktop_directive, install_lines, install_local_card,
+    installs_enabled, split_install_target, suggestion_tool_parameters,
 )
 from .session_fork import REFUSED, ForkRunner
 from .setup_lock import managed_operation_guard
@@ -1032,6 +1032,16 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
                         exc_info=True)
             return False
 
+    def _drop_pick(self, chosen: Mapping[str, Any], session_id: str) -> None:
+        """A pick the reread dropped: logged, and judged for this session (in memory) so the
+        session does not fork and reread it again on every due turn. Nothing durable."""
+        skill_id, version = chosen["skill_id"], int(chosen["version"])
+        self.install_store.record("not_shown", chosen["slug"], skill_id=skill_id,
+                                  version=version, why="not_recommended")
+        with self._lock:
+            if not self._closed:
+                self._session_state(session_id)["judged"].add((skill_id, str(version)))
+
     def _deliver_install(self, chosen: dict[str, Any], reason: str, session_id: str,
                          route: dict[str, Any]) -> bool:
         """Show the fork's one install suggestion as a card, the way ``_deliver`` shows a share.
@@ -1046,11 +1056,7 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
         if self._closed:
             return False
         if not self._install_still_recommended(chosen):
-            self.install_store.record("not_shown", slug, skill_id=skill_id, version=version,
-                                      why="not_recommended")
-            with self._lock:  # Judged for this session: no fork and reread per due turn.
-                if not self._closed:
-                    self._session_state(session_id)["judged"].add((skill_id, str(version)))
+            self._drop_pick(chosen, session_id)
             return False
         reserved_day = self.install_store.reserve_today(
             self._daily_limit(INSTALL_DAILY_LIMIT_SETTING))
