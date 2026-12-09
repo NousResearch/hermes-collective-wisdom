@@ -70,10 +70,12 @@ def _install_pool(runtime: Any,
                 return []
             if service.binding() != owner:
                 return []
-            # The owner rides on each entry so the card can refuse another account later.
+            # The owner rides on each entry so the card can refuse another account later. The
+            # whole filtered list comes out: the controller caps it after removing what the
+            # session already judged, so a skill ranked past the cap is reached on a later turn.
             return [{**item, "owner": owner} for item in install_candidates(
                 rows, suppressed=install_store.suppressed, seen=install_store.seen,
-                local_os=local_os())]
+                local_os=local_os(), limit=len(rows) if isinstance(rows, list) else 0)]
         finally:
             runtime._close_service(service)  # pylint: disable=protected-access
     return install_pool

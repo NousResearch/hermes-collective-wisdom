@@ -69,8 +69,8 @@ from .card_delivery import REFUSED as CARD_REFUSED
 from .card_delivery import CardPoster
 from .delivery_fence import DeliveryFence
 from .install_suggest import (
-    INSTALL_DAILY_LIMIT_SETTING, INSTALL_DESKTOP_DIRECTIVE, INSTALL_KIND, INSTALL_STATE_KEY,
-    INSTALL_PREFIX, INSTALL_TOOL, card_body, install_approval_prompt, install_chat_card_line,
+    INSTALL_DAILY_LIMIT_SETTING, INSTALL_DESKTOP_DIRECTIVE, INSTALL_KIND, INSTALL_POOL_LIMIT,
+    INSTALL_PREFIX, INSTALL_STATE_KEY, INSTALL_TOOL, card_body, install_approval_prompt, install_chat_card_line,
     install_desktop_directive, install_lines, install_local_card, installs_enabled,
     split_install_target, suggestion_tool_parameters,
 )
@@ -980,8 +980,10 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
                                   str(offer.get("install_reason") or ""), session_id, route)
 
     def _install_candidates(self, session_id: str) -> list[dict[str, Any]]:
-        """The org-recommended pool for this check, less what this session already judged, or
-        nothing when off or unreadable."""
+        """The org-recommended pool for this check: the host's ranked list less what this
+        session already judged, then the first ``INSTALL_POOL_LIMIT`` (so a skill ranked past
+        the cap is offered once the ones ahead of it were judged), or nothing when off or
+        unreadable."""
         if not self._installs_on() or self.install_pool is None:
             return []
         try:
@@ -995,7 +997,8 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
             judged = set(state["judged"]) if state is not None else set()
         return [dict(item) for item in pool if isinstance(item, Mapping)
                 and isinstance(item.get("skill_id"), str) and isinstance(item.get("slug"), str)
-                and (item["skill_id"], str(item.get("version"))) not in judged]
+                and (item["skill_id"], str(item.get("version"))) not in judged
+                ][:INSTALL_POOL_LIMIT]
 
     def _run_fork(self, token: str, offered: list[dict[str, Any]],
                   installs: list[dict[str, Any]] | None = None) -> str:

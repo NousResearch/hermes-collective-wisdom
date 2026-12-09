@@ -465,6 +465,52 @@ def test_one_session_never_re_asks_about_the_same_recommended_version(tmp_path):
     assert "incident-handoff" not in host.forks[1]["prompt"]
 
 
+class _PoolRuntime:
+    """A runtime whose service answers one scripted listing for the host's own pool reader."""
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    def _service(self):
+        rows = self.rows
+        return SimpleNamespace(binding=lambda: {"account_id": "a-1"},
+                               search_skills=lambda *, listing_ttl: list(rows))
+
+    def _close_service(self, _service):
+        return None
+
+
+def _offered_slugs(fork):
+    return sorted(line.split(" ")[1] for line in fork["prompt"].splitlines()
+                  if line.startswith("- team-skill-"))
+
+
+def test_every_recommended_skill_is_offered_over_a_sessions_due_turns(tmp_path):
+    """B1 (round 2): the cap is applied after the per-session judged filter, so with 20
+    recommended skills and forks that pick nothing every skill is offered over a session's due
+    turns, while the prompt never carries more than ``INSTALL_POOL_LIMIT`` lines."""
+    host = _InstallHost(tmp_path)
+    host.fork_script = []
+    host.install_script = []  # The fork finishes ok and picks nothing.
+    rows = [_row(f"skill-{index:02d}", f"team-skill-{index:02d}", install_count=100 - index,
+                 recommendation={**RECOMMENDED, "set_at": "2026-12-01T00:00:00Z"})
+            for index in range(20)]
+    controller = host.build(install_pool=auto_suggest_host._install_pool(
+        _PoolRuntime(rows), host.install_store))  # The production wiring of the cap.
+    offered = []
+    for session in ("s1", "s1", "s1", "s2", "s2", "s3"):
+        before = len(host.forks)
+        controller.on_llm_call(session_id=session, side_question_token="tok", platform="cli",
+                               review_signals=DUE)
+        offered.append([slug for fork in host.forks[before:] for slug in _offered_slugs(fork)])
+    assert [len(slugs) for slugs in offered] == [8, 8, 4, 8, 8, 8]
+    assert INSTALL_POOL_LIMIT == 8
+    assert max(len(_offered_slugs(fork)) for fork in host.forks) == INSTALL_POOL_LIMIT
+    assert sorted(offered[0] + offered[1] + offered[2]) == sorted(
+        f"team-skill-{index:02d}" for index in range(20)), "one session judges all twenty"
+    assert offered[0] == offered[3] == offered[5], "each new session starts from the top"
+
+
 def test_a_pick_that_is_never_shown_is_not_marked_judged(tmp_path):
     host = _InstallHost(tmp_path)
     host.fork_script = []
