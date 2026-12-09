@@ -5,10 +5,11 @@ inventories and superseded reliable-delivery designs are intentionally omitted.
 
 ## Release scope
 
-The current release is manual skill sharing: a person chooses to share a skill, and
-teammates choose to install it. `hermes_wisdom_plugin/release_scope.py` names the
-surfaces the plugin registers (`ACTIVE = AUTO_SUGGEST`: manual sharing plus
-automatic share suggestions).
+The current release is skill sharing with automatic share suggestions: Hermes may propose
+one of a person's own skills, that person chooses whether to share it, and teammates choose
+to install it. `hermes_wisdom_plugin/release_scope.py` names the surfaces the plugin
+registers (`ACTIVE = AUTO_SUGGEST`: manual sharing plus automatic share suggestions).
+Candidate-based recommendations and proactive notices stay dormant.
 
 Registered: `hermes wisdom` setup, status, catalog, `top`, `share-suggest`,
 `share` and its preparation, publication and recovery commands, installation,
@@ -82,7 +83,7 @@ supported.
   prompt-free `--yes --json` automation. Retained unfinished operations are not resent.
 - Private Slack/Telegram `/wisdom share <local-skill>` opens the same owner-bound
   preparation and review flow for non-CLI operators. It never publishes from the
-  command itself; the explicit native **Share My Skill** action remains required.
+  command itself. The explicit native **Share** action remains required.
 - `hermes wisdom top` and private `/wisdom top [page]` rank the owner's own local
   skills by Hermes-recorded usage (uses, edits, last used, name) and label skills
   already shared. Only the CLI, TUI, Desktop and private messaging chats are
@@ -112,7 +113,7 @@ setup approval cannot authorize a later effect.
 
 ## Best-effort proactive notices
 
-Not registered in the manual skill-sharing release. On supported private Desktop and messaging surfaces, an end-of-turn hook may perform
+Not registered in this release. On supported private Desktop and messaging surfaces, an end-of-turn hook may perform
 a bounded feed poll on each eligible turn and emit one deterministic human-facing notice.
 CLI/TUI instead append one candidate-only suggestion to the current answer after
 a verified skill load qualifies. This transform precedes final turn outcome: a
@@ -152,11 +153,15 @@ uncertain enrollment uses the retained installation identity, not a new identity
 when the release scope has `auto_suggest` and the host offers `ctx.fork_session`
 (Hermes with plugin session forks) or `ctx.side_question` (plugin side questions);
 otherwise nothing is registered and manual sharing is unchanged. Both methods are
-detected at register time. `plugin.yaml` declares
-`capabilities: [llm.session_fork, llm.side_question]`, so one consent prompt covers
-either path; Hermes releases without session forks ignore the unknown id. Hermes
-asks for the grants on install, enable and update (only when the declared set
-changed), on an interactive terminal only, and stores them as
+detected at register time. `plugin.yaml` declares four capabilities:
+`llm.session_fork`, `llm.side_question`, `conversation.cards` and `skills.catalog`, so one
+consent covers every path. Hermes releases that do not know an id ignore it with a warning.
+How the grants are collected depends on the host. A host with install-dialog capability
+approval lists the declarations in the Desktop install confirmation and grants the known ones
+together on Install, through the same writer the CLI uses, without per-capability choice. Other
+hosts ask on install, enable and update (only when the declared set changed), on an interactive
+terminal only, so a fresh Desktop install there grants nothing until
+`hermes plugins enable collective-wisdom` runs in a terminal. Grants are stored as
 `plugins.entries.<id>.granted_capabilities`. Core issues the `post_llm_call`
 `side_question_token` (it backs one side question or one fork) only to a loaded
 plugin that declares and was granted one of them, and never on unattended turns.
