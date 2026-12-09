@@ -185,11 +185,13 @@ def desktop_install_card(store: SuggestionStore, row: dict[str, Any]) -> dict[st
     """The card the Desktop chat shows for one install suggestion row.
 
     ``confirmed``: the Desktop plugin walks the install review in the card against
-    ``reference`` (`POST /install/review`, acknowledgements, `POST /install/confirm`).
+    ``reference`` (`POST /install/review`, acknowledgements, `POST /install/confirm`), inside
+    the card's bound (``expires_at``) and unless the owner chose Never meanwhile.
     ``installed``: the review was confirmed and applied.
     """
     name = _safe(clean_text(row.get("skill"), 64))
-    if row.get("state") == "confirmed":
+    if (row.get("state") == "confirmed" and row.get("expires_at", 0) > store.clock()
+            and not store.suppressed(str(row.get("skill_id") or ""))):
         return {"state": "confirmed", "kind": "install", "reference": install_reference(row),
                 "skill": name, "skill_id": str(row.get("skill_id") or ""),
                 "version": int(row.get("version") or 0),

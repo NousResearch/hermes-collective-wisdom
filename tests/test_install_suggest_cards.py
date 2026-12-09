@@ -350,6 +350,37 @@ def _reread(service, skill_id, version):
     return install_recommended(service.skill_detail(skill_id), skill_id, version)
 
 
+@pytest.mark.parametrize("why", ["expired", "never"])
+def test_a_confirmed_desktop_row_settles_after_expiry_or_never(tmp_path, why):
+    """S3 (round 2): a ``confirmed`` row handed out the review reference whatever
+    ``expires_at`` and the Never list said, and every render of that chat posted
+    ``/install/review`` again (the content request of SPEC 3.7 item 3). The restore of an open
+    review on reload stays; it is bounded like the pending card."""
+    now = [1_800_000_000.0]
+    service = _Service(tmp_path)
+    store = SuggestionStore(service._state, service.root, clock=lambda: now[0],
+                            key=INSTALL_STATE_KEY)
+    store.add_pending({
+        "id": "inst-0001", "kind": "install", "skill": "incident-handoff", "skill_id": "skill-1",
+        "version": 2, "reason": "fits", "description": "d", "session_id": SESSION,
+        "route": {"kind": "local", "native": False, "platform": "desktop", "session_key": KEY},
+        "state": "presented", "created_at": now[0], "expires_at": now[0] + CARD_TTL_SECONDS,
+    })
+    answered = desktop_install_answer(store, store.get("inst-0001"), "install", lambda _s, _v: True)
+    assert answered["state"] == "confirmed" and answered["reference"] == "skill-1@v2"
+    now[0] += 60
+    assert desktop_install_card(store, store.get("inst-0001"))["state"] == "confirmed", (
+        "a reload inside the bound restores the review")
+    if why == "expired":
+        now[0] += CARD_TTL_SECONDS
+    else:
+        store.set_suppressed("skill-1", True, source="cli", label="incident-handoff")
+    card = desktop_install_card(store, store.get("inst-0001"))
+    assert card["state"] == "settled" and "reference" not in card
+    if why == "never":
+        assert "won't suggest incident-handoff again" in card["summary"]
+
+
 def test_a_signed_out_reread_on_the_desktop_route_answers_401_and_keeps_the_card(tmp_path):
     service = _Service(tmp_path)
     store = _pending(service)
