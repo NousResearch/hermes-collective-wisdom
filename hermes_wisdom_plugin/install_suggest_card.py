@@ -204,6 +204,18 @@ def desktop_install_card(store: SuggestionStore, row: dict[str, Any]) -> dict[st
             **_view_json(install_suggest_view(record))}
 
 
+def _reread(store: SuggestionStore, suggestion_id: str, current: Callable[[str, int], bool],
+            skill_id: str, version: int) -> bool:
+    """Install's reread of the recommended row. A reread that raises (the Desktop API lets auth
+    errors and non-Wisdom errors through) puts the claimed row back so the card stays
+    answerable; the native card does the same through ``adopt_review``."""
+    try:
+        return current(skill_id, version) is True
+    except BaseException:
+        store.transition(suggestion_id, "preparing", "presented")
+        raise
+
+
 def desktop_install_answer(store: SuggestionStore, row: dict[str, Any], choice: str,
                            current: Callable[[str, int], bool]) -> dict[str, Any]:
     """Apply one owner choice from the Desktop install card exactly once.
@@ -237,7 +249,7 @@ def desktop_install_answer(store: SuggestionStore, row: dict[str, Any], choice: 
         store.dismiss(skill_id, str(version), source=DESKTOP_SOURCE, label=name)
     elif choice == "never":
         store.set_suppressed(skill_id, True, source=DESKTOP_SOURCE, label=name)
-    elif current(skill_id, version) is not True:
+    elif not _reread(store, suggestion_id, current, skill_id, version):
         store.transition(suggestion_id, "preparing", "closed", stale=True)
         store.record("not_installed", name, skill_id=skill_id, version=version,
                      why="not_recommended", source=DESKTOP_SOURCE)

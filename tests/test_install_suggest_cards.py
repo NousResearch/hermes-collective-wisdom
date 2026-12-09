@@ -34,10 +34,10 @@ from hermes_wisdom_plugin.auto_suggest import (
     CARD_TTL_SECONDS, PENDING_TTL_SECONDS, SuggestionStore, run_suggestions,
 )
 from hermes_wisdom_plugin.desktop_api import build_router
-from hermes_wisdom_plugin.errors import WisdomNotFound
+from hermes_wisdom_plugin.errors import WisdomAuthError, WisdomNotFound
 from hermes_wisdom_plugin.install_suggest import (
     INSTALL_DESKTOP_DIRECTIVE, INSTALL_STATE_KEY, install_approval_prompt,
-    install_chat_card_line, install_desktop_directive, install_local_card,
+    install_chat_card_line, install_desktop_directive, install_local_card, install_recommended,
 )
 from hermes_wisdom_plugin.install_suggest_card import (
     DISMISS, INSTALL, NEVER, OPERATION, desktop_install_answer, desktop_install_card,
@@ -197,6 +197,7 @@ class _Service:
         self.root = root
         self.profile = ("default", root)
         self.current = current
+        self.detail_error: Exception | None = None  # What the detail read raises instead.
         self.detail_reads: list[str] = []
 
     def native_owner(self):
@@ -207,6 +208,8 @@ class _Service:
 
     def skill_detail(self, skill_id):
         self.detail_reads.append(skill_id)
+        if self.detail_error is not None:
+            raise self.detail_error
         if self.current is None:
             raise WisdomNotFound("Wisdom skill not found")
         row = _row(skill_id, "incident-handoff", version=2 if self.current else 3,
@@ -320,6 +323,43 @@ def test_a_stale_recommendation_closes_the_desktop_card_instead_of_installing(tm
     assert _choose(http, "install").status_code == 409
     assert store.snapshot()["decisions"][-1]["event"] == "not_installed"
     assert store.snapshot()["decisions"][-1]["why"] == "not_recommended"
+
+
+@pytest.mark.parametrize("error", [WisdomAuthError("signed out"), TimeoutError("deadline")])
+def test_a_reread_that_raises_on_install_leaves_the_desktop_card_answerable(tmp_path, error):
+    """S2 (round 2): Install moves the row to ``preparing`` before the reread; a reread that
+    raises (the Desktop API re-raises auth errors, and any non-Wisdom error passes through)
+    must put the row back, or the card reads closed and a second Install answers 409."""
+    service = _Service(tmp_path)
+    store = _pending(service)
+    service.detail_error = error
+    with pytest.raises(type(error)):
+        desktop_install_answer(store, store.get("inst-0001"), "install",
+                               lambda skill_id, version: _reread(service, skill_id, version))
+    assert service.detail_reads == ["skill-1"]
+    assert store.get("inst-0001")["state"] == "presented"
+    assert desktop_install_card(store, store.get("inst-0001"))["state"] == "pending"
+    assert store.snapshot()["decisions"] == [], "nothing was decided"
+    service.detail_error = None  # Signed in again, or the Gateway answers: Install works.
+    answered = desktop_install_answer(store, store.get("inst-0001"), "install",
+                                      lambda skill_id, version: _reread(service, skill_id, version))
+    assert answered["state"] == "confirmed" and answered["reference"] == "skill-1@v2"
+
+
+def _reread(service, skill_id, version):
+    return install_recommended(service.skill_detail(skill_id), skill_id, version)
+
+
+def test_a_signed_out_reread_on_the_desktop_route_answers_401_and_keeps_the_card(tmp_path):
+    service = _Service(tmp_path)
+    store = _pending(service)
+    http = _app(service)
+    service.detail_error = WisdomAuthError("signed out")
+    assert _choose(http, "install").status_code == 401
+    assert store.get("inst-0001")["state"] == "presented"
+    assert _card(http).json()["state"] == "pending"
+    service.detail_error = None
+    assert _choose(http, "install").json()["state"] == "confirmed"
 
 
 @pytest.mark.parametrize(("choice", "title", "summary"), [
