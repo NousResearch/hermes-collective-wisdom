@@ -19,14 +19,14 @@ from test_auto_suggest import DUE
 from test_auto_suggest_fork import ORIGIN, _Host, _learn, _turn
 from test_runtime_composition import Model
 
-from hermes_wisdom_plugin import auto_suggest_host
+from hermes_wisdom_plugin import auto_suggest_host, listing_cache
 from hermes_wisdom_plugin.auto_suggest import TOOL, SuggestionStore
 from hermes_wisdom_plugin.client import SkillList, SkillSummary
 from hermes_wisdom_plugin.contract import org_directory_name
-from hermes_wisdom_plugin.errors import WisdomValidationError
+from hermes_wisdom_plugin.errors import WisdomNotFound, WisdomValidationError
 from hermes_wisdom_plugin.install_suggest import (
-    INSTALL_POOL_LIMIT, INSTALL_SETTING, INSTALL_STATE_KEY, INSTALL_TOOL, INSTALL_TOOL_SCHEMA,
-    install_candidates, install_lines,
+    INSTALL_LISTING_TTL_SECONDS, INSTALL_POOL_LIMIT, INSTALL_SETTING, INSTALL_STATE_KEY,
+    INSTALL_TOOL, INSTALL_TOOL_SCHEMA, install_candidates, install_lines,
 )
 from hermes_wisdom_plugin.runtime import InvocationService
 
@@ -386,19 +386,90 @@ def test_the_two_stores_never_mix(tmp_path):
 
 # The real service: pool from a Gateway page with local install state ---------------------------
 
-def test_the_host_pool_reads_the_real_listing_and_local_install_state(tmp_path, monkeypatch):
-    profile = ("fixture", tmp_path / "profile")
-    root = tmp_path / "runtime-state"
-    state = JsonState(root)
-    owner = {"profile_name": profile[0], "profile_home": str(profile[1]),
-             "account_id": "account-1", "organization_id": "org-1",
-             "base_url": "https://gateway.example", "installation_id": "install-1"}
-    binding = {key: owner[key] for key in ("profile_name", "profile_home", "account_id",
-                                           "organization_id", "base_url")}
-    target = profile[1] / "skills" / "_wisdom" / org_directory_name("org-1") / "installed-one"
+class _RealHost:
+    """A real ``InvocationService`` over a temp profile with a fake Gateway client.
+
+    ``rows`` is the listing the fake Gateway answers (recommendation rows included);
+    ``gateway_reads`` counts listing walks; ``bindings`` scripts what ``binding()`` answers on
+    successive calls (the last value repeats).
+    """
+
+    def __init__(self, tmp_path, monkeypatch, rows):
+        self.profile = ("fixture", tmp_path / "profile")
+        self.root = tmp_path / "runtime-state"
+        self.state = JsonState(self.root)
+        self.owner = {"profile_name": self.profile[0], "profile_home": str(self.profile[1]),
+                      "account_id": "account-1", "organization_id": "org-1",
+                      "base_url": "https://gateway.example", "installation_id": "install-1"}
+        binding = {key: self.owner[key] for key in (
+            "profile_name", "profile_home", "account_id", "organization_id", "base_url")}
+        self.bindings = [binding]
+        self.rows = rows
+        self.details: dict[str, dict] = {}
+        self.gateway_reads = 0
+        self.detail_reads = 0
+        self.services: list = []
+        self.monkeypatch = monkeypatch
+        monkeypatch.setattr("hermes_wisdom_plugin.runtime.current_profile", lambda: self.profile)
+        monkeypatch.setattr(auto_suggest_host, "host_session", lambda: {"source": "cli"})
+        # The host's per-slug skill resolver (``tools.skill_usage._find_skill_dir``), over this
+        # profile's skills tree: the real reader is not importable in the plugin's own venv.
+        skills = self.profile[1] / "skills"
+        monkeypatch.setattr("hermes_wisdom_plugin.catalog_status.import_module", lambda _n: (
+            SimpleNamespace(_find_skill_dir=lambda slug: (
+                skills / slug if (skills / slug / "SKILL.md").is_file() else None))))
+        self.ctx = SimpleNamespace(state=self.state, has_capability=lambda _name: True)
+        self.host = SimpleNamespace(
+            root=self.root, _service=self.service, _close_service=lambda value: value.close(),
+            native=SimpleNamespace(auto_suggest_available=lambda _p: False,
+                                   present_auto_suggest=lambda *_a: None))
+
+    def _binding(self):
+        value = self.bindings[0]
+        if len(self.bindings) > 1:
+            self.bindings.pop(0)
+        return value
+
+    def _list(self, **_kwargs):
+        self.gateway_reads += 1
+        return Model(value={"skills": self.rows, "next_cursor": None,
+                            "promotion_policy": "review"},
+                     skills=[Model(value=row) for row in self.rows], next_cursor=None)
+
+    def _skill(self, skill_id):
+        self.detail_reads += 1
+        detail = self.details.get(skill_id)
+        if detail is None:
+            raise WisdomNotFound("Wisdom skill not found")
+        return Model(value={"skill": detail, "versions": []}, versions=[])
+
+    def service(self):
+        value = InvocationService(self.root, self.profile, state=self.state)
+        value.account = SimpleNamespace(portal_base_url="https://portal.example",
+                                        organization_id="org-1")
+        value.client = SimpleNamespace(list_skills=self._list, skill=self._skill,
+                                       version=lambda _skill_id, _version: None,
+                                       close=lambda: None)
+        self.monkeypatch.setattr(value, "require_setup", lambda: None)
+        self.monkeypatch.setattr(value, "_installation_owner", lambda: self.owner)
+        self.monkeypatch.setattr(value, "check_owner", lambda: self.owner)
+        self.monkeypatch.setattr(value, "binding", self._binding)
+        self.services.append(value)
+        return value
+
+    def build(self, settings=None):
+        values = {INSTALL_SETTING: True, **(settings or {})}
+        return auto_suggest_host.build(self.ctx, self.host, self.profile,
+                                       lambda key, default: values.get(key, default))
+
+
+def _real_rows(tmp_path):
+    profile_home = tmp_path / "profile"
+    org_root = profile_home / "skills" / "_wisdom" / org_directory_name("org-1")
+    target = org_root / "installed-one"
     target.mkdir(parents=True)
     (target / "SKILL.md").write_text("# Managed\n", encoding="utf-8")
-    local = profile[1] / "skills" / "local-twin"
+    local = profile_home / "skills" / "local-twin"
     local.mkdir(parents=True)
     (local / "SKILL.md").write_text("---\nname: local-twin\ndescription: Mine.\n---\n")
     rows = [
@@ -409,53 +480,57 @@ def test_the_host_pool_reads_the_real_listing_and_local_install_state(tmp_path, 
     ]
     for row in rows:
         row.pop("installation_status")
-    services = []
+    return rows, target
 
-    def service():
-        value = InvocationService(root, profile, state=state)
-        value.installed.record_install({
-            "skill_id": "skill-installed", "slug": "installed-one", "version": 2,
-            "content_hash": "sha256:one", "baseline": {"SKILL.md": "sha256:one"},
-            "target_path": str(target), "update_mode": "MANUAL", "state": "active",
-            "owner": owner,
-        })
-        value.account = SimpleNamespace(portal_base_url="https://portal.example",
-                                        organization_id="org-1")
-        value.client = SimpleNamespace(
-            list_skills=lambda **_kwargs: Model(
-                value={"skills": rows, "next_cursor": None, "promotion_policy": "review"},
-                skills=[Model(value=row) for row in rows], next_cursor=None),
-            skill=lambda _skill_id: None, version=lambda _skill_id, _version: None,
-            close=lambda: None)
-        monkeypatch.setattr(value, "require_setup", lambda: None)
-        monkeypatch.setattr(value, "_installation_owner", lambda: owner)
-        monkeypatch.setattr(value, "check_owner", lambda: owner)
-        monkeypatch.setattr(value, "binding", lambda: binding)
-        services.append(value)
-        return value
 
-    monkeypatch.setattr("hermes_wisdom_plugin.runtime.current_profile", lambda: profile)
-    monkeypatch.setattr(auto_suggest_host, "host_session", lambda: {"source": "cli"})
-    # The host's per-slug skill resolver (``tools.skill_usage._find_skill_dir``), over this
-    # profile's skills tree: the real reader is not importable in the plugin's own venv.
-    monkeypatch.setattr("hermes_wisdom_plugin.catalog_status.import_module", lambda _name: (
-        SimpleNamespace(_find_skill_dir=lambda slug: (
-            profile[1] / "skills" / slug if (profile[1] / "skills" / slug / "SKILL.md").is_file()
-            else None))))
-    ctx = SimpleNamespace(state=state, has_capability=lambda _name: True)
-    host = SimpleNamespace(root=root, _service=service, _close_service=lambda value: value.close(),
-                           native=SimpleNamespace(auto_suggest_available=lambda _p: False,
-                                                  present_auto_suggest=lambda *_a: None))
-    controller = auto_suggest_host.build(ctx, host, profile, lambda key, default: (
-        True if key == INSTALL_SETTING else default))
+def test_the_host_pool_reads_the_real_listing_and_local_install_state(tmp_path, monkeypatch):
+    rows, target = _real_rows(tmp_path)
+    real = _RealHost(tmp_path, monkeypatch, rows)
+    first = real.service()
+    first.installed.record_install({
+        "skill_id": "skill-installed", "slug": "installed-one", "version": 2,
+        "content_hash": "sha256:one", "baseline": {"SKILL.md": "sha256:one"},
+        "target_path": str(target), "update_mode": "MANUAL", "state": "active",
+        "owner": real.owner,
+    })
+    first.close()
+    controller = real.build()
     assert controller.install_pool is not None
     found = controller.install_pool()
     assert [item["slug"] for item in found] == ["wanted-skill"]
     assert found[0]["skill_id"] == "skill-wanted" and found[0]["version"] == 2
-    assert all(value._closed for value in services)
+    assert all(value._closed for value in real.services)
     # The same read, once the install log knows this version: nothing left to suggest.
     controller.install_store.mark_seen("skill-wanted", "2", "asked")
     assert controller.install_pool() == []
+
+
+def test_the_pool_reads_the_shared_listing_cache_with_its_own_fifteen_minute_bound(
+        tmp_path, monkeypatch):
+    """S3: no second cache. The pool walks the Gateway once per quarter hour per binding,
+    through the ``ListingCache`` every catalog reader shares; the catalog's own 60 s bound
+    is that reader's, not the pool's."""
+    rows, _target = _real_rows(tmp_path)
+    real = _RealHost(tmp_path, monkeypatch, rows)
+    clock = [1000.0]
+    monkeypatch.setattr(listing_cache.SHARED, "_clock", lambda: clock[0])
+    controller = real.build()
+    assert INSTALL_LISTING_TTL_SECONDS == 15 * 60
+    assert "wanted-skill" in [item["slug"] for item in controller.install_pool()]
+    clock[0] += 120.0  # Past the catalog reader's bound, inside the pool's.
+    assert "wanted-skill" in [item["slug"] for item in controller.install_pool()]
+    assert real.gateway_reads == 1, "the second pool read is served from the shared cache"
+    catalog = real.service()
+    catalog.search_skills()  # The Wisdom tab's reader: its 60 s bound has lapsed.
+    catalog.close()
+    assert real.gateway_reads == 2
+    clock[0] += 15 * 60 + 1  # Past the pool's bound on the catalog's walk: it walks again.
+    controller.install_pool()
+    assert real.gateway_reads == 3
+    # A Gateway write made by this process drops the shared walk for the pool too.
+    listing_cache.invalidate()
+    controller.install_pool()
+    assert real.gateway_reads == 4
 
 
 def test_the_host_pool_is_empty_before_enrollment(tmp_path, monkeypatch):
@@ -466,7 +541,8 @@ def test_the_host_pool_is_empty_before_enrollment(tmp_path, monkeypatch):
         def require_setup():
             raise WisdomValidationError("Run hermes wisdom setup in your terminal first",
                                         code="setup_required")
-        return SimpleNamespace(binding=lambda: {"account_id": "a"}, search_skills=require_setup,
+        return SimpleNamespace(binding=lambda: {"account_id": "a"},
+                               search_skills=lambda **_kwargs: require_setup(),
                                close=lambda: None)
 
     monkeypatch.setattr(auto_suggest_host, "host_session", lambda: {"source": "cli"})

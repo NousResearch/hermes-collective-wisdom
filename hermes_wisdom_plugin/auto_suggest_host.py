@@ -14,7 +14,9 @@ from .auto_suggest import AutoSuggest, SuggestionStore, self_learning_interval
 from .card_delivery import CardPoster
 from .errors import WisdomError
 from .gateway_endpoint import host_config_loader
-from .install_suggest import INSTALL_STATE_KEY, install_candidates, local_os
+from .install_suggest import (
+    INSTALL_LISTING_TTL_SECONDS, INSTALL_STATE_KEY, install_candidates, local_os,
+)
 from . import runtime as _runtime
 from .top_skills import _home_override, _profile_home, session_surface
 
@@ -77,14 +79,17 @@ def build(ctx: Any, runtime: Any, profile: tuple[str, Path],
     def install_pool() -> list[dict[str, Any]]:
         """The org-recommended, not-installed pool from one owner-checked listing read.
 
-        Empty before enrollment (``search_skills`` requires setup) and on any Wisdom or
-        network failure: a missing pool is never an error for the turn.
+        The Gateway rows come through the shared listing cache with this reader's
+        quarter-hour bound (``INSTALL_LISTING_TTL_SECONDS``); the local installation
+        status is read every time. Empty before enrollment (``search_skills`` requires
+        setup) and on any Wisdom or network failure: a missing pool is never an error for
+        the turn.
         """
         service = runtime._service()  # pylint: disable=protected-access
         try:
             owner = service.binding()
             try:
-                rows = service.search_skills()
+                rows = service.search_skills(listing_ttl=INSTALL_LISTING_TTL_SECONDS)
             except WisdomError:
                 return []
             if service.binding() != owner:

@@ -1785,7 +1785,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
             raise WisdomError("Collective Wisdom plugin is unloaded")
         return self._local_identity() is None
 
-    def _discovery(self):
+    def _discovery(self, *, listing_ttl: float | None = None):
         from .catalog_status import (  # pylint: disable=import-outside-toplevel
             CatalogInstallationStatus,
         )
@@ -1803,7 +1803,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
             org_slug=getattr(self.account, "organization_slug", None),
             listing_cache=SHARED,
             listing_cache_key=_listing_cache_key(owner, self.profile),
-            listing_cache_ttl=LISTING_CACHE_TTL_SECONDS,
+            listing_cache_ttl=LISTING_CACHE_TTL_SECONDS if listing_ttl is None else listing_ttl,
         )
 
     def probe_discovery(self):
@@ -1818,9 +1818,13 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         """Read one skill by its exact Gateway id; catalog ids are never slugs."""
         return self._discovery().show(skill_id)
 
-    def search_skills(self, query=None):
-        """Read published skills matching the supplied query."""
-        return self._discovery().search_skills(query)
+    def search_skills(self, query=None, *, listing_ttl=None):
+        """Read published skills matching the supplied query.
+
+        ``listing_ttl`` is this reader's freshness bound on the shared listing cache (the
+        catalog's ``LISTING_CACHE_TTL_SECONDS`` when None); it applies to unfiltered walks only.
+        """
+        return self._discovery(listing_ttl=listing_ttl).search_skills(query)
 
     def show(self, skill_id):
         """Inspect published metadata only."""

@@ -21,6 +21,10 @@ INSTALL_SETTING = "install_suggest"
 INSTALL_DAILY_LIMIT_SETTING = "install_suggest_daily_limit"
 INSTALL_STATE_KEY = "wisdom-install-suggest"
 INSTALL_POOL_LIMIT = 8
+# The pool's freshness bound on the shared listing cache (``listing_cache``): one Gateway walk
+# per quarter hour per owner binding at most, however many due turns there are. The Wisdom
+# tab keeps its own, shorter bound on the same stored walk.
+INSTALL_LISTING_TTL_SECONDS = 15 * 60.0
 _NAME_LIMIT = 64
 _REASON_LIMIT = 160
 _DESCRIPTION_LIMIT = 160
