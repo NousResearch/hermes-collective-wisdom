@@ -180,17 +180,24 @@ def install_card_title(suggestion: Mapping[str, Any]) -> str:
     return f"Your team recommends {clean_text(suggestion.get('skill'), _NAME_LIMIT)}"
 
 
+def card_body(suggestion: Mapping[str, Any]) -> list[str]:
+    """The description and Hermes's reason lines a text card shows, each when present."""
+    lines = []
+    if suggestion.get("description"):
+        lines.append(clean_text(suggestion["description"]))
+    if suggestion.get("reason"):
+        lines.append(f"Hermes's reason: {clean_text(suggestion['reason'], _REASON_LIMIT)}")
+    return lines
+
+
 def install_local_card(suggestion: Mapping[str, Any], profile: str = "default") -> str:
     """The text form of the install card for the CLI, TUI and Desktop."""
     from .share_suggest import hermes_command  # pylint: disable=import-outside-toplevel
 
     slug = clean_text(suggestion.get("skill"), _NAME_LIMIT)
     quoted = shlex.quote(INSTALL_PREFIX + slug)
-    lines = [f"Collective Wisdom: {install_card_title(suggestion)}. Install it?"]
-    if suggestion.get("description"):
-        lines.append(clean_text(suggestion["description"]))
-    if suggestion.get("reason"):
-        lines.append(f"Hermes's reason: {clean_text(suggestion['reason'], _REASON_LIMIT)}")
+    lines = [f"Collective Wisdom: {install_card_title(suggestion)}. Install it?",
+             *card_body(suggestion)]
     lines.extend((
         "", "Choose one:",
         f"  Install: run `{hermes_command(profile)} wisdom install "

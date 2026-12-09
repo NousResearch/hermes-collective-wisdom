@@ -51,7 +51,54 @@ def _method(ctx: Any, name: str) -> Callable[..., Any] | None:
     return value if callable(value) else None
 
 
-def build(ctx: Any, runtime: Any, profile: tuple[str, Path],
+def _install_pool(runtime: Any,
+                  install_store: SuggestionStore) -> Callable[[], list[dict[str, Any]]]:
+    """The org-recommended, not-installed pool from one owner-checked listing read.
+
+    The Gateway rows come through the shared listing cache with this reader's quarter-hour
+    bound (``INSTALL_LISTING_TTL_SECONDS``); the local installation status is read every
+    time. Empty before enrollment (``search_skills`` requires setup) and on any Wisdom or
+    network failure: a missing pool is never an error for the turn.
+    """
+    def install_pool() -> list[dict[str, Any]]:
+        service = runtime._service()  # pylint: disable=protected-access
+        try:
+            owner = service.binding()
+            try:
+                rows = service.search_skills(listing_ttl=INSTALL_LISTING_TTL_SECONDS)
+            except WisdomError:
+                return []
+            if service.binding() != owner:
+                return []
+            # The owner rides on each entry so the card can refuse another account later.
+            return [{**item, "owner": owner} for item in install_candidates(
+                rows, suppressed=install_store.suppressed, seen=install_store.seen,
+                local_os=local_os())]
+        finally:
+            runtime._close_service(service)  # pylint: disable=protected-access
+    return install_pool
+
+
+def _install_current(runtime: Any) -> Callable[[str, int], bool]:
+    """Reread one recommended row by Gateway skill id, owner-checked on both sides: still
+    active, recommended at exactly ``version``, and ``not_installed`` here."""
+    def install_current(skill_id: str, version: int) -> bool:
+        service = runtime._service()  # pylint: disable=protected-access
+        try:
+            owner = service.binding()
+            try:
+                detail = service.skill_detail(skill_id)
+            except WisdomError:
+                return False
+            if service.binding() != owner:
+                return False
+            return install_recommended(detail, skill_id, version)
+        finally:
+            runtime._close_service(service)  # pylint: disable=protected-access
+    return install_current
+
+
+def build(ctx: Any, runtime: Any, profile: tuple[str, Path],  # pylint: disable=too-many-arguments
           setting: Callable[[str, Any], Any], *, fork_task: str | None = None,
           installs: bool = False) -> AutoSuggest:
     """Wire the controller to this plugin's host context and runtime.
@@ -79,52 +126,11 @@ def build(ctx: Any, runtime: Any, profile: tuple[str, Path],
             runtime._close_service(service)  # pylint: disable=protected-access
 
     install_store = SuggestionStore(ctx.state, runtime.root, key=INSTALL_STATE_KEY)
-
-    def install_pool() -> list[dict[str, Any]]:
-        """The org-recommended, not-installed pool from one owner-checked listing read.
-
-        The Gateway rows come through the shared listing cache with this reader's
-        quarter-hour bound (``INSTALL_LISTING_TTL_SECONDS``); the local installation
-        status is read every time. Empty before enrollment (``search_skills`` requires
-        setup) and on any Wisdom or network failure: a missing pool is never an error for
-        the turn.
-        """
-        service = runtime._service()  # pylint: disable=protected-access
-        try:
-            owner = service.binding()
-            try:
-                rows = service.search_skills(listing_ttl=INSTALL_LISTING_TTL_SECONDS)
-            except WisdomError:
-                return []
-            if service.binding() != owner:
-                return []
-            # The owner rides on each entry so the card can refuse another account later.
-            return [{**item, "owner": owner} for item in install_candidates(
-                rows, suppressed=install_store.suppressed, seen=install_store.seen,
-                local_os=local_os())]
-        finally:
-            runtime._close_service(service)  # pylint: disable=protected-access
-
-    def install_current(skill_id: str, version: int) -> bool:
-        """Reread one recommended row by Gateway skill id, owner-checked on both sides: still
-        active, recommended at exactly ``version``, and ``not_installed`` here."""
-        service = runtime._service()  # pylint: disable=protected-access
-        try:
-            owner = service.binding()
-            try:
-                detail = service.skill_detail(skill_id)
-            except WisdomError:
-                return False
-            if service.binding() != owner:
-                return False
-            return install_recommended(detail, skill_id, version)
-        finally:
-            runtime._close_service(service)  # pylint: disable=protected-access
-
     return AutoSuggest(
         store=store, install_store=install_store,
-        install_pool=install_pool if installs and fork_task is not None else None,
-        install_current=install_current,
+        install_pool=_install_pool(runtime, install_store) if installs and fork_task is not None
+        else None,
+        install_current=_install_current(runtime),
         side_question=_method(ctx, "side_question"), has_capability=ctx.has_capability,
         fork_session=_method(ctx, "fork_session"), fork_task=fork_task,
         plugin_id=str(getattr(runtime, "plugin_id", "") or "collective-wisdom"),

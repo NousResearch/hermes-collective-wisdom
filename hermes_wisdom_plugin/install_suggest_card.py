@@ -17,6 +17,10 @@ import copy
 from typing import Any, Callable
 
 from .auto_suggest import SuggestionStore
+from .auto_suggest_card import (
+    adopt_review, claim_record, closed_view, complete_record, owner_choice, pending_detail,
+    record_parts,
+)
 from .errors import WisdomConflict, WisdomError, WisdomValidationError
 from .install_suggest import (
     INSTALL_STATE_KEY, install_card_title, install_recommended, install_reference,
@@ -52,10 +56,7 @@ def install_card_plan(suggestion: dict[str, Any]) -> dict[str, Any]:
 
 def install_suggest_view(record: dict[str, Any]) -> NativeView:
     """Pending: the three choices. Done: one line that says what happened."""
-    raw_plan, raw_result = record.get("plan"), record.get("result")
-    plan: dict[str, Any] = raw_plan if isinstance(raw_plan, dict) else {}
-    name = _safe(plan.get("skill_name"))
-    choice = raw_result.get("choice") if isinstance(raw_result, dict) else None
+    plan, name, choice = record_parts(record)
     if record.get("state") == "completed" and choice == "dismiss":
         return NativeView("Not installed", f"Hermes won't suggest this version of {name} again.",
                           dismissed=True)
@@ -65,17 +66,12 @@ def install_suggest_view(record: dict[str, Any]) -> NativeView:
     if record.get("state") == "completed" and choice == "stale":
         return NativeView("Not installed", STALE, dismissed=True)
     if record.get("state") != "pending":
-        return NativeView("Hermes Collective Wisdom", f"Suggestion for {name} closed.",
-                          dismissed=True)
-    detail = [line for line in (
-        plan.get("description") and _safe(plan.get("description")),
-        plan.get("reason") and "Hermes's reason: " + _safe(plan.get("reason")),
-    ) if line]
+        return closed_view(name)
     return NativeView(
         "📥 " + install_card_title({"skill": name}),
         f"A team skill your organization marked Recommended (v{int(plan.get('version') or 0)}). "
         "Install opens the review first; nothing is installed until you confirm it.",
-        [NativeItem(name, "\n".join(detail), literal_detail=True)],
+        [NativeItem(name, pending_detail(plan), literal_detail=True)],
         # Not now, then Install rightmost; Don't suggest again is a quiet link below them.
         actions=[NativeAction(LABELS[DISMISS], DISMISS, align="right"),
                  NativeAction(LABELS[INSTALL], INSTALL, primary=True, align="right"),
@@ -103,22 +99,15 @@ def act_install_suggest(  # pylint: disable=too-many-arguments,too-many-position
     authority: Any,
 ) -> dict[str, Any]:
     """Apply one owner choice exactly once; the record is already owner-checked."""
-    if authority() is not True:
-        raise WisdomConflict("Collective Wisdom route changed")
-    if action in {DISMISS, NEVER}:
-        return _decline(controller, record, "dismiss" if action == DISMISS else "never",
-                        invocation.platform)
-    if action != INSTALL:
-        raise WisdomValidationError("Collective Wisdom action was not recognized")
+    choice = owner_choice(action, authority, dismiss=DISMISS, never=NEVER, confirm=INSTALL)
+    if choice != "confirm":
+        return _decline(controller, record, choice, invocation.platform)
     return _install(controller, record, service, invocation)
 
 
 def _decline(controller: Any, record: dict[str, Any], choice: str, source: str) -> dict[str, Any]:
     plan = record["plan"]
-    done = {**record, "state": "completed", "result": {"choice": choice},
-            "display_ready": False, "updated_at": controller.clock()}
-    if not controller.state.compare_replace(record, done):
-        raise WisdomConflict("Collective Wisdom review changed; open it again")
+    done = complete_record(controller, record, choice)
     store = install_store(controller)
     row_state = "dismissed" if choice == "dismiss" else "never"
     store.transition(plan["suggestion_id"], "presented", row_state)
@@ -134,10 +123,7 @@ def _install(controller: Any, record: dict[str, Any], service: Any,
              invocation: Any) -> dict[str, Any]:
     """Turn this card into the normal install review, in place, after the reread."""
     plan = record["plan"]
-    claimed = {**record, "state": "preparing", "effect_action": INSTALL,
-               "updated_at": controller.clock()}
-    if not controller.state.compare_replace(record, claimed):
-        raise WisdomConflict("Collective Wisdom review changed; open it again")
+    claimed = claim_record(controller, record, INSTALL)
     store = install_store(controller)
     if not install_still_recommended(service, plan["skill_id"], plan["version"]):
         done = {**claimed, "state": "completed", "result": {"choice": "stale"},
@@ -148,20 +134,8 @@ def _install(controller: Any, record: dict[str, Any], service: Any,
         store.record("not_installed", plan["skill_name"], skill_id=plan["skill_id"],
                      version=plan["version"], why="not_recommended", source=invocation.platform)
         return copy.deepcopy(done)
-    try:
-        review = controller.request_install(service, invocation, install_reference({
-            "skill_id": plan["skill_id"], "version": plan["version"]}))
-    except Exception:
-        controller.state.compare_replace(claimed, record)
-        raise
-    # The install review takes over this card; its unposted twin is retired.
-    merged = {**review, "id": record["id"], "message_id": record["message_id"],
-              "created_at": record["created_at"], "display_ready": False,
-              "install_suggest": copy.deepcopy(plan)}
-    replaced = controller.state.compare_replace(claimed, merged)
-    controller.state.compare_replace(review, {**review, "state": "cancelled"})
-    if not replaced:
-        raise WisdomConflict("Collective Wisdom review changed; open it again")
+    merged = adopt_review(controller, record, claimed, lambda: controller.request_install(
+        service, invocation, install_reference(plan)), key="install_suggest")
     store.transition(plan["suggestion_id"], "presented", "confirmed")
     store.record("choice", plan["skill_name"], choice="install", skill_id=plan["skill_id"],
                  version=plan["version"], source=invocation.platform)

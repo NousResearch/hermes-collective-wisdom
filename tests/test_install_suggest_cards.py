@@ -1,8 +1,9 @@
 """The install suggestion card on every surface (slice 2).
 
-Mirrors ``test_auto_suggest_cards.py`` (delivery through ``ctx.post_card``), ``test_desktop_share_card.py``
-(the Desktop card routes) and ``test_native_share_card.py`` / ``test_auto_suggest_card.py`` (the
-rendered Slack/Telegram card). Install opens the normal install review in the card after the
+Mirrors ``test_auto_suggest_cards.py`` (delivery through ``ctx.post_card``),
+``test_desktop_share_card.py`` (the Desktop card routes) and ``test_native_share_card.py`` /
+``test_auto_suggest_card.py`` (the rendered Slack/Telegram card). Install opens the normal
+install review in the card after the
 recommended row is reread; Not now and Never are remembered in the install store; a card whose
 recommendation changed closes instead of installing.
 """
@@ -22,15 +23,16 @@ from fastapi.testclient import TestClient
 from installed_test_support import JsonState
 from restoration_support import SlackHarness, TelegramHarness
 from test_auto_suggest import DUE, SLACK_DM
-from test_auto_suggest_cards import DESKTOP, _Cards
+from test_auto_suggest_card import _rendered_labels, _suggestion as _share_suggestion
+from test_auto_suggest_cards import _build as _share_build
 from test_auto_suggest_fork import _turn
+from test_desktop_share_card import _card as _share_card, _choose as _share_choose
 from test_install_suggest import _InstallHost, _pool, _row
 from test_restored_native_flow import Service, _clean_install_plan
 
 from hermes_wisdom_plugin.auto_suggest import (
     CARD_TTL_SECONDS, PENDING_TTL_SECONDS, SuggestionStore, run_suggestions,
 )
-from hermes_wisdom_plugin.card_delivery import CARD_CAPABILITY, CardPoster
 from hermes_wisdom_plugin.desktop_api import build_router
 from hermes_wisdom_plugin.errors import WisdomNotFound
 from hermes_wisdom_plugin.install_suggest import (
@@ -47,15 +49,11 @@ LABELS = ["Not now", "Install", "Don't suggest this skill again"]
 
 
 def _build(tmp_path, *, granted=True, api=True, surface=None, **changes):
+    """The share card's host and poster (``test_auto_suggest_cards``) over the install host."""
     host = _InstallHost(tmp_path)
     host.fork_script = []
-    if granted:
-        host.granted.add(CARD_CAPABILITY)
-    host.surface = dict(surface or DESKTOP)
-    cards = _Cards()
-    poster = CardPoster(cards if api else None, lambda name: name in host.granted)
-    controller = host.build(cards=poster, **changes)
-    return host, cards, controller
+    return _share_build(tmp_path, host=host, granted=granted, api=api, surface=surface,
+                        **changes)
 
 
 def _rows(host):
@@ -230,7 +228,8 @@ def _app(service):
     return TestClient(app)
 
 
-def _pending(service, *, sid="inst-0001", state="presented", platform="desktop", session_id=SESSION):
+def _pending(service, *, sid="inst-0001", state="presented", platform="desktop",
+             session_id=SESSION):
     store = SuggestionStore(service._state, service.root, key=INSTALL_STATE_KEY)
     store.add_pending({
         "id": sid, "kind": "install", "skill": "incident-handoff", "skill_id": "skill-1",
@@ -243,17 +242,12 @@ def _pending(service, *, sid="inst-0001", state="presented", platform="desktop",
     return store
 
 
-def _view(http):
-    return http.post("/views").json()["view_id"]
-
-
 def _card(http, sid="inst-0001", session=SESSION):
-    return http.get(f"/suggestions/{sid}", params={"view_id": _view(http), "session_id": session})
+    return _share_card(http, sid=sid, session=session)
 
 
 def _choose(http, choice, sid="inst-0001", session=SESSION):
-    return http.post(f"/suggestions/{sid}/choice",
-                     json={"view_id": _view(http), "session_id": session, "choice": choice})
+    return _share_choose(http, choice, sid=sid, session=session)
 
 
 def test_pending_install_card_carries_the_messaging_card_copy(tmp_path):
@@ -337,7 +331,8 @@ def test_not_now_and_never_are_remembered_by_skill_id(tmp_path, choice, title, s
     service = _Service(tmp_path)
     store = _pending(service)
     answered = _choose(_app(service), choice).json()
-    assert (answered["state"], answered["title"], answered["summary"]) == ("settled", title, summary)
+    assert (answered["state"], answered["title"], answered["summary"]) == (
+        "settled", title, summary)
     assert not service.detail_reads, "no reread for a decline"
     if choice == "dismiss":
         assert store.seen("skill-1", "2") and not store.suppressed("skill-1")
@@ -347,7 +342,8 @@ def test_not_now_and_never_are_remembered_by_skill_id(tmp_path, choice, title, s
     # The same state the slash verbs reach: the pool filters on it (test_install_suggest).
     rows = [_row()]
     assert _pool(rows, suppressed=store.suppressed, seen=store.seen) == []
-    assert not (service._state.get("wisdom-auto-suggest") or {}).get("suppressed"), "share store untouched"
+    assert not (service._state.get("wisdom-auto-suggest") or {}).get("suppressed"), (
+        "share store untouched")
 
 
 def test_desktop_install_answer_refuses_unknown_choices_and_closed_rows(tmp_path):
@@ -391,7 +387,8 @@ def test_install_prefixed_verbs_write_the_install_store_by_skill_id(tmp_path):
         "Hermes may suggest installing incident-handoff again.")
     assert not store.suppressed("skill-1")
     text, _store, _share = _verb(tmp_path, "dismiss", "install:unknown-skill", pending=False)
-    assert text == "Couldn't find a team skill unknown-skill in your organization. Nothing was changed."
+    assert text == ("Couldn't find a team skill unknown-skill in your organization. "
+                    "Nothing was changed.")
     text, _store, share = _verb(tmp_path, "never", "incident-handoff", pending=False)
     assert share.suppressed("incident-handoff"), "without the prefix the verb is the share one"
 
@@ -408,7 +405,7 @@ def test_the_list_shows_both_logs(tmp_path):
     assert "you chose Install" in listed and "allow install:<skill>" in listed
 
 
-# The native card on Slack and Telegram -------------------------------------------------------------
+# The native card on Slack and Telegram ----------------------------------------------------------
 
 class _InstallService(Service):
     """The native fixture plus the recommended row's reread and a clean install plan."""
@@ -433,11 +430,7 @@ class _InstallService(Service):
 
 
 def _suggestion(ui):
-    caller = ui.caller
-    route = {"kind": "messaging", "native": True, "platform": caller.platform,
-             "chat_type": caller.chat_type, "chat_id": caller.chat_id,
-             "user_id": caller.actor_id, "thread_id": caller.thread_id,
-             "scope_id": caller.scope_id, "session_key": caller.session_key}
+    route, _share = _share_suggestion(ui)  # The same private chat the share card is sent to.
     return route, {"id": "i-1", "kind": "install", "skill": "incident", "skill_id": "skill-1",
                    "version": 2, "description": "Triage incidents.",
                    "reason": "You were triaging an incident."}
@@ -449,13 +442,6 @@ async def _native_card(ui):
     assert queued["state"] == "queued"
     await ui.flush()
     return queued["review_id"]
-
-
-def _rendered_labels(ui, payload):
-    if isinstance(ui, TelegramHarness):
-        return [button.text for row in payload["reply_markup"].inline_keyboard for button in row]
-    return [button["text"]["text"] for block in payload["blocks"] if block["type"] == "actions"
-            for button in block["elements"]]
 
 
 def _install_store(ui):

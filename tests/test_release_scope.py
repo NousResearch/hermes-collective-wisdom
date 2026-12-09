@@ -259,7 +259,7 @@ def test_a_fork_host_whose_task_registration_fails_keeps_its_share_fork(tmp_path
                                      task_registration=ValueError("no auxiliary tasks"))
     try:
         plugin.register(context)
-        assert entries["auxiliary"] == []
+        assert not entries["auxiliary"]
         assert entries["tools"] == ["wisdom_share_suggestion"]
         controller = sink["handlers"][0].__self__
         assert controller.fork_task is None and controller.mode() == "fork"

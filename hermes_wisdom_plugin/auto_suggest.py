@@ -70,7 +70,7 @@ from .card_delivery import CardPoster
 from .delivery_fence import DeliveryFence
 from .install_suggest import (
     INSTALL_DAILY_LIMIT_SETTING, INSTALL_DESKTOP_DIRECTIVE, INSTALL_KIND, INSTALL_STATE_KEY,
-    INSTALL_PREFIX, INSTALL_TOOL, install_approval_prompt, install_chat_card_line,
+    INSTALL_PREFIX, INSTALL_TOOL, card_body, install_approval_prompt, install_chat_card_line,
     install_desktop_directive, install_lines, install_local_card, installs_enabled,
     split_install_target, suggestion_tool_parameters,
 )
@@ -217,6 +217,12 @@ def _own_skill(facts: Mapping[str, Any]) -> str | None:
     if not isinstance(name, str) or not name or ":" in name:
         return None  # Team installs are named "<org>:<skill>".
     return name if str(facts.get("provenance") or "") in _OWN_PROVENANCE else None
+
+
+def _log_started(mode: str | None, candidates: Mapping[str, Any], installs_on: bool) -> None:
+    pool = ", with the recommended pool" if installs_on and mode == "fork" else ""
+    logger.info("Collective Wisdom suggestion check started (%s, %d skill(s)%s)",
+                mode, len(candidates), pool)
 
 
 class SuggestionStore:  # pylint: disable=too-many-public-methods
@@ -535,11 +541,7 @@ def local_card(suggestion: Mapping[str, Any], profile: str = "default") -> str:
     """The text form of the card for the CLI, TUI and Desktop."""
     skill = _name(suggestion.get("skill"))
     quoted = shlex.quote(skill)
-    lines = [f"Collective Wisdom: share {skill} with your team?"]
-    if suggestion.get("description"):
-        lines.append(clean_text(suggestion["description"]))
-    if suggestion.get("reason"):
-        lines.append(f"Hermes's reason: {clean_text(suggestion['reason'], _REASON_LIMIT)}")
+    lines = [f"Collective Wisdom: share {skill} with your team?", *card_body(suggestion)]
     lines.extend((
         "", "Choose one:",
         f"  Share: run `{hermes_command(profile)} wisdom share {quoted}` in your terminal",
@@ -713,8 +715,7 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
             return
         # The install day is checked here, before any fork: a closed day means the pool is
         # neither read nor judged, and the pool alone cannot start a check.
-        installs_on = self._installs_on() and self.install_store.day_open(
-            self._daily_limit(INSTALL_DAILY_LIMIT_SETTING))
+        installs_on = self._installs_due()
         with self._lock:
             state = self._sessions.get(session_id)
             if state is None and installs_on:
@@ -731,18 +732,12 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
             self._busy = True
         try:
             route = self._route(facts)
-            mode = None if route is None else self.mode()
-            share_open = bool(candidates) and self.store.day_open(self._daily_limit())
-            skip = self._skip_reason(route, mode, share_open, bool(candidates), installs_on)
-            if skip is not None:
-                logger.info("Collective Wisdom suggestion check skipped: %s", skip)
+            planned = self._plan_check(route, candidates, installs_on)
+            if planned is None:
                 self._release()
                 return
-            if not share_open:
-                candidates = {}  # Share has had its day; the fork judges the pool alone.
-            logger.info("Collective Wisdom suggestion check started (%s, %d skill(s)%s)",
-                        mode, len(candidates), ", with the recommended pool" if installs_on
-                        and mode == "fork" else "")
+            mode, candidates = planned
+            _log_started(mode, candidates, installs_on)
             if mode == "fork":
                 installs = installs_on
                 self.start(lambda: self._fork_check(token, session_id, route, candidates,
@@ -753,11 +748,31 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
             self._release()
             logger.warning("Collective Wisdom suggestion check could not start", exc_info=True)
 
+    def _plan_check(self, route: dict[str, Any] | None, candidates: dict[str, str],
+                    installs_on: bool) -> tuple[str | None, dict[str, str]] | None:
+        """The mode and the share candidates of a due check, or None (logged) when it does
+        not start. Share candidates past the share day are held back, unseen: the fork
+        judges the pool alone."""
+        mode = None if route is None else self.mode()
+        share_open = bool(candidates) and self.store.day_open(self._daily_limit())
+        skip = self._skip_reason(route, mode, share_open, bool(candidates), installs_on)
+        if skip is not None:
+            logger.info("Collective Wisdom suggestion check skipped: %s", skip)
+            return None
+        if not share_open:
+            candidates = {}  # Share has had its day; the fork judges the pool alone.
+        return mode, candidates
+
     def _installs_on(self) -> bool:
         """Whether this check may also judge the org-recommended pool: the install tool was
         registered (the host wired a pool) and the setting is on now (``installs_enabled``;
         turning it off at runtime stops the pool reads, the registered tool only refuses)."""
         return self.install_pool is not None and installs_enabled(self.setting)
+
+    def _installs_due(self) -> bool:
+        """``_installs_on`` and the install day is still open: checked before any fork starts."""
+        return self._installs_on() and self.install_store.day_open(
+            self._daily_limit(INSTALL_DAILY_LIMIT_SETTING))
 
     @staticmethod
     def _skip_reason(route: dict[str, Any] | None, mode: str | None, share_open: bool,
@@ -1056,15 +1071,14 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
             outcome = self._show_install(suggestion, route, by_card=by_card)
         finally:
             self._fence.leave()
-        if outcome in {"delivering", "injected"}:
+        if outcome in {"delivering", "injected", "posted", "uncertain"}:
             if outcome == "injected":
                 self.install_store.record("injected", slug, surface=route.get("platform"))
-            return True
-        if outcome in {"posted", "uncertain"}:
-            self.install_store.mark_seen(skill_id, str(version), "asked")  # Shown: remembered.
-            self.install_store.record("shown", slug, skill_id=skill_id, version=version,
-                                      surface=route.get("platform") or "local", via="card",
-                                      uncertain=True if outcome == "uncertain" else None)
+            elif outcome != "delivering":  # Posted: shown, so remembered.
+                self.install_store.mark_seen(skill_id, str(version), "asked")
+                self.install_store.record("shown", slug, skill_id=skill_id, version=version,
+                                          surface=route.get("platform") or "local", via="card",
+                                          uncertain=True if outcome == "uncertain" else None)
             return True
         self.install_store.set_pending_state(suggestion["id"], "undelivered")
         self.install_store.block_today()

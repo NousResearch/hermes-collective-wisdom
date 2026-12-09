@@ -673,8 +673,7 @@ class _RealHost:
 
     def build(self, settings=None):
         values = {INSTALL_SETTING: True, **(settings or {})}
-        return auto_suggest_host.build(self.ctx, self.host, self.profile,
-                                       lambda key, default: values.get(key, default),
+        return auto_suggest_host.build(self.ctx, self.host, self.profile, values.get,
                                        fork_task=FORK_TASK, installs=True)
 
 
