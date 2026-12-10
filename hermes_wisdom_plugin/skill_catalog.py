@@ -14,6 +14,7 @@ import json
 import os
 import re
 import threading
+import time
 import uuid
 from collections import OrderedDict
 from contextlib import contextmanager
@@ -22,7 +23,8 @@ from functools import wraps
 from .catalog_deadline import deadline_scope
 from .catalog_validation import validate_effect
 from .errors import (
-    WisdomAuthError, WisdomConflict, WisdomNotFound, WisdomUnavailable, WisdomValidationError,
+    WisdomAuthError, WisdomConflict, WisdomError, WisdomNotFound, WisdomUnavailable,
+    WisdomValidationError,
 )
 from .managed_target import validate_managed_target
 from .package import PackagePolicyError, source_fingerprint
@@ -32,6 +34,17 @@ _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._~-]{0,191}", re.ASCII)
 _OPAQUE = re.compile(r"[A-Za-z0-9_-]{16,256}", re.ASCII)
 _CONTEXT_FIELDS = {"profile_key", "plugin_key", "request_id", "deadline_ms"}
 _MAX_PAGES = 128
+# Who shared a team skill. "You" is the viewer's own share (Hermes words it for the viewer); anyone
+# else is named by the Portal for that exact version. Names are decoration, so a page asks the
+# Portal at most once per batch of 8, within a few seconds, and remembers the answers.
+VIEWER = "You"
+_PORTAL_ID = re.compile(r"[A-Za-z0-9_-]{1,128}", re.ASCII)
+_NAME_BATCH = 8
+_NAME_BUDGET_S = 3.0
+_NAME_TIMEOUT = (2, 3)
+_NAME_TTL_S = 3600.0
+_NAME_RETRY_S = 120.0
+_MAX_NAMES = 1024
 
 
 def digest(value):
@@ -149,6 +162,7 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
         self.source = f"plugin.{owner_digest}.{self.name}"
         self.host = host
         self._pages = OrderedDict()
+        self._names = OrderedDict()
         self._lock = threading.Lock()
 
     def validate(self, request, fields):
@@ -248,8 +262,9 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
         return digest([owner, context["profile_key"],
                        method, request.get("query", "")])
 
-    def entry(self, row):
-        """Map catalog metadata only; core stamps the authoritative owner/source."""
+    def entry(self, row, viewer=None):
+        """Map catalog metadata only; core stamps the authoritative owner/source. ``viewer`` is the
+        signed-in account id, so the viewer's own shares are authored by ``VIEWER``."""
         skill_id = row["id"]
         if type(skill_id) is not str or not _ID.fullmatch(skill_id):
             raise WisdomValidationError("invalid team skill id")
@@ -268,7 +283,9 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
             "category": _category(row), "usage": _usage(row),
             "provider": {"id": self.name, "plugin_id": self.plugin_key, "label": self.label,
                          "version": str(version) if version is not None else None,
-                         "author": row.get("created_by_display_name") or row.get("author_name"),
+                         "author": (VIEWER if viewer and row.get("created_by_user_id") == viewer
+                                    else row.get("created_by_display_name")
+                                    or row.get("author_name")),
                          "managed_state": state, "scan_verdict": "unknown", "actions": actions},
         }
 
@@ -278,9 +295,56 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
         with self.opened() as (service, owner):
             scope = self._scope(request, owner, "search")
             if request.get("cursor") is not None:
-                return self._page(request, scope)
-            rows = service.search_skills(request.get("query", ""))
-            return self._page(request, scope, [self.entry(row) for row in rows])
+                page = self._page(request, scope)
+            else:
+                rows = service.search_skills(request.get("query", ""))
+                viewer = owner.get("account_id")
+                page = self._page(request, scope, [self.entry(row, viewer) for row in rows])
+            self._name_publishers(service, owner, page["items"])
+            return page
+
+    def _name_publishers(self, service, owner, items):
+        """Fill in each listed skill's publisher from the Portal; a slow or refusing Portal
+        leaves the rest unnamed rather than holding up the list."""
+        lookup = getattr(service, "notice_publishers", None)
+        if lookup is None:
+            return
+        now = time.monotonic()
+        pending = self._unnamed(owner.get("account_id"), items, now)
+        for start in range(0, len(pending), _NAME_BATCH):
+            batch = pending[start:start + _NAME_BATCH]
+            try:
+                names = lookup([{"skill_id": key[1], "version": key[2]}
+                                for key, _provider in batch], timeout=_NAME_TIMEOUT)
+            except WisdomError:  # opened() still rechecks the owner after the page
+                names = {}
+            with self._lock:
+                for key, provider in batch:
+                    provider["author"] = (names.get(key[1:]) or {}).get("publisher_display_name")
+                    self._names[key] = (now + (_NAME_TTL_S if names else _NAME_RETRY_S),
+                                        provider["author"])
+                    self._names.move_to_end(key)
+                while len(self._names) > _MAX_NAMES:
+                    self._names.popitem(last=False)
+            if not names or time.monotonic() > now + _NAME_BUDGET_S:
+                break
+
+    def _unnamed(self, account, items, now):
+        """Name rows from memory; return the (key, provider) pairs still to ask the Portal."""
+        pending = []
+        for item in items:
+            provider = item["provider"]
+            if (provider["author"] is not None or provider["version"] is None
+                    or not _PORTAL_ID.fullmatch(item["id"])):
+                continue
+            key = (account, item["id"], int(provider["version"]))
+            with self._lock:
+                known = self._names.get(key)
+            if known is not None and known[0] > now:
+                provider["author"] = known[1]
+            else:
+                pending.append((key, provider))
+        return pending
 
     @endpoint("id", "version")
     def inspect(self, request):  # pylint: disable=too-many-locals

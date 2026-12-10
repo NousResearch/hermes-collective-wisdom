@@ -14,6 +14,7 @@ from test_gateway_advisory_share import FINDINGS, AdvisoryClient
 from test_share_command import ShareCli
 from test_skill_catalog import request
 
+from hermes_wisdom_plugin import catalog_share
 from hermes_wisdom_plugin.catalog_provider import CatalogProvider
 
 
@@ -89,6 +90,8 @@ def test_review_binds_the_exact_package_and_confirm_publishes_once(sharing):
     assert review["identifier"] == provider.source + ":reviewed-skill"
     assert review["installation_revision"] is None and review["version"] == "1"
     assert review["target_relative_path"] == "reviewed-skill"
+    # Hermes titles the share and shows its version: the first line only says how the team gets it.
+    assert review["summary"].splitlines()[0] in catalog_share._HANDLING.values()
     assert {row["path"] for row in review["files"]} >= {"SKILL.md", "skill.manifest.json"}
     assert review["scan"]["policy"] == "allow" and review["acknowledgements_required"] == []
     assert review["expires_at_ms"] == 1900000

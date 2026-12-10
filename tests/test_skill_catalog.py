@@ -89,6 +89,46 @@ def test_rows_carry_team_usage_and_gateway_category(catalog):
     assert "share" not in first["provider"]["actions"]
 
 
+def test_rows_name_their_publisher_once_and_the_viewer_as_you(catalog):
+    provider, service, rows, _target, _closed = catalog
+    viewer = service.native_owner()["account_id"]
+    for row in rows:
+        del row["created_by_display_name"]
+        row["created_by_user_id"] = "someone-else"
+    rows[0]["created_by_user_id"] = viewer
+    calls = []
+
+    def publishers(references, *, timeout):
+        calls.append([ref["skill_id"] for ref in references])
+        assert timeout == (2, 3)
+        return {(ref["skill_id"], ref["version"]):
+                {"publisher_display_name": "Ada " + ref["skill_id"]} for ref in references}
+
+    service.notice_publishers = publishers
+    items = provider.search(request(query="", limit=20))["data"]["items"]
+    assert items[0]["provider"]["author"] == "You"
+    assert items[1]["provider"]["author"] == "Ada skill-1"
+    assert [len(batch) for batch in calls] == [8, 8, 3]
+    provider.search(request(query="", limit=20))
+    assert len(calls) == 3
+
+
+def test_an_unreachable_portal_leaves_publishers_unnamed_without_failing_search(catalog):
+    provider, service, rows, _target, _closed = catalog
+    for row in rows:
+        del row["created_by_display_name"]
+    calls = []
+
+    def unreachable(references, *, timeout):
+        calls.append((references, timeout))
+        raise WisdomAuthError("Portal origin is unavailable")
+
+    service.notice_publishers = unreachable
+    result = provider.search(request(query="", limit=20))
+    assert result["ok"] and len(calls) == 1
+    assert {item["provider"]["author"] for item in result["data"]["items"]} == {None}
+
+
 def test_ready_source_offers_share_only_with_share_authority(catalog):
     provider, service, _rows, _target, _closed = catalog
     assert provider.availability(request())["data"] == {

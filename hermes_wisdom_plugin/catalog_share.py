@@ -196,14 +196,15 @@ def _files(prepared):
 
 
 def _summary(plan, prepared, name):
+    """One line on how the team gets it, then the copy its card shows. Hermes titles a share and
+    shows its version, so a new share's first line names neither; a resumed one says it resumes."""
     if plan["kind"] != "publish":
         return plan["summary"]
     title = text(prepared.get("editorial_name") or name, limit=256)
-    first = (f"Finish sharing {title} as version {plan['version']}."
-             if prepared.get("operation_id")
-             else f"Share {title} with your team as version {plan['version']}.")
     handling = _HANDLING.get(str(prepared.get("publication_mode")), _HANDLING["managed"])
-    lines = [f"{first} {handling}", text(prepared.get("description") or "", limit=2048),
+    first = (f"Finish sharing {title} as version {plan['version']}. {handling}"
+             if prepared.get("operation_id") else handling)
+    lines = [first, text(prepared.get("description") or "", limit=2048),
              text(prepared.get("copy_provenance_line") or "", limit=512)]
     return "\n".join(line for line in lines if line)
 

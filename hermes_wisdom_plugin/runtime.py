@@ -302,13 +302,14 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         return revision
 
     def notice_publishers(
-        self, references: list[dict[str, Any]],
+        self, references: list[dict[str, Any]], *, timeout: tuple[float, float] = (5, 12),
     ) -> dict[tuple[str, int], dict[str, str | None]]:
         """Resolve at most one bounded Portal batch for the current owner."""
         from .publisher_names import publisher_names  # pylint: disable=import-outside-toplevel
         owner = self._installation_owner()
         assert self.client is not None
-        result = publisher_names(self.account, references, session=self.client.session)
+        result = publisher_names(self.account, references, session=self.client.session,
+                                 timeout=timeout)
         if owner != self._installation_owner():
             raise WisdomAuthError("Collective Wisdom publisher owner changed")
         return result
