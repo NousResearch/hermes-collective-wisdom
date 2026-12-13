@@ -28,7 +28,7 @@ from .catalog_lifecycle import (
     PermissionDenied, SkillChanged, detail_row, entry_fields, inactive_skills, listed_skill,
     listed_version, milliseconds, raw_content, transition,
 )
-from .catalog_table import recommended_version, team_usage, team_usage_unit
+from .catalog_table import recommended_version, team_installs, team_usage, team_usage_unit
 from .catalog_team import VIEWER, TeamName, Viewer, viewer
 from .catalog_validation import ReasonTooLong, validate_effect
 from .errors import (
@@ -302,7 +302,7 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
             # The version the team recommends; a Hermes that predates the field drops it.
             "recommended_version": str(recommended) if recommended is not None else None,
             # Lifecycle facts; a Hermes that predates them drops them too.
-            "usage_unit": team_usage_unit(row), **lifecycle,
+            "usage_unit": team_usage_unit(row), "installs": team_installs(row), **lifecycle,
             "published_at_ms": milliseconds(shown.get("published_at")),
             "requirements": requirements(shown.get("system_spec")),
             "provider": {"id": self.name, "plugin_id": self.plugin_key, "label": self.label,

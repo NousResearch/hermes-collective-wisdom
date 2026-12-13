@@ -49,6 +49,17 @@ def team_usage(row: dict) -> int | None:
     return value if counted and 0 <= value <= 9007199254740991 else None
 
 
+def team_installs(row: dict) -> int | None:
+    """How many installed the skill, whatever ``team_usage`` counts, for "most installed".
+
+    Gateway always sends it, so a list can rank by installs where every member count is below
+    the privacy minimum. A Hermes that predates the field drops it.
+    """
+    value = row.get("install_count")
+    counted = isinstance(value, int) and not isinstance(value, bool)
+    return value if counted and 0 <= value <= 9007199254740991 else None
+
+
 def team_usage_unit(row: dict) -> str | None:
     """What ``team_usage`` counted for this row: ``members`` (distinct teammates), ``installs``
     (installations, so one person on three agents counts three), or None with no count."""

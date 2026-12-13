@@ -43,8 +43,8 @@ Native Wisdom effects enter the same facade when available.
 
 Search and inspect rows carry `usage`, how many other members used the skill in the last 30 days
 (Gateway's `members_30d`, null below its privacy minimum; a Gateway without it gives the team
-`install_count`), and `category` (Gateway's optional `category`, else null). Rows never offer
-`share`.
+`install_count`), `installs` (the team `install_count`, whatever `usage` counts, so a list can rank by
+installs too), and `category` (Gateway's optional `category`, else null). Rows never offer `share`.
 
 The provider declares the `lifecycle` feature. Rows also say what `usage` counts (`usage_unit`),
 whether the skill is live (`status`, and for one that is not: who retired it, why and when),

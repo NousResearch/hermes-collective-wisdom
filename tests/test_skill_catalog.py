@@ -86,6 +86,8 @@ def test_rows_carry_team_usage_and_gateway_category(catalog):
     assert (second["usage"], second["category"]) == (12, None)
     assert (third["usage"], third["category"]) == (None, None)
     assert hidden["usage"] is None
+    # The install count rides beside either usage, so a list can still rank by installs.
+    assert [row["installs"] for row in (first, second, third, hidden)] == [7, 7, None, 9]
     assert "share" not in first["provider"]["actions"]
 
 
