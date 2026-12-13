@@ -45,7 +45,7 @@ def test_slack_catalog_transient_failure_requires_new_read_command(tmp_path, com
         before = JsonState(tmp_path).get("wisdom-reviews")
         result = ui.runtime.begin_catalog(ui.caller, command, target)
         assert _native_review_reply(result) == (
-            "Collective Wisdom is temporarily unavailable. "
+            "Team Skills is temporarily unavailable. "
             f"Resend your /wisdom {command} command to retry."
         )
         assert service.reads == 1

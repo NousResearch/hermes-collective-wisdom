@@ -52,7 +52,7 @@ const isPositiveInt = value => Number.isInteger(value) && value > 0
 const isAuthError = error => error?.status === 401 || error?.statusCode === 401 || /\b401\b/.test(text(error?.message))
 // Electron IPC may preserve only the HTTP error message, not statusCode.
 const isUnavailable = error => error?.status === 503 || error?.statusCode === 503 || /\b503\b/.test(text(error?.message))
-const UNAVAILABLE_MESSAGE = 'Collective Wisdom is temporarily unavailable.'
+const UNAVAILABLE_MESSAGE = 'Team Skills is temporarily unavailable.'
 // errors.STALE_CONTROL_MESSAGE, the line Slack and Telegram show for a control no longer offered.
 const STALE_CONTROL_MESSAGE = 'This control is no longer available. Run /wisdom share <skill> again.'
 const CHOICE_FAILED = "Couldn't complete that. Please try again."
@@ -421,7 +421,7 @@ function reviewProblems(review, kind, acknowledgements = {}, preview = false) {
 }
 
 function reviewContinuation(kind) {
-  return ['publication', 'update', 'install'].includes(kind) ? 'the Wisdom review' : null
+  return ['publication', 'update', 'install'].includes(kind) ? 'the Team Skills review' : null
 }
 
 function ReviewAcknowledgements({ busy, kind, onChange, onReview, review, value }) {
@@ -981,7 +981,7 @@ function Installed({ bootstrap, client, lifecycle, viewId }) {
         jsxs('div', { className: 'min-w-0 flex-1', children: [
           jsx('div', { className: 'text-sm font-medium', children: label(item) }),
           jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: removed
-            ? `${text(item.status_text || 'Removed from this computer outside Wisdom')} · v${item.version || '?'} was installed`
+            ? `${text(item.status_text || 'Removed from this computer outside Team Skills')} · v${item.version || '?'} was installed`
             : `Installed v${item.version || '?'}${item.modified ? ' · local edits detected · preservation required' : ''}` }),
           jsx('p', { 'aria-live': 'polite', className: 'text-xs text-(--ui-text-tertiary)', style: { overflowWrap: 'anywhere' }, children: removed ? 'Install it again from Catalog.' : preservationBlocked ? 'Update review unavailable: enable preservation to protect local edits.' : checkStatus }),
           jsx(OperationOutcome, { kind: outcome?.kind === 'uninstall' ? 'Uninstall' : 'Update', result: outcome?.skill_id === item.skill_id ? outcome : null })
@@ -1028,8 +1028,8 @@ function Settings({ bootstrap, client, lifecycle, viewId }) {
   if (settings.error && isUnavailable(settings.error)) return jsx(ReadFailure, { error: settings.error, title: 'Settings unavailable', onRetry: () => settings.refetch() })
   return jsxs('div', { className: 'space-y-6', children: [
     jsx(Section, { title: 'Recommendations', description: mode === 'fixed'
-      ? 'Off: proactive Wisdom recommendations are paused. You can still browse and review skills here.'
-      : 'On: Wisdom may show useful skill and update recommendations.', children:
+      ? 'Off: proactive Team Skills recommendations are paused. You can still browse and review skills here.'
+      : 'On: Team Skills may show useful skill and update recommendations.', children:
       jsxs('div', { className: 'flex gap-2', children: [
         jsx(Button, { disabled: current.mode_writable === false || mode === 'agent' || setMode.isPending, onClick: () => setMode.mutate('agent'), size: 'sm', type: 'button', variant: mode === 'agent' ? 'secondary' : 'ghost', children: 'On' }),
         jsx(Button, { disabled: current.mode_writable === false || mode === 'fixed' || setMode.isPending, onClick: () => setMode.mutate('fixed'), size: 'sm', type: 'button', variant: mode === 'fixed' ? 'secondary' : 'ghost', children: 'Off' })
@@ -1387,7 +1387,7 @@ function InCardShare({ busy, card, client, freshView, lifecycle, onDone, onFindi
       jsx(Button, { disabled: working, onClick: onKeep, size: 'sm', type: 'button', variant: 'secondary', children: 'Cancel' }),
       jsx(Button, { disabled: working || problems.length > 0 || (warningRequired && (!warningComplete || !accepted)), loading: publish.isPending, onClick: () => publish.mutate(value), size: 'sm', type: 'button', children: 'Share' })
     ] }),
-    jsx('a', { href: WISDOM_ROUTE, className: 'text-xs text-(--ui-accent)', onClick: event => { event.preventDefault(); if (!working) onFindings() }, children: 'Open in Wisdom' })
+    jsx('a', { href: WISDOM_ROUTE, className: 'text-xs text-(--ui-accent)', onClick: event => { event.preventDefault(); if (!working) onFindings() }, children: 'Open in Team Skills' })
   ] }) })
 }
 
@@ -1489,7 +1489,7 @@ function Enrollment({ client, lifecycle, viewId, onEnrolled, onCancel }) {
   }), async (_result, token, isCurrent) => {
     await queryClient.invalidateQueries({ exact: true, queryKey: [...ROOT_KEY, 'bootstrap', lifecycle.key] })
     if (isCurrent(token)) {
-      host.notify({ kind: 'success', message: 'Collective Wisdom enrolled for this profile' })
+      host.notify({ kind: 'success', message: 'Team Skills enrolled for this profile' })
       onEnrolled?.()
     }
   }, 'Enrollment was not completed')
@@ -1601,20 +1601,20 @@ function WisdomPage({ client }) {
   let content
   if (!available) {
     content = jsxs('div', { className: 'space-y-3', children: [
-      jsx(EmptyState, { title: 'Collective Wisdom unavailable', description: connectionId ? `Gateway is ${gateway}. Reconnect before opening a new review.` : 'Desktop did not provide a connection identity. This SDK/backend combination cannot safely route Wisdom operations.' }),
+      jsx(EmptyState, { title: 'Team Skills unavailable', description: connectionId ? `Gateway is ${gateway}. Reconnect before opening a new review.` : 'Desktop did not provide a connection identity. This SDK/backend combination cannot safely route Team Skills operations.' }),
       jsx(Button, { onClick: () => setManualGeneration(value => value + 1), type: 'button', variant: 'secondary', children: 'Recheck connection' })
     ] })
   } else if (bootstrap.error || view.error) {
     const error = [bootstrap.error, view.error].find(isAuthError) || bootstrap.error || view.error
     content = jsxs('div', { className: 'space-y-3', children: [
-      jsx(EmptyState, { title: isAuthError(error) ? 'Ownership must be rechecked' : 'Collective Wisdom unavailable', description: isAuthError(error) ? 'The backend rejected this owner/view. Cached data was dropped; create a fresh view for the current connection and profile.' : isUnavailable(error) ? UNAVAILABLE_MESSAGE : text(error?.message || error) }),
+      jsx(EmptyState, { title: isAuthError(error) ? 'Ownership must be rechecked' : 'Team Skills unavailable', description: isAuthError(error) ? 'The backend rejected this owner/view. Cached data was dropped; create a fresh view for the current connection and profile.' : isUnavailable(error) ? UNAVAILABLE_MESSAGE : text(error?.message || error) }),
       jsx(Button, { onClick: isUnavailable(error) ? () => {
         if (bootstrap.error) bootstrap.refetch()
         if (view.error) view.refetch()
       } : () => setManualGeneration(value => value + 1), type: 'button', variant: 'secondary', children: isUnavailable(error) ? 'Retry' : 'Reload with a fresh review' })
     ] })
   } else if (!bootstrap.data || !view.data) {
-    content = jsx('p', { className: 'p-5 text-sm text-(--ui-text-tertiary)', children: 'Loading owner-bound Wisdom data…' })
+    content = jsx('p', { className: 'p-5 text-sm text-(--ui-text-tertiary)', children: 'Loading owner-bound Team Skills data…' })
   } else if (bootstrap.data.status?.configured !== true) {
     content = jsx(Enrollment, { client, lifecycle, viewId: view.data.view_id })
   } else if (tab === 'installed') {
@@ -1644,12 +1644,12 @@ function WisdomPage({ client }) {
   return jsxs('div', { className: 'flex h-full min-h-0 flex-col', children: [
     jsxs('header', { className: 'shrink-0 space-y-3 border-b border-(--ui-stroke-secondary) px-5 py-4', children: [
       jsxs('div', { className: 'flex flex-wrap items-center justify-between gap-2', children: [
-        jsxs('div', { className: 'flex items-center gap-2', children: [jsx(Codicon, { name: 'library', size: '1rem' }), jsx('h1', { className: 'text-base font-semibold', children: 'Collective Wisdom' })] }),
+        jsxs('div', { className: 'flex items-center gap-2', children: [jsx(Codicon, { name: 'library', size: '1rem' }), jsx('h1', { className: 'text-base font-semibold', children: 'Team Skills' })] }),
         surfaces.notification_settings === true
           ? jsx(Button, { onClick: () => setTab('settings'), size: 'sm', type: 'button', variant: tab === 'settings' ? 'secondary' : 'ghost', children: 'Settings' })
           : null
       ] }),
-      jsx('nav', { 'aria-label': 'Collective Wisdom sections', className: 'flex flex-wrap gap-1', children: tabs.map(([value, title]) =>
+      jsx('nav', { 'aria-label': 'Team Skills sections', className: 'flex flex-wrap gap-1', children: tabs.map(([value, title]) =>
         jsx(Button, { onClick: () => setTab(value), size: 'sm', type: 'button', variant: tab === value ? 'secondary' : 'ghost', children: title }, value)
       ) })
     ] }),
@@ -1665,7 +1665,7 @@ function WisdomPage({ client }) {
 
 export default {
   id: 'collective-wisdom',
-  name: 'Collective Wisdom',
+  name: 'Team Skills',
   description: 'Share, browse, install, and update team skills with exact review.',
   defaultEnabled: false,
   register(ctx) {
@@ -1676,11 +1676,11 @@ export default {
     // (/suggestions/desktop-card, /views, /bootstrap) cannot race core's cold hot-mount
     // (NousResearch/hermes-agent issue 163818). Remove once the host re-routes the losing request.
     const client = { active: () => active, rest: async (...args) => {
-      if (!active) throw Object.assign(new Error('Collective Wisdom plugin is disabled.'), { stale: true })
+      if (!active) throw Object.assign(new Error('Team Skills plugin is disabled.'), { stale: true })
       while (!warmed) {
         if (warming) {
           await warming
-          if (!active) throw Object.assign(new Error('Collective Wisdom plugin is disabled.'), { stale: true })
+          if (!active) throw Object.assign(new Error('Team Skills plugin is disabled.'), { stale: true })
         } else {
           const first = Promise.resolve().then(() => ctx.rest(...args))
           warming = first.then(() => { warmed = true; warming = null }, () => { warming = null })
@@ -1715,8 +1715,8 @@ export default {
     ctx.onDispose(() => { active = false; slashDialog.close() })
     const contributions = [
       { id: 'page', area: ROUTES_AREA, data: { path: WISDOM_ROUTE }, render: () => jsx(WisdomPage, { client }) },
-      { id: 'nav', area: SIDEBAR_NAV_AREA, order: 60, data: { codicon: 'library', label: 'Wisdom', path: WISDOM_ROUTE } },
-      { id: 'open', area: PALETTE_AREA, data: { id: 'collective-wisdom.open', label: 'Collective Wisdom: Open', keywords: ['wisdom', 'skills', 'catalog', 'install', 'contribute'], run: () => host.navigate(WISDOM_ROUTE) } },
+      { id: 'nav', area: SIDEBAR_NAV_AREA, order: 60, data: { codicon: 'library', label: 'Team Skills', path: WISDOM_ROUTE } },
+      { id: 'open', area: PALETTE_AREA, data: { id: 'collective-wisdom.open', label: 'Team Skills: Open', keywords: ['wisdom', 'skills', 'catalog', 'install', 'contribute'], run: () => host.navigate(WISDOM_ROUTE) } },
       { id: 'slash-dialog', area: COMPOSER_AREAS.top, render: () => jsx(WisdomDialogHost, { client }) },
       { id: 'slash-middleware', area: COMPOSER_AREAS.middleware, order: 40, data: { handler: openDiscovery } }
     ]

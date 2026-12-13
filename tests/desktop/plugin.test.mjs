@@ -1005,7 +1005,7 @@ test('catalog offers Reinstall for a skill removed outside Wisdom through the sa
 test('installed rows flag a skill removed outside Wisdom without update controls', async () => {
   const managed = { ...bootstrap, installations: [{
     skill_id: 'skill-1', slug: 'one', version: 1, state: 'removed', modified: false,
-    removed_outside_wisdom: true, status_text: 'Removed from this computer outside Wisdom'
+    removed_outside_wisdom: true, status_text: 'Removed from this computer outside Team Skills'
   }] }
   const loaded = await loadPlugin((path, options, owner) => {
     if (path === '/views') return { view_id: `view-${owner.connectionId}-${owner.profile}` }
@@ -1016,7 +1016,7 @@ test('installed rows flag a skill removed outside Wisdom without update controls
   const mounted = await renderPage(loaded)
   await click(button(mounted, 'Installed'))
 
-  assert.match(mounted.container.textContent, /Removed from this computer outside Wisdom · v1 was installed/)
+  assert.match(mounted.container.textContent, /Removed from this computer outside Team Skills · v1 was installed/)
   assert.doesNotMatch(mounted.container.textContent, /Installed v1/)
   assert.equal(button(mounted, 'Check for updates'), undefined)
   assert.ok(button(mounted, 'Remove'))
@@ -1237,7 +1237,7 @@ test('uninstall requires the exact installed snapshot and confirms its review id
 test('uninstall review says a skill removed outside Wisdom is already gone', async () => {
   const installation = {
     skill_id: 'skill-1', slug: 'one', version: 1, state: 'removed', modified: false,
-    removed_outside_wisdom: true, status_text: 'Removed from this computer outside Wisdom'
+    removed_outside_wisdom: true, status_text: 'Removed from this computer outside Team Skills'
   }
   const loaded = await loadPlugin((path, options, owner) => {
     if (path === '/views') return { view_id: `view-${owner.connectionId}-${owner.profile}` }
@@ -1910,7 +1910,7 @@ test('401 drops the old view and offers a fresh ownership recheck', async () => 
   await mounted.cleanup()
 })
 
-const transient = () => new Error('Error invoking remote method: 503: {"detail":"Collective Wisdom is temporarily unavailable."}')
+const transient = () => new Error('Error invoking remote method: 503: {"detail":"Team Skills is temporarily unavailable."}')
 
 test('page Retry refetches only failed bootstrap data, not a fresh view or effect', async () => {
   let failing = true
@@ -1919,7 +1919,7 @@ test('page Retry refetches only failed bootstrap data, not a fresh view or effec
     return baseHandler(path, options, owner)
   })
   const mounted = await renderPage(loaded)
-  assert.match(mounted.container.textContent, /Collective Wisdom is temporarily unavailable\./)
+  assert.match(mounted.container.textContent, /Team Skills is temporarily unavailable\./)
   assert.doesNotMatch(mounted.container.textContent, /upstream credentials|Reload with a fresh review/)
   assert.equal(loaded.calls.rest.filter(([path]) => path === '/bootstrap').length, 1)
   failing = false
@@ -1939,7 +1939,7 @@ test('slash catalog Retry refetches read-only catalog and never invokes install'
   })
   const mounted = await renderComposerContribution(loaded)
   await submitComposer(loaded, { text: '/wisdom browse helper' })
-  assert.match(mounted.container.textContent, /Collective Wisdom is temporarily unavailable\./)
+  assert.match(mounted.container.textContent, /Team Skills is temporarily unavailable\./)
   assert.equal(button(mounted, 'Install'), undefined)
   failing = false
   await click(button(mounted, 'Retry'))
@@ -1959,7 +1959,7 @@ test('failed detail read hides approval and Retry only reads detail', async () =
   const mounted = await renderComposerContribution(loaded)
   await submitComposer(loaded, { text: '/wisdom show skill-1' })
   assert.equal(button(mounted, 'Install'), undefined)
-  assert.match(mounted.container.textContent, /Collective Wisdom is temporarily unavailable\./)
+  assert.match(mounted.container.textContent, /Team Skills is temporarily unavailable\./)
   failing = false
   await click(button(mounted, 'Retry'))
   assert.ok(button(mounted, 'Install'))
@@ -1978,8 +1978,8 @@ test('transient effect failure never replays an Install confirmation or offers r
   await click(button(mounted, 'Install'))
   assert.equal(loaded.calls.rest.filter(([path]) => path === '/install/confirm').length, 1)
   assert.equal(button(mounted, 'Retry'), undefined)
-  assert.equal(loaded.calls.notify.at(-1)?.message, 'Collective Wisdom is temporarily unavailable.')
-  assert.equal(loaded.calls.notify.at(-1)?.detail, 'Collective Wisdom is temporarily unavailable.')
+  assert.equal(loaded.calls.notify.at(-1)?.message, 'Team Skills is temporarily unavailable.')
+  assert.equal(loaded.calls.notify.at(-1)?.detail, 'Team Skills is temporarily unavailable.')
   assert.equal(loaded.calls.notify.some(item => item.kind === 'success'), false)
   await mounted.cleanup()
 })
@@ -1992,7 +1992,7 @@ test('slash dialog retries failed view creation only while its origin remains cu
   })
   const mounted = await renderComposerContribution(loaded)
   await submitComposer(loaded, { text: '/wisdom' })
-  assert.match(mounted.container.textContent, /Collective Wisdom is temporarily unavailable\./)
+  assert.match(mounted.container.textContent, /Team Skills is temporarily unavailable\./)
   failing = false
   await click(button(mounted, 'Retry'))
   assert.match(mounted.container.textContent, /Useful skill/)
@@ -2029,7 +2029,7 @@ test('update-check Retry repeats only the owner-bound read, never update review 
   const mounted = await renderPage(loaded)
   await click(button(mounted, 'Installed'))
   await click(button(mounted, 'Check for updates'))
-  assert.match(mounted.container.textContent, /Collective Wisdom is temporarily unavailable\./)
+  assert.match(mounted.container.textContent, /Team Skills is temporarily unavailable\./)
   assert.equal(loaded.calls.rest.filter(([request]) => request === path).length, 1)
   failing = false
   await click(button(mounted, 'Retry'))

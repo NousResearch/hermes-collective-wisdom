@@ -104,9 +104,9 @@ DESKTOP_CHECK_IN_TTL = 10 * 60
 TOOL_SCHEMA = {
     "name": TOOL,
     "description": (
-        "Show the owner the Collective Wisdom card for a skill Hermes suggested sharing. "
-        "Call it only when a Collective Wisdom message asks you to, with that exact skill "
-        "name (and, in a Collective Wisdom background check, a one-line reason). It only "
+        "Show the owner the Team Skills card for a skill Hermes suggested sharing. "
+        "Call it only when a Team Skills message asks you to, with that exact skill "
+        "name (and, in a Team Skills background check, a one-line reason). It only "
         "displays a card: the owner chooses Share, Not now or Don't ask again for this "
         "skill on it. It never shares, uploads or publishes anything."
     ),
@@ -418,9 +418,9 @@ def _why(candidate: Mapping[str, Any]) -> str:
 def verdict_prompt(candidate: Mapping[str, Any]) -> str:
     """A short structured question about one skill, from its local facts only."""
     return "\n".join((
-        "Collective Wisdom check, answer with JSON only. One of my own Hermes skills "
+        "Team Skills check, answer with JSON only. One of my own Hermes skills "
         f"{_why(candidate)} in this session. Would teammates in my organization benefit if I "
-        "shared it through Collective Wisdom? Answer no if it looks personal, specific to this "
+        "shared it through Team Skills? Answer no if it looks personal, specific to this "
         "machine or project, unfinished, or likely to contain secrets.",
         f"Skill: {_name(candidate.get('name'))}",
         f"Description: {clean_text(candidate.get('description')) or '(none)'}",
@@ -432,7 +432,7 @@ def verdict_prompt(candidate: Mapping[str, Any]) -> str:
 def fork_prompt(candidates: list[Mapping[str, Any]]) -> str:
     """The background fork's task: judge these skills, suggest at most one through the tool."""
     lines = [
-        "Collective Wisdom background check. This is not a message to reply to, and nothing "
+        "Team Skills background check. This is not a message to reply to, and nothing "
         "here asks you to change files or run commands.",
         "These are my own Hermes skills from this session:",
     ]
@@ -444,7 +444,7 @@ def fork_prompt(candidates: list[Mapping[str, Any]]) -> str:
     )
     lines.extend((
         "Using what you saw in this session, decide whether one of them would clearly help "
-        "teammates in my organization if I shared it through Collective Wisdom. Skip any that "
+        "teammates in my organization if I shared it through Team Skills. Skip any that "
         "look personal, specific to this machine or project, unfinished, or likely to contain "
         "secrets.",
         f"If one clearly qualifies, call {TOOL} once with its exact name as skill and a "
@@ -477,7 +477,7 @@ def parse_verdict(answer: object) -> tuple[bool, str]:
 def approval_prompt(skill: str) -> str:
     """The injected user turn: ask for the card, never for a share."""
     return (
-        f'Collective Wisdom: my skill "{skill}" may be worth sharing with my team. Call the '
+        f'Team Skills: my skill "{skill}" may be worth sharing with my team. Call the '
         f'{TOOL} tool with skill "{skill}" so I can choose. Don\'t share, upload or publish '
         "anything yourself. After the tool returns, reply with one short sentence."
     )
@@ -487,7 +487,7 @@ def local_card(suggestion: Mapping[str, Any], profile: str = "default") -> str:
     """The text form of the card for the CLI, TUI and Desktop."""
     skill = _name(suggestion.get("skill"))
     quoted = shlex.quote(skill)
-    lines = [f"Collective Wisdom: share {skill} with your team?"]
+    lines = [f"Team Skills: share {skill} with your team?"]
     if suggestion.get("description"):
         lines.append(clean_text(suggestion["description"]))
     if suggestion.get("reason"):
@@ -1027,7 +1027,7 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
             )
         if not isinstance(suggestion, dict):
             raise PermissionError(
-                "No Collective Wisdom suggestion is waiting for that skill in this conversation."
+                "No Team Skills suggestion is waiting for that skill in this conversation."
             )
         route = suggestion["route"]
         if route.get("kind") == "messaging":
@@ -1035,11 +1035,11 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
             if not isinstance(delivery, dict) or delivery.get("state") != "queued":
                 self.store.set_pending_state(suggestion["id"], "undelivered")
                 self.store.record("not_shown", skill, why="card_unavailable")
-                raise PermissionError("The Collective Wisdom card could not be shown here.")
+                raise PermissionError("The Team Skills card could not be shown here.")
             self._watch_native(suggestion, delivery, by_card=False)
             return json.dumps({
                 "status": "queued", "executed": False,
-                "instruction": ("The Collective Wisdom card appears after your reply. Tell the "
+                "instruction": ("The Team Skills card appears after your reply. Tell the "
                                 "user in one short sentence; do not share anything yourself."),
             }, sort_keys=True)
         self.store.record("shown", skill, surface=route.get("platform") or "local")
@@ -1071,13 +1071,13 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
         """The fork's one suggestion: record it; _fork_check delivers it after the fork."""
         if origin != self.fork_origin:
             raise PermissionError(
-                "Only Collective Wisdom's own background check can suggest a skill.")
+                "Only the Team Skills background check can suggest a skill.")
         with self._lock:
             offer = self._offer
             item = self._offered(offer, skill, session_id)
             if offer is None or item is None:
                 raise PermissionError(
-                    "Collective Wisdom can suggest only one of the skills it asked about, once.")
+                    "Team Skills can suggest only one of the skills it asked about, once.")
             offer["suggested"] = skill
             offer["reason"] = reason
         self.store.mark_seen(skill, item["content_hash"], "asked")
@@ -1100,7 +1100,7 @@ def suggestions_text(store: SuggestionStore, profile: str = "default",
     """What Hermes suggested and decided, and how to undo Never."""
     value = store.snapshot()
     command = hermes_command(profile)
-    lines = ["Collective Wisdom: automatic share suggestions", ""]
+    lines = ["Team Skills: automatic share suggestions", ""]
     never = sorted(value["suppressed"])
     lines.append("Never suggested: " + (", ".join(never) if never else "none"))
     if never:
@@ -1168,7 +1168,7 @@ SUGGESTIONS_ACTIONS = ("list", "dismiss", "never", "allow")
 
 def suggestions_refusal() -> str:
     """Refuse the suggestions log outside the owner's own sessions, naming no skill."""
-    return ("Your Collective Wisdom suggestions are private. Open /wisdom suggestions in a "
+    return ("Your Team Skills suggestions are private. Open /wisdom suggestions in a "
             "private chat with Hermes; nothing was shown here.")
 
 

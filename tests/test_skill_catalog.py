@@ -64,7 +64,7 @@ def test_search_maps_existing_catalog_and_pages_past_twenty(catalog):
     assert third["next_cursor"] is None
     row = all_rows[0]
     assert row["provider"] == {
-        "id": "team", "plugin_id": "collective-wisdom", "label": "Team skills",
+        "id": "team", "plugin_id": "collective-wisdom", "label": "Team Skills",
         "version": "2", "author": "A teammate", "managed_state": "not_installed",
         "scan_verdict": "unknown", "actions": ["install"],
     }
@@ -87,6 +87,18 @@ def test_rows_carry_team_usage_and_gateway_category(catalog):
     assert (third["usage"], third["category"]) == (None, None)
     assert hidden["usage"] is None
     assert "share" not in first["provider"]["actions"]
+
+
+def test_rows_carry_the_version_the_team_recommends(catalog):
+    provider, _service, rows, _target, _closed = catalog
+    rows[0]["recommendation"] = {"version": 1, "source": "admin_approval"}
+    rows[1]["recommendation"] = None
+    rows[2]["recommendation"] = {"version": True}
+    first, second, third = provider.search(request(query="", limit=3))["data"]["items"]
+    assert first["recommended_version"] == "1"
+    assert second["recommended_version"] is third["recommended_version"] is None
+    # A row shows the version Install gets: the recommended one, else the latest.
+    assert [row["provider"]["version"] for row in (first, second, third)] == ["1", "2", "2"]
 
 
 def test_rows_name_their_publisher_once_and_the_viewer_as_you(catalog):
@@ -132,7 +144,7 @@ def test_an_unreachable_portal_leaves_publishers_unnamed_without_failing_search(
 def test_ready_source_offers_share_only_with_share_authority(catalog):
     provider, service, _rows, _target, _closed = catalog
     assert provider.availability(request())["data"] == {
-        "state": "ready", "message": "", "shares": True}
+        "state": "ready", "message": "", "shares": True, "organization": None, "role": "member"}
     service.may_publish = lambda: False
     assert provider.availability(request())["data"]["shares"] is False
 
@@ -180,7 +192,8 @@ def test_availability_probes_gateway_and_hides_setup_pending(catalog):
     provider, service, _rows, _target, _closed = catalog
     probes = []
     service.probe_discovery = lambda: probes.append(True)
-    assert provider.availability(request())["data"] == {"state": "ready", "message": "", "shares": True}
+    assert provider.availability(request())["data"] == {
+        "state": "ready", "message": "", "shares": True, "organization": None, "role": "member"}
     assert probes == [True]  # one bounded probe; the discarded rows are never listed or enriched
 
     def lost():
@@ -281,6 +294,22 @@ def test_inspect_uses_exact_downloaded_bytes_but_never_creates_install_receipt(c
     }
     assert ("version", "skill-1", 1) in client.calls
     assert service.installed._read() == original and target.is_dir()
+
+
+def test_inspect_without_a_version_previews_the_one_the_team_recommends(catalog):
+    from test_install_review import Client
+
+    provider, service, _rows, _target, _closed = catalog
+    client = Client()
+    service.client = client
+    service.skill_detail = lambda _id: {
+        "skill": {"id": "skill-1", "slug": "managed-skill",
+                  "recommendation": {"version": 1, "source": "admin_approval"}},
+        "latest_version_detail": {"version": {"version": 2}},
+    }
+    preview = provider.inspect(request(id="skill-1"))
+    assert preview["ok"] and preview["data"]["entry"]["provider"]["version"] == "1"
+    assert ("version", "skill-1", 1) in client.calls
 
 
 @pytest.mark.parametrize("status, actions", [

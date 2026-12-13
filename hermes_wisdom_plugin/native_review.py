@@ -19,7 +19,10 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 from .catalog_table import COLUMNS as CATALOG_COLUMNS
-from .catalog_table import installed_cell, one_line, page_bounds, version_cell
+from .catalog_table import (
+    RECOMMENDED_MARK, installed_cell, one_line, page_bounds, recommended_line, recommended_version,
+    version_cell,
+)
 from .catalog_table import PAGE_SIZE as CATALOG_PAGE_SIZE
 from .enrollment_review import DISCLOSURE_VERSION, record_owner, review_owner
 from .errors import (
@@ -166,17 +169,17 @@ class NativeView:  # pylint: disable=too-many-instance-attributes
 
 def callback_value(record_id: str, action: str) -> str:
     if not record_id or len(record_id) > 32 or not action or len(action) > 32:
-        raise ValueError("invalid native Wisdom control")
+        raise ValueError("invalid native Team Skills control")
     return f"wi:agent:{action}:{record_id}"
 
 
 def parse_callback(value: str) -> tuple[str, str]:
     parts = str(value or "").split(":")
     if len(parts) != 4 or parts[:2] != ["wi", "agent"]:
-        raise ValueError("Collective Wisdom control was not recognized.")
+        raise ValueError("Team Skills control was not recognized.")
     action, record_id = parts[2:]
     if not action or not record_id or len(action) > 32 or len(record_id) > 32:
-        raise ValueError("Collective Wisdom control was not recognized.")
+        raise ValueError("Team Skills control was not recognized.")
     return record_id, action
 
 
@@ -519,6 +522,11 @@ def _catalog_facts(row: dict[str, Any], version: Any, detail: Any) -> list[str]:
     facts = []
     if version is not None:
         facts.append(f"Version: v{_safe(version)}")
+    recommendation = row.get("recommendation")
+    if version is not None and recommended_version(recommendation) == version:
+        facts.append("Recommended")
+    elif line := recommended_line(recommendation, version):
+        facts.append(line)
     if detail:
         facts.append(_safe(" ".join(str(detail).split())))
     facts.append(_installed_label(row))
@@ -551,10 +559,11 @@ def _catalog_entry(
         actions.append(NativeAction("Open in Portal", url=_safe(row["portal_url"])))
     item = NativeItem(title, "\n".join(_catalog_facts(row, version, detail)) or "Published skill",
                       actions)
+    recommended = recommended_version(row.get("recommendation")) is not None
     return item, NativeTableRow(
-        (title, version_cell(version), installed_cell(status),
+        (title + (RECOMMENDED_MARK if recommended else ""), version_cell(version), installed_cell(status),
          one_line(detail) or "No description"), title,
-        f"{version_cell(version)} · {_installed_label(row)}",
+        ("Recommended · " if recommended else "") + f"{version_cell(version)} · {_installed_label(row)}",
         one_line(detail) or "No description",
     )
 
@@ -564,7 +573,7 @@ def _catalog_navigation(total: int, page: int, pages: int) -> tuple[str, list[Na
 
     The controls are card actions on their own row: table layouts render card actions
     beside the table's own controls, but not navigation actions."""
-    text = f" · {total} skill{'s' if total != 1 else ''}, newest first"
+    text = f" · {total} skill{'s' if total != 1 else ''}, recommended first, then most used"
     if pages > 1:
         text += f" · page {page + 1} of {pages}"
     actions = []
@@ -576,7 +585,7 @@ def _catalog_navigation(total: int, page: int, pages: int) -> tuple[str, list[Na
 
 
 def _catalog_view(plan: dict[str, Any], state: str, page: object = 0) -> NativeView:
-    """Browse pages through every skill, newest first; show and versions keep one card."""
+    """Browse pages through every skill in ``team_order``; show and versions keep one card."""
     command = str(plan.get("command") or "browse").title()
     catalog = _catalog_rows(plan.get("data"))
     page, pages = page_bounds(len(catalog), page) if command == "Browse" else (0, 1)
@@ -594,7 +603,7 @@ def _catalog_view(plan: dict[str, Any], state: str, page: object = 0) -> NativeV
         position, navigation = _catalog_navigation(len(catalog), page, pages)
         summary += position
     return NativeView(
-        "Collective Wisdom catalog", summary,
+        "Team Skills catalog", summary,
         items, notice=(f"State: {state}" if state != "pending" else ""),
         actions=navigation, dismissed=state != "pending",
         table=_catalog_table(rows, items) if command == "Browse" and rows else None,
@@ -649,7 +658,7 @@ def _fresh_package_plan(record: dict[str, Any], action: str, service: Any, *,
         if old.get(key) is not None and fresh.get(key) != old.get(key):
             raise WisdomConflict("The displayed package changed; open it again")
     if not _plan_owner_matches({**record, "plan": fresh}):
-        raise WisdomAuthError("Collective Wisdom review owner changed")
+        raise WisdomAuthError("Team Skills review owner changed")
     return fresh
 
 
@@ -686,7 +695,7 @@ def _validate_review_action(record: dict[str, Any], action: str) -> None:
         return
     plan = record.get("plan")
     if action not in {"confirm", "confirm.partial"} or not isinstance(plan, dict):
-        raise WisdomValidationError("Collective Wisdom action was not recognized")
+        raise WisdomValidationError("Team Skills action was not recognized")
     operation = record.get("operation")
     if operation in {"install", "update"} and (
         not record.get("package_files")
@@ -715,7 +724,7 @@ def _validate_review_action(record: dict[str, Any], action: str) -> None:
         or _requires_partial_acknowledgement(plan) != (action == "confirm.partial")
         or receipt_missing
     ):
-        raise WisdomValidationError("Collective Wisdom action is not allowed")
+        raise WisdomValidationError("Team Skills action is not allowed")
 
 
 def _publication_effect(action: str, service: Any, receipt: str,
@@ -834,7 +843,7 @@ def _settings_view(record: dict[str, Any]) -> NativeView:
             "settings.mute.off" if muted else "settings.mute.1w",
         ))
     return NativeView(
-        "Collective Wisdom settings",
+        "Team Skills settings",
         "Pause sharing suggestions and skill recommendations for you, not your teammates. "
         "You can still browse and install skills.", [item], actions=actions,
     )
@@ -991,7 +1000,7 @@ def _candidate_view(plan: dict[str, Any], team_name: str | None = None) -> Nativ
                       "model_unavailable", "disclosure_blocked", "package_preparation_failed"}:
         reason = "not prepared"
     return NativeView(
-        "Hermes Collective Wisdom",
+        "Hermes Team Skills",
         "You created a skill that could help your team\n\n"
         f"Skill name: {_safe(name, 'Name unavailable')}\n"
         f"What it does: {_safe(description)}\n"
@@ -1146,7 +1155,7 @@ def _suggest_terminal_view(plan: dict[str, Any], state: str, result: Any = None)
         elif publication_state == "published":
             title, detail = "Sharing request completed", "Check publication status to confirm team availability."
     return NativeView(
-        "Collective Wisdom contribution", name,
+        "Team Skills contribution", name,
         [NativeItem(title, detail)],
         actions=[NativeAction("Resume review", "suggest.resume")] if state == "kept" else [],
         notice=f"State: {state}", dismissed=state != "kept",
@@ -1354,7 +1363,7 @@ def _suggest_view(plan: dict[str, Any], state: str, result: Any = None) -> Nativ
         return _suggest_prepared_view(plan)
     name = _skill_name(plan)
     return NativeView(
-        "Collective Wisdom contribution", name,
+        "Team Skills contribution", name,
         [NativeItem("Review unavailable", "This review can't continue on this card.")],
         notice=f"Nothing has been uploaded. Run /wisdom share {name} again to start a new review.",
         dismissed=True,
@@ -1682,7 +1691,7 @@ def _share_status_view(plan: dict[str, Any], state: str) -> NativeView:
                          "hasn't finished. Nothing new was uploaded. Run /wisdom share "
                          f"{name} again to check on it.")
     return NativeView(
-        "Hermes Collective Wisdom", name, [NativeItem(title, detail)],
+        "Hermes Team Skills", name, [NativeItem(title, detail)],
         actions=[NativeAction("OK", "cancel")] if state == "pending" else [],
         dismissed=state != "pending",
     )
@@ -1692,11 +1701,11 @@ def _effect_view(
     record: dict[str, Any], plan: dict[str, Any], state: str,
     authority_details: list[str] | None = None,
 ) -> NativeView:
-    title = "Collective Wisdom review"
+    title = "Team Skills review"
     summary = _summary(plan)
     details = list(authority_details or [])
     details.extend(_fact_lines(_public_review(plan)))
-    item = NativeItem(summary, "\n".join(details) or "Review the exact action in Collective Wisdom.")
+    item = NativeItem(summary, "\n".join(details) or "Review the exact action in Team Skills.")
     if state != "pending":
         result = record.get("result")
         operation = str(record.get("operation") or "")
@@ -1742,9 +1751,9 @@ def assessment_view(job: dict[str, Any], advice: dict[str, Any] | None = None) -
     reference = job.get("reference") if isinstance(job.get("reference"), dict) else job
     subject = _skill_name(reference)
     return NativeView(
-        "Collective Wisdom",
+        "Team Skills",
         f"{_safe(subject)} is available.",
-        [NativeItem("Review available", "Open Collective Wisdom to inspect and choose an action.")],
+        [NativeItem("Review available", "Open Team Skills to inspect and choose an action.")],
     )
 
 
@@ -1772,7 +1781,7 @@ class NativeReviewController:
     def _insert(self, service: Any, invocation: NativeInvocation, operation: str, plan: dict[str, Any], *, explanation: str = "") -> dict[str, Any]:
         owner = record_owner(service, {"operation": operation})
         if invocation.profile != owner.get("profile_name"):
-            raise WisdomAuthError("Collective Wisdom review owner changed")
+            raise WisdomAuthError("Team Skills review owner changed")
         identity = secrets.token_urlsafe(12)
         record = {
             "id": identity, "owner": copy.deepcopy(owner), "route": self._route(invocation),
@@ -1922,9 +1931,9 @@ class NativeReviewController:
             updated = {**record, "failure": "share_preparation_failed"}
         if service.native_owner() != record["owner"]:
             self.state.compare_replace(record, {**record, "state": "cancelled"})
-            raise WisdomAuthError("Collective Wisdom review owner changed")
+            raise WisdomAuthError("Team Skills review owner changed")
         if not self.state.compare_replace(record, updated):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
         return copy.deepcopy(updated)
 
     def request_card(
@@ -1932,7 +1941,7 @@ class NativeReviewController:
     ) -> dict[str, Any]:
         """Post a card whose view and choices live in ``OPERATION_CARDS``."""
         if operation not in OPERATION_CARDS:
-            raise WisdomValidationError("Collective Wisdom card was not recognized")
+            raise WisdomValidationError("Team Skills card was not recognized")
         return self._insert(service, invocation, operation, plan)
 
     @staticmethod
@@ -1995,7 +2004,7 @@ class NativeReviewController:
             displayed = _prepared_review(service, record["plan"])
             updated = self._sharing_review(record, record["plan"], displayed, service, False)
         if not self.state.compare_replace(record, updated):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
         return copy.deepcopy(updated)
 
     def _existing_share(
@@ -2030,7 +2039,7 @@ class NativeReviewController:
                     raise WisdomConflict("The publication owner changed; open it again")
                 updated = {**record, "screen": "approval", "page": 0, "inspected_through": 0}
                 if not self.state.compare_replace(record, updated):
-                    raise WisdomConflict("Collective Wisdom review changed; open it again")
+                    raise WisdomConflict("Team Skills review changed; open it again")
                 return copy.deepcopy(updated)
         return self._insert(service, invocation, "share_status", {
             "operation": "share_status", "skill_name": skill_name, "allowed": False,
@@ -2057,14 +2066,14 @@ class NativeReviewController:
         updated = {**record, "screen": "gateway_advisory", "gateway_advisory": True,
                    "page": 0, "inspected_through": 0}
         if not self.state.compare_replace(record, updated):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
         return copy.deepcopy(updated)
 
     def load(self, record_id: str) -> dict[str, Any]:
         row = self.state.get(record_id)
         if row is None:
             # A card whose record is gone (pruned or from another install) is stale.
-            raise StaleControlError("Collective Wisdom review was not found")
+            raise StaleControlError("Team Skills review was not found")
         return row
 
     def stale_control(self, record: dict[str, Any], action: str) -> bool:
@@ -2099,13 +2108,13 @@ class NativeReviewController:
             or record.get("message_id")
             or not str(message_id or "")
         ):
-            raise WisdomConflict("Collective Wisdom review message changed")
+            raise WisdomConflict("Team Skills review message changed")
         bound = {
             **record, "message_id": str(message_id), "updated_at": self.clock(),
             "display_ready": True,
         }
         if not self.state.compare_replace(record, bound):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
         return copy.deepcopy(bound)
 
     def pending(self, owner: dict[str, Any], *, invocation: NativeInvocation | None = None, limit: int = 100) -> list[dict[str, Any]]:
@@ -2152,7 +2161,7 @@ class NativeReviewController:
             "updated_at": self.clock(), "display_ready": False,
         }
         if not self.state.compare_replace(record, result):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
         return copy.deepcopy(result)
 
     def _navigation_action(  # pylint: disable=too-many-return-statements
@@ -2167,17 +2176,17 @@ class NativeReviewController:
             inspect = getattr(service, f"native_{record['operation']}_inspect")
             files = inspect(record["plan"]["receipt"])
             if not authority() or not _owner_matches(record, service, invocation):
-                raise WisdomAuthError("Collective Wisdom review owner changed")
+                raise WisdomAuthError("Team Skills review owner changed")
             return self._navigate(record, action, package_files=files)
         if action == "share" and record.get("operation") == "candidate":
             if record["plan"].get("facts", {}).get("editorial_status") != "complete":
                 refreshed = service.prepare_candidate_offer(record["plan"]["event_id"])
                 if not authority() or not _owner_matches(record, service, invocation):
-                    raise WisdomAuthError("Collective Wisdom review owner changed")
+                    raise WisdomAuthError("Team Skills review owner changed")
                 updated = {**record, "plan": {**refreshed, "operation": "candidate", "allowed": False},
                            "display_ready": False, "updated_at": self.clock()}
                 if not self.state.compare_replace(record, updated):
-                    raise WisdomConflict("Collective Wisdom review changed; open it again")
+                    raise WisdomConflict("Team Skills review changed; open it again")
                 return updated
             return self._prepare_candidate(record, service, invocation, authority)
         if (
@@ -2193,14 +2202,14 @@ class NativeReviewController:
     ) -> dict[str, Any]:
         plan = service.notification_settings(may_apply=authority, include_mute_control=True)
         if not authority() or not _owner_matches(record, service, invocation):
-            raise WisdomAuthError("Collective Wisdom review owner changed")
+            raise WisdomAuthError("Team Skills review owner changed")
         result = {
             **record, "operation": "settings", "screen": "offer",
             "display_ready": False,
             "plan": {**plan, "operation": "settings", "allowed": False},
         }
         if not self.state.compare_replace(record, result):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
         return result
 
     @contextmanager
@@ -2211,7 +2220,7 @@ class NativeReviewController:
             return
         fenced = {**record, "display_ready": False}
         if not self.state.compare_replace(record, fenced):
-            raise WisdomConflict("Collective Wisdom presentation changed")
+            raise WisdomConflict("Team Skills presentation changed")
         try:
             yield
         except Exception:
@@ -2240,7 +2249,7 @@ class NativeReviewController:
         result = {**record, "paged": {"identity": identity, "page": target, "seen": sorted(seen)},
                   "display_ready": False, "updated_at": self.clock()}
         if not self.state.compare_replace(record, result):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
         return copy.deepcopy(result)
 
     def _turn_catalog_page(self, record: dict[str, Any], action: str) -> dict[str, Any]:
@@ -2255,7 +2264,7 @@ class NativeReviewController:
         result = {**record, "catalog_page": target, "display_ready": False,
                   "updated_at": self.clock()}
         if not self.state.compare_replace(record, result):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
         return copy.deepcopy(result)
 
     def _navigate(
@@ -2292,7 +2301,7 @@ class NativeReviewController:
                 page, record.get("inspected_through", -1)
             ))
         if not self.state.compare_replace(record, result):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
         return result
 
     def _prepare_candidate(
@@ -2301,7 +2310,7 @@ class NativeReviewController:
     ) -> dict[str, Any]:
         claimed = {**record, "state": "preparing"}
         if not self.state.compare_replace(record, claimed):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
         try:
             plan, prepared = self._candidate_local_review(record, service)
             if prepared.get("editorial_status") != "complete":
@@ -2329,9 +2338,9 @@ class NativeReviewController:
             # Explicit retryable failure, never success or a packaging diagnosis.
             result = {**record, "failure": "share_preparation_failed", "display_ready": False}
         if not self.state.compare_replace(claimed, result):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
         if not authority() or not _owner_matches(record, service, invocation):
-            raise WisdomAuthError("Collective Wisdom review owner changed")
+            raise WisdomAuthError("Team Skills review owner changed")
         return result
 
     def act(  # pylint: disable=too-many-branches,too-many-return-statements,too-many-arguments
@@ -2344,22 +2353,22 @@ class NativeReviewController:
         if state not in {"pending", "kept", "applying", "preparing"} or not _owner_matches(
             record, service, invocation
         ):
-            raise WisdomAuthError("Collective Wisdom review is no longer current")
+            raise WisdomAuthError("Team Skills review is no longer current")
         if action == "cancel":
             if record.get("effect_action") == "defer":
-                raise WisdomAuthError("Collective Wisdom review action is already in progress")
+                raise WisdomAuthError("Team Skills review action is already in progress")
             if state == "pending":
                 _validate_offered_action(record, action)
             result = {**record, "state": "cancelled", "updated_at": self.clock()}
             if not self.state.compare_replace(record, result):
-                raise WisdomConflict("Collective Wisdom review changed; open it again")
+                raise WisdomConflict("Team Skills review changed; open it again")
             return copy.deepcopy(result)
         if state not in {"pending", "kept"}:
-            raise WisdomAuthError("Collective Wisdom review is no longer current")
+            raise WisdomAuthError("Team Skills review is no longer current")
         if record.get("display_ready") is False:
             raise WisdomConflict("Wait for the exact review to finish displaying")
         if self.clock() >= record["expires_at"]:
-            raise WisdomAuthError("Collective Wisdom review expired; open it again")
+            raise WisdomAuthError("Team Skills review expired; open it again")
         _validate_offered_action(record, action)
         card = OPERATION_CARDS.get(str(record.get("operation") or ""))
         if card is not None:
@@ -2379,12 +2388,12 @@ class NativeReviewController:
         except (WisdomAuthError, WisdomValidationError, ConnectionError, TimeoutError):
             label = None
         if not _owner_matches(record, service, invocation) or authority() is not True:
-            raise WisdomAuthError("Collective Wisdom review owner changed")
+            raise WisdomAuthError("Team Skills review owner changed")
         if not isinstance(label, str) or not label.strip() or label == record["owner"].get("organization_id"):
             return record
         updated = {**record, "team_name": label}
         if not self.state.compare_replace(record, updated):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
         return updated
 
     def _act_pending(  # pylint: disable=too-many-arguments,too-many-positional-arguments,too-many-return-statements
@@ -2420,7 +2429,7 @@ class NativeReviewController:
                 finished = {**record, "state": "completed", "display_ready": False,
                             "updated_at": self.clock()}
                 if not self.state.compare_replace(record, finished):
-                    raise WisdomConflict("Collective Wisdom review changed; open it again")
+                    raise WisdomConflict("Team Skills review changed; open it again")
                 return copy.deepcopy(finished)
             if action == "setup.run":
                 return self._apply(record, action, service, invocation, authority)
@@ -2456,7 +2465,7 @@ class NativeReviewController:
         }}, "screen": "approval", "page": 0, "inspected_through": 0,
                    "display_ready": False, "updated_at": self.clock()}
         if not self.state.compare_replace(record, updated):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
         return copy.deepcopy(updated)
 
     def _defer(
@@ -2468,7 +2477,7 @@ class NativeReviewController:
                    "display_ready": False,
                    "updated_at": self.clock()}
         if not self.state.compare_replace(record, claimed):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
 
         def current() -> bool:
             return _current_effect(
@@ -2478,10 +2487,10 @@ class NativeReviewController:
         try:
             preference = service.prepare_review_deferral(claimed["plan"])
             if not current():
-                raise WisdomAuthError("Collective Wisdom review is no longer current")
+                raise WisdomAuthError("Team Skills review is no longer current")
             outcome = service.defer_review(preference, may_apply=current)
             if outcome.get("deferred") is not True or outcome.get("preference_sync") != "confirmed":
-                raise WisdomConflict("Collective Wisdom deferral was not confirmed")
+                raise WisdomConflict("Team Skills deferral was not confirmed")
         except Exception:
             self.state.compare_replace(claimed, {
                 **claimed, "state": "uncertain", "result": {"outcome": "unknown"},
@@ -2491,7 +2500,7 @@ class NativeReviewController:
         result = {**claimed, "state": "cancelled", "result": outcome,
                   "updated_at": self.clock()}
         if not self.state.compare_replace(claimed, result):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
         return copy.deepcopy(result)
 
     def _resume_kept(
@@ -2504,9 +2513,9 @@ class NativeReviewController:
         refreshed = self._refresh_suggest(record, record["plan"], service)
         result = {**refreshed, "state": "pending", "display_ready": False}
         if not authority() or not _owner_matches(record, service, invocation):
-            raise WisdomAuthError("Collective Wisdom review owner changed")
+            raise WisdomAuthError("Team Skills review owner changed")
         if not self.state.compare_replace(record, result):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
         return copy.deepcopy(result)
 
     def _one_click_package(  # pylint: disable=too-many-branches,too-many-arguments
@@ -2522,11 +2531,11 @@ class NativeReviewController:
             "updated_at": self.clock(),
         }
         if not self.state.compare_replace(record, claimed):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
         if progress is not None:
             try:
                 progress(NativeView(
-                    "Hermes Collective Wisdom",
+                    "Hermes Team Skills",
                     f"{'Installing' if action == 'install' else 'Updating'} {_skill_name(plan)}…",
                 ), claimed)
             except Exception:
@@ -2571,7 +2580,7 @@ class NativeReviewController:
             "updated_at": self.clock(),
         }
         if not self.state.compare_replace(claimed, blocked):
-            raise WisdomConflict("Collective Wisdom review changed; open it again") from None
+            raise WisdomConflict("Team Skills review changed; open it again") from None
         return copy.deepcopy(blocked)
 
     def _show_install_warnings(self, record, claimed, fresh):
@@ -2586,7 +2595,7 @@ class NativeReviewController:
         for key in ("package_files", "inspection_receipt", "page", "inspected_through", "paged"):
             shown.pop(key, None)
         if not self.state.compare_replace(claimed, shown):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
         return copy.deepcopy(shown)
 
     def _prepare_one_click(  # pylint: disable=too-many-arguments,too-many-positional-arguments
@@ -2600,10 +2609,10 @@ class NativeReviewController:
             if action != "install" or plan.get("receipt") or acknowledged:
                 raise
             if not authority() or not _owner_matches(record, service, invocation):
-                raise WisdomAuthError("Collective Wisdom review owner changed") from None
+                raise WisdomAuthError("Team Skills review owner changed") from None
             return self._finish_blocked(record, claimed, action), False
         if not authority() or not _owner_matches(record, service, invocation):
-            raise WisdomAuthError("Collective Wisdom review owner changed")
+            raise WisdomAuthError("Team Skills review owner changed")
         reasons = _compatibility_blocks(fresh)
         if reasons and fresh.get("allowed") is not True:
             return self._finish_blocked(record, claimed, action, reasons), False
@@ -2627,18 +2636,18 @@ class NativeReviewController:
         if fresh.get("allowed") is not True or _requires_partial_acknowledgement(fresh):
             ready.update(screen="approval", page=0, inspected_through=0)
             if not self.state.compare_replace(claimed, ready):
-                raise WisdomConflict("Collective Wisdom review changed; open it again")
+                raise WisdomConflict("Team Skills review changed; open it again")
             return copy.deepcopy(ready), False
         if not authority() or not _owner_matches(record, service, invocation):
-            raise WisdomAuthError("Collective Wisdom review owner changed")
+            raise WisdomAuthError("Team Skills review owner changed")
         if not self.state.compare_replace(claimed, ready):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
         return ready, True
 
     def _publish_progress(self, claimed, progress, label="⏳ Sharing…"):
         """A lost progress acknowledgement cannot authorize publication."""
         try:
-            progress(NativeView("Hermes Collective Wisdom", label), claimed)
+            progress(NativeView("Hermes Team Skills", label), claimed)
         except Exception:
             self.state.compare_replace(claimed, {
                 **claimed, "state": "failed", "failure": "progress_display_failed",
@@ -2654,7 +2663,7 @@ class NativeReviewController:
                                 if key != "receipt"},
                        "display_ready": False, "updated_at": self.clock()}
             if not self.state.compare_replace(record, expired):
-                raise WisdomConflict("Collective Wisdom review changed; open it again")
+                raise WisdomConflict("Team Skills review changed; open it again")
             return copy.deepcopy(expired)
         return None
 
@@ -2681,7 +2690,7 @@ class NativeReviewController:
             "effect_action": action, "updated_at": self.clock(),
         }
         if not self.state.compare_replace(record, claimed):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
         plan = claimed["plan"]
         operation = claimed["operation"]
         if operation == "publish" and progress is not None:
@@ -2730,7 +2739,7 @@ class NativeReviewController:
                 result["portal_url"] = url
         result = self._setup_continuation(result, operation, action, plan, outcome)
         if not self.state.compare_replace(claimed, result):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
         return copy.deepcopy(result)
 
     def _gateway_advisory_outcome(
@@ -2753,7 +2762,7 @@ class NativeReviewController:
             "display_ready": False, "effect_action": None, "updated_at": self.clock(),
         }
         if not self.state.compare_replace(claimed, pending):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
         return copy.deepcopy(pending)
 
     def _acknowledge_gateway(
@@ -2771,7 +2780,7 @@ class NativeReviewController:
                 and _plan_owner_matches({**record, "plan": review})):
             raise WisdomConflict("The publication changed; open it again")
         if not authority() or not _owner_matches(record, service, invocation):
-            raise WisdomAuthError("Collective Wisdom review owner changed")
+            raise WisdomAuthError("Team Skills review owner changed")
         rendered = plan.get("gateway_evidence_hash")
         if not (isinstance(rendered, str) and rendered
                 and review.get("gateway_evidence_hash") == rendered):
@@ -2788,7 +2797,7 @@ class NativeReviewController:
             }, "screen": "approval", "gateway_advisory": False, "page": 0,
                 "inspected_through": 0, "display_ready": False, "updated_at": self.clock()}
         if not self.state.compare_replace(record, updated):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
         return copy.deepcopy(updated)
 
     def _act_special(  # pylint: disable=too-many-arguments,too-many-positional-arguments
@@ -2806,7 +2815,7 @@ class NativeReviewController:
             return self._one_click_package(
                 selected, "install", service, invocation, authority, progress=progress,
             )
-        raise WisdomValidationError("Collective Wisdom action was not recognized")
+        raise WisdomValidationError("Team Skills action was not recognized")
 
     def _sharing_review(
         self, record: dict[str, Any], plan: dict[str, Any], displayed: dict[str, Any],
@@ -2867,7 +2876,7 @@ class NativeReviewController:
     ) -> dict[str, Any]:
         name = str(plan.get("skill_name") or "").strip()
         if not name:
-            raise WisdomValidationError("Collective Wisdom draft review is unavailable")
+            raise WisdomValidationError("Team Skills draft review is unavailable")
         try:
             prepared = service.suggest(name)
         except ShareCopyError as exc:
@@ -2907,7 +2916,7 @@ class NativeReviewController:
     ) -> dict[str, Any]:
         plan = record.get("plan")
         if not isinstance(plan, dict):
-            raise WisdomValidationError("Collective Wisdom draft review is unavailable")
+            raise WisdomValidationError("Team Skills draft review is unavailable")
         result = self._suggest_navigation(action, record, plan, service)
         if result is _UNHANDLED and action == "suggest.ack" and plan.get("native_stage") == "warnings":
             displayed = _prepared_review(service, plan)
@@ -2920,12 +2929,12 @@ class NativeReviewController:
             else:
                 result = self._sharing_review(record, plan, displayed, service, True)
         if result is _UNHANDLED:
-            raise WisdomValidationError("Collective Wisdom action was not recognized")
+            raise WisdomValidationError("Team Skills action was not recognized")
         assert isinstance(result, dict)
         result.pop("paged", None)
         result["display_ready"] = False
         if not self.state.compare_replace(record, result):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
         return copy.deepcopy(result)
 
 

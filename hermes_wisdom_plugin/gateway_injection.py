@@ -95,7 +95,7 @@ def injection_text(status: Mapping[str, Any], profile: str = "default") -> str:
     key = str(status.get("key") or config_key("collective-wisdom"))
     command = f"{hermes_command(profile)} config set {key}"
     if status.get("enabled"):
-        lead = ("Chat suggestions: on (setup allowed Collective Wisdom to start turns in "
+        lead = ("Chat suggestions: on (setup allowed Team Skills to start turns in "
                 "your chats)." if status.get("changed") else "Chat suggestions: on.")
         return f"{lead}\nTo turn them off: {command} false"
     if status.get("configured"):

@@ -68,7 +68,7 @@ def _local_candidate_text(plan, owner):
         return None
     complete = facts.get("editorial_status") == "complete"
     _safe_checks, checks = sharing_checks(plan)
-    return "\n\nCollective Wisdom — local sharing suggestion (not shared)\n" + "\n".join((
+    return "\n\nTeam Skills — local sharing suggestion (not shared)\n" + "\n".join((
         f"Skill: {_safe(editorial.get('editorial_name') or facts.get('name'))}",
         "What it does: " + _safe(editorial.get("editorial_description"),
                                 "Editorial description pending"),
@@ -238,7 +238,7 @@ def _register_fork_task(ctx, runtime, scope) -> str | None:
         return None
     try:
         runtime.registrations.append(ctx.register_auxiliary_task(
-            FORK_TASK, display_name="Collective Wisdom share suggestions",
+            FORK_TASK, display_name="Team Skills share suggestions",
             description=("Background check after a turn: is a skill just created, improved "
                          "or used worth sharing with the team?"),
             inherit_from="background_review",
@@ -337,7 +337,7 @@ def register(ctx: Any) -> None:
     if "hermes_collective_wisdom_refinement" in scope.auxiliary_tasks:
         runtime.registrations.append(ctx.register_auxiliary_task(
             "hermes_collective_wisdom_refinement",
-            display_name="Collective Wisdom refinement review",
+            display_name="Team Skills refinement review",
             description=(
                 "Classify only ambiguous local skill refinements after an owning human turn."
             ),

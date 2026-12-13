@@ -257,7 +257,7 @@ def callback_invocation(  # pylint: disable=too-many-locals
     except Exception as exc:
         raise PermissionError("Slack callback authorization is unavailable.") from exc
     if not allowed:
-        raise PermissionError("You are not authorized to use this Collective Wisdom control.")
+        raise PermissionError("You are not authorized to use this Team Skills control.")
     return NativeInvocation(
         platform="slack",
         profile=adapter_profile(adapter),

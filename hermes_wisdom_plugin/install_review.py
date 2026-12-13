@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlparse
 
 from pydantic import ValidationError
 
+from .catalog_table import recommended_version
 from .compatibility import evaluate, skill_declarations
 from .contract import (
     SystemSpecification,
@@ -123,6 +124,13 @@ _REVIEW_FIELDS = (
 )
 
 
+def _default_version(skill: dict[str, Any], published: list[int]) -> int:
+    """The version an install that names none gets: the one the team recommends while it is
+    still published, as the Portal's Install gives it; otherwise the newest publication."""
+    recommended = recommended_version(skill.get("recommendation"))
+    return recommended if recommended in published else max(published)
+
+
 @dataclass(frozen=True, slots=True)
 class VerifiedInstall:
     """Exact reviewed package ready for a separate transactional executor."""
@@ -154,7 +162,7 @@ class InstallReviewer:  # pylint: disable=too-few-public-methods
     @staticmethod
     def _resolve_reference(reference: str) -> tuple[str, int | None]:
         if not isinstance(reference, str) or not reference.strip():
-            raise PackagePolicyError("invalid Wisdom install reference")
+            raise PackagePolicyError("invalid Team Skills install reference")
         parsed = urlparse(reference)
         raw = (
             parsed.path.rstrip("/").split("/")[-1]
@@ -166,9 +174,9 @@ class InstallReviewer:  # pylint: disable=too-few-public-methods
             if selected:
                 raw_version = selected[-1]
                 if not raw_version.isdigit() or int(raw_version) < 1:
-                    raise PackagePolicyError("invalid Wisdom version selector")
+                    raise PackagePolicyError("invalid Team Skills version selector")
                 if not raw:
-                    raise PackagePolicyError("invalid Wisdom install reference")
+                    raise PackagePolicyError("invalid Team Skills install reference")
                 return raw, int(raw_version)
         if "@v" in raw:
             skill_id, raw_version = raw.rsplit("@v", 1)
@@ -177,10 +185,10 @@ class InstallReviewer:  # pylint: disable=too-few-public-methods
                 or not raw_version.isdigit()
                 or int(raw_version) < 1
             ):
-                raise PackagePolicyError("invalid Wisdom version selector")
+                raise PackagePolicyError("invalid Team Skills version selector")
             return skill_id, int(raw_version)
         if not raw:
-            raise PackagePolicyError("invalid Wisdom install reference")
+            raise PackagePolicyError("invalid Team Skills install reference")
         return raw, None
 
     def _owner_snapshot(self) -> dict[str, Any]:
@@ -216,10 +224,10 @@ class InstallReviewer:  # pylint: disable=too-few-public-methods
             item for item in discovery.search_skills(slug) if item.get("slug") == slug
         ]
         if len(matches) > 1:
-            raise WisdomConflict("Wisdom skill name is ambiguous")
+            raise WisdomConflict("Team skill name is ambiguous")
         if (not matches or not isinstance(matches[0].get("id"), str)
                 or not matches[0]["id"]):
-            raise WisdomNotFound("Wisdom skill not found")
+            raise WisdomNotFound("Team skill not found")
         self._check_owner(owner)
         return matches[0]["id"]
 
@@ -245,7 +253,7 @@ class InstallReviewer:  # pylint: disable=too-few-public-methods
         if not isinstance(slug, str) or not slug:
             raise WisdomValidationError("Gateway returned an invalid skill slug")
         if requested is not None and slug != requested:
-            raise WisdomValidationError("Wisdom skill slug changed during review")
+            raise WisdomValidationError("Team skill slug changed during review")
         return slug
 
     @staticmethod
@@ -265,7 +273,7 @@ class InstallReviewer:  # pylint: disable=too-few-public-methods
     @staticmethod
     def _update_mode(value: object) -> str | None:
         if value is not None and value not in _UPDATE_MODES:
-            raise PackagePolicyError("invalid Wisdom update mode")
+            raise PackagePolicyError("invalid Team Skills update mode")
         return value if isinstance(value, str) else None
 
     def _reject_existing(
@@ -337,7 +345,7 @@ class InstallReviewer:  # pylint: disable=too-few-public-methods
                 continue
             versions.append(InstallReviewer._positive_int(item.get("version"), "version"))
         if not versions:
-            raise PackagePolicyError("Wisdom skill has no published versions")
+            raise PackagePolicyError("Team skill has no published versions")
         return versions
 
     def _stage_and_scan(  # pylint: disable=too-many-locals
@@ -347,12 +355,12 @@ class InstallReviewer:  # pylint: disable=too-few-public-methods
         try:
             profile_home = getattr(self.host, "profile_home", skills_root.parent)
             if not isinstance(profile_home, Path):
-                raise PackagePolicyError("Wisdom review staging is unsafe")
+                raise PackagePolicyError("Team Skills review staging is unsafe")
             for directory in (profile_home, skills_root):
                 if directory.is_symlink() or (
                     hasattr(directory, "is_junction") and directory.is_junction()
                 ):
-                    raise PackagePolicyError("Wisdom review staging is unsafe")
+                    raise PackagePolicyError("Team Skills review staging is unsafe")
             skills_root.mkdir(parents=True, exist_ok=True, mode=0o700)
             hub = skills_root / ".hub"
             staging_root = hub / "collective-wisdom"
@@ -360,7 +368,7 @@ class InstallReviewer:  # pylint: disable=too-few-public-methods
                 if directory.is_symlink() or (
                     hasattr(directory, "is_junction") and directory.is_junction()
                 ):
-                    raise PackagePolicyError("Wisdom review staging is unsafe")
+                    raise PackagePolicyError("Team Skills review staging is unsafe")
                 directory.mkdir(exist_ok=True, mode=0o700)
             staging_root.chmod(0o700)
             with tempfile.TemporaryDirectory(prefix="review-", dir=staging_root) as raw:
@@ -372,7 +380,7 @@ class InstallReviewer:  # pylint: disable=too-few-public-methods
                     destination.chmod(0o600)
                 result = self.host.scan(staging)
         except OSError as exc:
-            raise PackagePolicyError("Wisdom review staging is unavailable") from exc
+            raise PackagePolicyError("Team Skills review staging is unavailable") from exc
         if not isinstance(result, dict) or not {
             "allowed",
             "verdict",
@@ -420,18 +428,18 @@ class InstallReviewer:  # pylint: disable=too-few-public-methods
         skill = getattr(detail, "skill", None)
         versions = getattr(detail, "versions", None)
         if not isinstance(skill, dict) or skill.get("state") != "active":
-            raise PackagePolicyError("only active Wisdom skills can be installed")
+            raise PackagePolicyError("only active team skills can be installed")
         returned_id = skill.get("id")
         if returned_id is not None and returned_id != skill_id:
-            raise WisdomValidationError("Gateway returned a different Wisdom skill")
+            raise WisdomValidationError("Gateway returned a different team skill")
         slug = self._review_slug(skill, skill_id, requested_slug)
         self._reject_existing(
             skill_id, owner, slug, check_existing=check_existing
         )
         published_versions = self._published_versions(versions)
-        version_number = selected_version or max(published_versions)
+        version_number = selected_version or _default_version(skill, published_versions)
         if version_number not in published_versions:
-            raise PackagePolicyError("selected Wisdom version is not published")
+            raise PackagePolicyError("selected team skill version is not published")
         version_detail = self._request(
             owner, lambda: self.client.version(skill_id, version_number)
         )
@@ -447,7 +455,7 @@ class InstallReviewer:  # pylint: disable=too-few-public-methods
             raise WisdomValidationError("Gateway version skill metadata changed")
         metadata_version = version_metadata.get("version")
         if metadata_version is not None and metadata_version != version_number:
-            raise WisdomValidationError("Gateway returned a different Wisdom version")
+            raise WisdomValidationError("Gateway returned a different team skill version")
         generation = self._generation(skill.get("takedown_generation"))
         content, raw_files = self._request(
             owner,

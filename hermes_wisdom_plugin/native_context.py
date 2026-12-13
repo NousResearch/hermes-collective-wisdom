@@ -30,19 +30,19 @@ def message_id(response: Any, *, platform: str, chat_id: str) -> str:
         payload: dict[str, Any] = result if isinstance(result, dict) else response
         returned_chat = payload.get("channel") or payload.get("chat_id")
         if returned_chat is not None and str(returned_chat) != str(chat_id):
-            raise WisdomValidationError("Collective Wisdom review returned another route")
+            raise WisdomValidationError("Team Skills review returned another route")
         value = payload.get("ts") if platform == "slack" else payload.get("message_id")
     else:
         returned_chat = getattr(response, "chat_id", None)
         chat = getattr(response, "chat", None)
         returned_chat = returned_chat or getattr(chat, "id", None)
         if returned_chat is not None and str(returned_chat) != str(chat_id):
-            raise WisdomValidationError("Collective Wisdom review returned another route")
+            raise WisdomValidationError("Team Skills review returned another route")
         value = getattr(response, "ts", None) if platform == "slack" else getattr(
             response, "message_id", None
         )
     if not str(value or ""):
-        raise WisdomValidationError("Collective Wisdom review message identity is unavailable")
+        raise WisdomValidationError("Team Skills review message identity is unavailable")
     return str(value)
 
 
@@ -69,7 +69,7 @@ class NativeInvocation:  # pylint: disable=too-many-instance-attributes
 def adapter_profile(adapter: Any) -> str:
     """Return secondary ownership or the host's primary process profile."""
     if not hasattr(adapter, "_owner_profile"):
-        raise PermissionError("Collective Wisdom adapter profile binding is unavailable.")
+        raise PermissionError("Team Skills adapter profile binding is unavailable.")
     owner_profile = getattr(adapter, "_owner_profile")
     if owner_profile is None:
         try:
@@ -84,13 +84,13 @@ def adapter_profile(adapter: Any) -> str:
                 host.reset_hermes_home_override(token)
         except (ImportError, AttributeError) as exc:
             raise PermissionError(
-                "Collective Wisdom primary profile binding is unavailable.") from exc
+                "Team Skills primary profile binding is unavailable.") from exc
         if not profile:
-            raise PermissionError("Collective Wisdom primary profile binding is unavailable.")
+            raise PermissionError("Team Skills primary profile binding is unavailable.")
         return profile
     profile = str(owner_profile or "")
     if not profile:
-        raise PermissionError("Collective Wisdom adapter profile binding is unavailable.")
+        raise PermissionError("Team Skills adapter profile binding is unavailable.")
     return profile
 
 
@@ -297,33 +297,33 @@ class InvocationCapture:
             and captured.task is not current_task
         )
         if captured is None or wrong_owner:
-            raise PermissionError("Native Wisdom action has no current admitted invocation.")
+            raise PermissionError("Native Team Skills action has no current admitted invocation.")
         if not captured.command:
             with self._pending_lock:
                 self._pending_lifecycle.pop(self._route_key(captured.invocation), None)
         if not captured.admission.claim():
-            raise PermissionError("Native Wisdom action has no current admitted invocation.")
+            raise PermissionError("Native Team Skills action has no current admitted invocation.")
         if self.clock() - captured.captured_at > self.ttl_seconds:
-            raise PermissionError("Native Wisdom invocation expired; try again.")
+            raise PermissionError("Native Team Skills invocation expired; try again.")
         if expected_command is not None and captured.command != expected_command:
-            raise PermissionError("Native Wisdom invocation command changed.")
+            raise PermissionError("Native Team Skills invocation command changed.")
         if expected_args is not None and captured.raw_args != expected_args:
-            raise PermissionError("Native Wisdom invocation arguments changed.")
+            raise PermissionError("Native Team Skills invocation arguments changed.")
         invocation = captured.invocation
         if lifecycle_ids is not None and (not all(lifecycle_ids) or parent_session_id):
-            raise PermissionError("Native Wisdom lifecycle is not an owning human turn.")
+            raise PermissionError("Native Team Skills lifecycle is not an owning human turn.")
         for expected, actual, message in (
             (expected_actor, invocation.actor_id, "sender"),
             (expected_platform, invocation.platform, "platform"),
         ):
             if expected is not None and actual != expected:
-                raise PermissionError(f"Native Wisdom lifecycle {message} changed.")
+                raise PermissionError(f"Native Team Skills lifecycle {message} changed.")
         if invocation.profile and invocation.profile != profile_name:
-            raise PermissionError("Native Wisdom invocation belongs to another profile.")
+            raise PermissionError("Native Team Skills invocation belongs to another profile.")
         if invocation.chat_type.casefold() not in {"dm", "private", "im"}:
             raise PermissionError("Open a private session to review this installation.")
         if not all((invocation.actor_id, invocation.chat_id, invocation.session_key)):
-            raise PermissionError("Native Wisdom invocation is missing routed identity.")
+            raise PermissionError("Native Team Skills invocation is missing routed identity.")
         self._verify_source(captured, invocation)
         return invocation
 
@@ -335,16 +335,16 @@ class InvocationCapture:
             ("chat_id", invocation.chat_id), ("user_id", invocation.actor_id),
             ("thread_id", invocation.thread_id), ("scope_id", invocation.scope_id),
         )):
-            raise PermissionError("Native Wisdom invocation identity changed.")
+            raise PermissionError("Native Team Skills invocation identity changed.")
         source_profile = str(
             getattr(source, "profile", "") or adapter_profile(invocation.adapter)
         )
         if source_profile != invocation.profile:
-            raise PermissionError("Native Wisdom invocation identity changed.")
+            raise PermissionError("Native Team Skills invocation identity changed.")
         authorize = getattr(captured.gateway, "_is_user_authorized_for_source", None)
         try:
             authorized = bool(authorize(source)) if callable(authorize) else False
         except Exception as exc:
-            raise PermissionError("Native Wisdom actor authorization is unavailable.") from exc
+            raise PermissionError("Native Team Skills actor authorization is unavailable.") from exc
         if not authorized:
-            raise PermissionError("Native Wisdom actor is not authorized by this gateway.")
+            raise PermissionError("Native Team Skills actor is not authorized by this gateway.")

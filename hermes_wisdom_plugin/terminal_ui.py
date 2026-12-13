@@ -14,6 +14,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, cast
 
+from .catalog_table import RECOMMENDED_MARK, recommended_heading, recommended_version
 from .package import LEFT_OUT_LABEL, MAX_METADATA_BYTES, MAX_TREE_BYTES, PackagePolicyError
 
 _SAFE_FINDING_FIELDS = (
@@ -266,7 +267,7 @@ _RECEIPT_COMMANDS = {
 
 
 def _review_header_lines(kind: str, data: dict[str, Any]) -> list[str]:
-    lines = [_REVIEW_TITLES.get(kind, "Collective Wisdom review")]
+    lines = [_REVIEW_TITLES.get(kind, "Team Skills review")]
     for key, label in _REVIEW_FACTS:
         if key in {"skill_id", "operation_id", "draft_id", "review_expires_at"}:
             continue
@@ -651,7 +652,9 @@ def _render_skill_detail(data: dict[str, Any]) -> str:
         item for item in numbers
         if isinstance(item, int) and not isinstance(item, bool) and item > 0
     ]
-    lines.append(f"Latest: v{max(numbers) if numbers else '?'}")
+    newest = max(numbers, default=None)
+    lines[:1] = recommended_heading(lines[0], skill.get("recommendation"), newest)
+    lines.append(f"Latest: v{newest if newest is not None else '?'}")
     lines.append(_installation_status_text(data, skill.get("slug")))
     for key, label in (("security_check", "Security"),
                        ("professionalism_check", "Professionalism")):
@@ -682,8 +685,9 @@ def render_read_command(  # pylint: disable=too-many-locals,too-many-branches,to
                 f" (v{version})"
                 if isinstance(version, int) and not isinstance(version, bool) else ""
             )
+            mark = RECOMMENDED_MARK if recommended_version(row.get("recommendation")) else ""
             description = text(row.get("author_description") or "No description")
-            lines.append(f"  - {text(name)}{suffix}: {description}")
+            lines.append(f"  - {text(name)}{mark}{suffix}: {description}")
             lines.append("    " + _installation_status_text(row))
         if not rows:
             lines.append("No matching shared skills.")
@@ -734,9 +738,9 @@ def render_read_command(  # pylint: disable=too-many-locals,too-many-branches,to
         return "\n".join(lines)
     if isinstance(value, list):
         return "\n".join(
-            (text(command or "Collective Wisdom").title(), f"Results: {len(value)}")
+            (text(command or "Team Skills").title(), f"Results: {len(value)}")
         )
-    lines = [text((command or "Collective Wisdom").replace("-", " ").title())]
+    lines = [text((command or "Team Skills").replace("-", " ").title())]
     for key, label in (
         ("state", "State"), ("configured", "Configured"),
         ("delivery_mode", "Delivery mode"), ("queued", "Queued"),

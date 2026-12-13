@@ -338,6 +338,16 @@ def test_plan_uses_latest_published_and_rejects_bad_selector(tmp_path: Path):
         _reviewer(tmp_path).plan("skill-1@vlatest")
 
 
+def test_plan_without_a_version_installs_the_one_the_team_recommends(tmp_path: Path):
+    client = Client()
+    client.skill_value["recommendation"] = {"version": 1, "source": "admin_approval"}
+    assert _reviewer(tmp_path, client=client).plan("skill-1")["version"] == 1
+    # A named version still wins, and a recommendation no longer published falls back to latest.
+    assert _reviewer(tmp_path, client=client).plan("skill-1@v2")["version"] == 2
+    client.skill_value["recommendation"] = {"version": 7, "source": "admin_approval"}
+    assert _reviewer(tmp_path, client=client).plan("skill-1")["version"] == 2
+
+
 def test_verify_redownloads_exact_bytes_and_returns_baseline(tmp_path: Path):
     reviewer = _reviewer(tmp_path)
     plan = reviewer.plan("skill-1@v1")

@@ -200,7 +200,7 @@ def test_resolve_prefers_id_then_uses_one_exact_case_sensitive_slug():
     client.skill = skill
     assert _discovery(client).resolve_skill("skill-1")["skill"]["id"] == "skill-1"
     assert _discovery(client).resolve_skill("incident-handoff")["skill"]["id"] == "skill-1"
-    with pytest.raises(WisdomNotFound, match="Wisdom skill not found"):
+    with pytest.raises(WisdomNotFound, match="Team skill not found"):
         _discovery(client).resolve_skill("Incident-Handoff")
 
 
@@ -234,7 +234,7 @@ def test_resolve_keeps_missing_and_ambiguous_slug_opaque():
         )
     ]
 
-    with pytest.raises(WisdomNotFound, match="Wisdom skill not found"):
+    with pytest.raises(WisdomNotFound, match="Team skill not found"):
         _discovery(client).resolve_skill("duplicate")
 
 
@@ -348,3 +348,18 @@ def test_search_lists_newest_publication_first_across_pages():
     result = _discovery(client).search_skills()
 
     assert [item["id"] for item in result] == ["newest", "first-only", "old", "undated"]
+
+
+def test_search_lists_recommended_skills_first_then_the_rest_each_most_used_first():
+    client = _Client()
+    client.pages = [_page([
+        _item(id="busy", members_30d=9),
+        _item(id="picked", members_30d=2, recommendation={"version": 1}),
+        _item(id="quiet", members_30d=None, install_count=50),
+        _item(id="picked-hit", members_30d=7, recommendation={"version": 2}),
+    ])]
+
+    result = _discovery(client).search_skills()
+
+    # A null member count (below Gateway's privacy minimum) ranks last, never as installs.
+    assert [item["id"] for item in result] == ["picked-hit", "picked", "busy", "quiet"]

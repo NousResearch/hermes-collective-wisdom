@@ -118,7 +118,7 @@ def test_group_chats_get_no_suggestions_and_no_change(tmp_path, monkeypatch, sur
         reply = _reply(runtime.slash("suggestions never deploy-notes"))
     finally:
         runtime.native.close()
-    assert reply.startswith("Your Collective Wisdom suggestions are private.")
+    assert reply.startswith("Your Team Skills suggestions are private.")
     assert "deploy-notes" not in reply
     assert not SuggestionStore(service._state, tmp_path).suppressed(  # pylint: disable=protected-access
         "deploy-notes")
@@ -126,7 +126,7 @@ def test_group_chats_get_no_suggestions_and_no_change(tmp_path, monkeypatch, sur
 
 def test_shared_safe_view_refuses_suggestions() -> None:
     reply = run_slash(parse_slash("suggestions"), SimpleNamespace())
-    assert reply.startswith("Your Collective Wisdom suggestions are private.")
+    assert reply.startswith("Your Team Skills suggestions are private.")
 
 
 def test_help_lists_the_suggestions_command() -> None:

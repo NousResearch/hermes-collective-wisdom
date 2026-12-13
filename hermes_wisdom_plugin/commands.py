@@ -36,6 +36,9 @@ from .share_suggest import run_share_suggest
 from .catalog_table import COLUMNS as _CATALOG_COLUMNS
 from .catalog_table import installed_cell as _installed_cell
 from .catalog_table import one_line as _one_line
+from .catalog_table import RECOMMENDED_MARK as _RECOMMENDED_MARK
+from .catalog_table import recommended_heading as _recommended_heading
+from .catalog_table import recommended_version as _recommended_version
 from .catalog_table import version_cell as _version_cell
 from .top_command import markdown_cell as _markdown_cell
 from .top_command import markdown_code_cell as _markdown_code_cell
@@ -82,7 +85,7 @@ CONTRIBUTION_COMMANDS = frozenset({
 # usage rankings, which read only this profile's Hermes skill usage.
 SETUP_EXEMPT_COMMANDS = frozenset({"setup", "help", "status"}) | PRIVATE_RANKING_COMMANDS
 SETUP_PROMPT = (
-    "Collective Wisdom isn't set up for this profile yet.\n\n"
+    "Team Skills isn't set up for this profile yet.\n\n"
     "Run `hermes wisdom setup` in your terminal. It shows what data leaves this machine "
     "and, after you accept, enrolls this profile with your team. Nothing has been changed."
 )
@@ -174,7 +177,7 @@ def build_parser(  # pylint: disable=too-many-statements,too-many-locals
         action="store_true",
         help="Accept the local telemetry and owner-private draft disclosure",
     )
-    add("status", "Show local and Gateway Wisdom status")
+    add("status", "Show local and Gateway Team Skills status")
     if scope.allows_cli("settings"):
         settings = add("settings", "Inspect or explicitly change notification assessment mode")
         settings.add_argument(
@@ -182,16 +185,16 @@ def build_parser(  # pylint: disable=too-many-statements,too-many-locals
             choices=("status", "agent", "fixed"),
         )
     if scope.allows_cli("notifications"):
-        notifications = add("notifications", "Show durable local Wisdom notices")
+        notifications = add("notifications", "Show durable local Team Skills notices")
         notifications.add_argument("--mark-seen", action="store_true")
     if scope.allows_cli("mute"):
-        mute = add("mute", "Manage organization-wide proactive Wisdom notifications")
+        mute = add("mute", "Manage organization-wide proactive Team Skills notifications")
         mute.add_argument(
             "mute_duration", nargs="?", default="status",
             choices=["status", "1d", "1w", "30d", "forever", "off"],
         )
     if scope.allows_cli("inbox"):
-        add("inbox", "Read local Wisdom activity without polling or delivery")
+        add("inbox", "Read local Team Skills activity without polling or delivery")
     if scope.allows_cli("maintenance"):
         maintenance = add("maintenance", "Refresh policy or run bounded automatic updates")
         maintenance.add_argument("--refresh-policy", action="store_true")
@@ -199,7 +202,7 @@ def build_parser(  # pylint: disable=too-many-statements,too-many-locals
             "--apply-automatic", action="store_true",
             help="Apply only updates freshly authorized by automatic server policy",
         )
-    add("list", "List published Collective Wisdom skills")
+    add("list", "List published team skills")
     add("browse", "Search the organization catalog by keyword").add_argument(
         "query", nargs="?"
     )
@@ -373,7 +376,7 @@ def build_parser(  # pylint: disable=too-many-statements,too-many-locals
     uninstall = add("uninstall", "Move a managed skill to recoverable trash")
     uninstall.add_argument("skill_id")
     uninstall.add_argument("--yes", action="store_true", help="Confirm recoverable removal")
-    add("help", "Show Collective Wisdom command help")
+    add("help", "Show Team Skills command help")
 
 
 def run_cli(  # pylint: disable=too-many-branches,too-many-return-statements,too-many-statements
@@ -406,7 +409,7 @@ def run_cli(  # pylint: disable=too-many-branches,too-many-return-statements,too
                         "noninteractive setup requires --accept-disclosure"
                     )
                 print(WISDOM_DISCLOSURE)
-                answer = input("Enable Collective Wisdom for this profile? [y/N] ")
+                answer = input("Enable Team Skills for this profile? [y/N] ")
                 if answer.strip().lower() not in {"y", "yes"}:
                     return 7
                 accepted = True
@@ -488,7 +491,7 @@ def run_cli(  # pylint: disable=too-many-branches,too-many-return-statements,too
         _emit(
             {
                 "ok": False,
-                "error": "Collective Wisdom is temporarily unavailable.",
+                "error": "Team Skills is temporarily unavailable.",
                 "category": 8,
             },
             as_json=as_json, error=True,
@@ -608,7 +611,7 @@ def run_slash(  # pylint: disable=too-many-branches,too-many-return-statements
             )
         if command == "setup":
             return (
-                "Set up Collective Wisdom\n\n"
+                "Set up Team Skills\n\n"
                 "Run `hermes wisdom setup` in your terminal to review the disclosure "
                 "and configure this profile."
             )
@@ -647,7 +650,7 @@ def run_slash(  # pylint: disable=too-many-branches,too-many-return-statements
     except (WisdomNotFound, WisdomAuthError, WisdomConflict, WisdomValidationError) as exc:
         return _safe_service_error(exc)
     except Exception:  # pylint: disable=broad-exception-caught
-        return "Collective Wisdom is temporarily unavailable. Try again shortly."
+        return "Team Skills is temporarily unavailable. Try again shortly."
     return _unsupported_command()
 
 
@@ -662,7 +665,7 @@ def read_unavailable(parsed: tuple[str, list[str]]) -> str | None:
         for char in retry
     )
     return (
-        "Collective Wisdom is temporarily unavailable.\n"
+        "Team Skills is temporarily unavailable.\n"
         f"Run /wisdom {retry} again to retry."
     )
 
@@ -674,7 +677,7 @@ def _uninstall_cli(args, service):
     if not args.yes:
         if args.json or not sys.stdin.isatty():
             raise PackagePolicyError("noninteractive uninstall requires --yes")
-        answer = input("Move this managed skill to recoverable Wisdom trash? [y/N] ")
+        answer = input("Move this managed skill to recoverable Team Skills trash? [y/N] ")
         if answer.strip().lower() not in {"y", "yes"}:
             return None
     if plan is not None:
@@ -1017,7 +1020,7 @@ def _terminal_handoff(command):
         "installed-setup": "hermes wisdom installed-setup inspect <skill-name>",
         "uninstall": "hermes wisdom uninstall <skill-name>",
     }
-    return ("Use the terminal for this private Wisdom action.\n\n"
+    return ("Use the terminal for this private Team Skills action.\n\n"
             f"Run `{instructions[command]}`. Nothing has been changed.")
 
 
@@ -1306,7 +1309,7 @@ def _slash_help() -> str:
             rows.append(entry)
     return "\n".join(
         (
-            "Collective Wisdom commands",
+            "Team Skills commands",
             "",
             "Read: /wisdom browse [query] | /wisdom show <skill>",
             "      /wisdom versions <skill> | /wisdom status | /wisdom setup",
@@ -1338,7 +1341,7 @@ def _shared_chat_refusal(command: str) -> str:
 
 
 def _unsupported_command() -> str:
-    return "Unsupported Collective Wisdom command.\n\n" + _slash_help()
+    return "Unsupported Team Skills command.\n\n" + _slash_help()
 
 
 def _paged_arguments(args: list[str], usage: str) -> tuple[str, int]:
@@ -1390,7 +1393,7 @@ def _render_status(value: object) -> str:
         state = "not configured"
     return "\n".join(
         (
-            "Collective Wisdom status",
+            "Team Skills status",
             "",
             f"Setup: {'ready' if configured else 'required'}",
             f"State: {state}",
@@ -1402,8 +1405,11 @@ _BROWSE_COLUMNS = ("#", "Skill", *_CATALOG_COLUMNS[1:])
 
 
 def _browse_cells(item: dict[str, Any]) -> tuple[str, str, str, str]:
+    """The rendered name cell (a literal code span, marked Recommended as the Portal's library
+    marks it) and the plain version, installed and description cells."""
+    mark = _RECOMMENDED_MARK if _recommended_version(item.get("recommendation")) else ""
     return (
-        _text(item.get("slug") or item.get("id") or "Unnamed skill"),
+        _markdown_code_cell(_text(item.get("slug") or item.get("id") or "Unnamed skill")) + mark,
         _version_cell(item.get("latest_version")),
         _installed_cell(item.get("installation_status")),
         _one_line(item.get("author_description") or "No description"),
@@ -1425,10 +1431,10 @@ def _render_browse(rows: object, query: str, page: int) -> str:
             "|---:|:---|:---|:---|:---|",
         ))
         for number, item in enumerate(selected, start=start + 1):
-            slug, version, installed, description = _browse_cells(item)
+            name, version, installed, description = _browse_cells(item)
             # Catalog text is shown as typed: free text is a literal code span.
             lines.append(
-                f"| {number} | {_markdown_code_cell(slug)} | {_markdown_cell(version)}"
+                f"| {number} | {name} | {_markdown_cell(version)}"
                 f" | {_markdown_cell(installed)} | {_markdown_code_cell(description)} |"
             )
         lines.extend(("", "Details: `/wisdom show <skill>`"))
@@ -1476,11 +1482,12 @@ def _render_show(detail: object) -> str:
         or skill.get("author_description")
         or "No description"
     )
+    newest = max(version_numbers) if version_numbers else None
     lines = [
-        slug,
+        *_recommended_heading(slug, skill.get("recommendation"), newest),
         "",
         description,
-        f"Latest: v{max(version_numbers) if version_numbers else '?'}",
+        f"Latest: v{newest if newest is not None else '?'}",
         _installation_status_text(data),
         f"Requirements: {_requirements_summary(latest.get('system_spec'))}",
         _review_states(latest),
@@ -1646,12 +1653,12 @@ def _review_states(value: object) -> str:
 
 def _safe_service_error(exc: Exception) -> str:
     if isinstance(exc, WisdomNotFound):
-        return "That Collective Wisdom item was not found."
+        return "That Team Skills item was not found."
     if isinstance(exc, WisdomAuthError):
-        return "Sign in again or ask your team administrator for Collective Wisdom access."
+        return "Sign in again or ask your team administrator for Team Skills access."
     if isinstance(exc, WisdomConflict):
-        return "The Collective Wisdom item changed. Open it again to see its current state."
-    return "The Collective Wisdom request was invalid."
+        return "The Team Skills item changed. Open it again to see its current state."
+    return "The Team Skills request was invalid."
 
 
 def _positive_version(value: object) -> int | None:

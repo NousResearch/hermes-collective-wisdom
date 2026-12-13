@@ -100,7 +100,7 @@ def test_non_boolean_operator_value_counts_as_set_and_off():
 def test_status_text_names_state_and_profile_scoped_command():
     on = injection_text({"key": KEY, "configured": True, "enabled": True, "changed": True})
     assert on.splitlines() == [
-        "Chat suggestions: on (setup allowed Collective Wisdom to start turns in your chats).",
+        "Chat suggestions: on (setup allowed Team Skills to start turns in your chats).",
         f"To turn them off: hermes config set {KEY} false",
     ]
     off = injection_text({"key": KEY, "configured": True, "enabled": False}, "work")

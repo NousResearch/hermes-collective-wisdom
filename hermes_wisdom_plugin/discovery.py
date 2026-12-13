@@ -10,7 +10,7 @@ from collections.abc import Callable
 from typing import Any, cast
 
 from .catalog_deadline import check as deadline_check
-from .catalog_table import newest_first
+from .catalog_table import team_order
 from .errors import WisdomNotFound, WisdomValidationError
 from .portal_urls import portal_skill_url
 
@@ -33,7 +33,7 @@ class Discovery:
     ) -> None:
         required_client_methods = ("list_skills", "skill", "version")
         if any(not callable(getattr(client, name, None)) for name in required_client_methods):
-            raise TypeError("client must provide Wisdom discovery read methods")
+            raise TypeError("client must provide Team Skills discovery read methods")
         if not callable(check_owner):
             raise TypeError("check_owner must be callable")
         if not isinstance(portal_base_url, str) or not portal_base_url.strip():
@@ -90,7 +90,7 @@ class Discovery:
         return result
 
     def search_skills(self, query: str | None = None) -> list[dict[str, Any]]:
-        """Search authoritative discovery pages without inventing authority, newest first."""
+        """Search authoritative discovery pages without inventing authority, in ``team_order``."""
 
         skills: list[dict[str, Any]] = []
         cursor: str | None = None
@@ -111,13 +111,13 @@ class Discovery:
                 break
             if cursor in seen_cursors:
                 raise WisdomValidationError(
-                    "Gateway returned a repeated Wisdom discovery cursor"
+                    "Gateway returned a repeated Team Skills discovery cursor"
                 )
             seen_cursors.add(cursor)
         else:
-            raise WisdomValidationError("Wisdom discovery exceeded the page limit")
+            raise WisdomValidationError("Team Skills discovery exceeded the page limit")
 
-        skills = newest_first(skills)
+        skills = team_order(skills)
         needle = str(query or "").strip().casefold()
         if not needle:
             return skills
@@ -152,12 +152,12 @@ class Discovery:
             item for item in self.search_skills(raw) if item.get("slug") == raw
         ]
         if len(matches) > 1:
-            raise WisdomNotFound("Wisdom skill not found")
+            raise WisdomNotFound("Team skill not found")
         if matches:
             return self.show(str(matches[0]["id"]))
         if detail is not None:
             return detail
-        raise WisdomNotFound("Wisdom skill not found")
+        raise WisdomNotFound("Team skill not found")
 
     def show(self, skill_id: str) -> dict[str, Any]:
         """Return public metadata plus the newest positive published version."""
@@ -210,14 +210,14 @@ class Discovery:
         """Return one exact positive published version with identity checks."""
         skill_id = _reference(skill_id)
         if not isinstance(version, int) or isinstance(version, bool) or version < 1:
-            raise WisdomValidationError("Wisdom version is invalid")
+            raise WisdomValidationError("Team skill version is invalid")
         client = cast(Any, self.client)
         detail = self._response(lambda: client.version(skill_id, version))
         result = detail.model_dump(mode="json")
         skill = result.get("skill") or {}
         version_row = result.get("version") or {}
         if skill.get("id") != skill_id or version_row.get("version") != version:
-            raise WisdomValidationError("Wisdom version identity changed")
+            raise WisdomValidationError("Team skill version identity changed")
         return result
 
     def _portal_skill_url(self, skill_id: str) -> str:
@@ -236,7 +236,7 @@ class Discovery:
 
 def _reference(value: object) -> str:
     if not isinstance(value, str) or not value.strip() or "\x00" in value:
-        raise WisdomValidationError("Wisdom skill reference is invalid")
+        raise WisdomValidationError("Team skill reference is invalid")
     return value
 
 

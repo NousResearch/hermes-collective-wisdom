@@ -16,7 +16,7 @@ from .catalog_deadline import check as deadline_check
 from .errors import WisdomAuthError, WisdomUnavailable
 from .gateway_endpoint import host_config_loader, resolve_gateway_base_url
 
-_UNAVAILABLE = "Collective Wisdom credentials are unavailable"
+_UNAVAILABLE = "Team Skills credentials are unavailable"
 _SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 
 

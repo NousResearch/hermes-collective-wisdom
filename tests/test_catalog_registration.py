@@ -74,22 +74,12 @@ def test_current_host_registers_without_opening_account(tmp_path, monkeypatch):
     assert runtime.registrations == ["handle"]
 
 
-@pytest.mark.parametrize("team_name,expected", [
-    ("Nous", "Team skills · Nous"),
-    ("  Nous  ", "Team skills · Nous"),
-    ("N" * 100, ("Team skills · " + "N" * 100)[:80]),
-    (None, "Team skills"),
-    ("   ", "Team skills"),
-    (42, "Team skills"),
-    ("org-1", "Team skills"),
-    ("Bad\nname", "Team skills"),
-    ("Bad\x7fname", "Team skills"),
-    ("Bad\x85name", "Team skills"),
-    ("Bad\ud800name", "Team skills"),
-])
-def test_registered_descriptor_and_read_rows_share_cached_team_label(
-    catalog, monkeypatch, team_name, expected,
+@pytest.mark.parametrize("team_name", ["Nous", "N" * 100, None, "Bad\nname"])
+def test_registered_descriptor_and_read_rows_share_the_plain_label(
+    catalog, monkeypatch, team_name,
 ):
+    """The source is labelled exactly "Team Skills"; the team's name is availability's
+    ``organization`` (tests/test_catalog_lifecycle.py), never part of the label."""
     import sys
     from test_install_review import Client
     from hermes_wisdom_plugin.catalog_registration import register_catalog
@@ -97,7 +87,7 @@ def test_registered_descriptor_and_read_rows_share_cached_team_label(
     class Provider:
         label = ""
 
-    service = catalog[1]
+    service, expected = catalog[1], "Team Skills"
     info = SimpleNamespace(logged_in=True, org_id="org-1", org_name=team_name)
 
     monkeypatch.setitem(sys.modules, "hermes_cli.skill_catalog",
@@ -124,10 +114,8 @@ def test_registered_descriptor_and_read_rows_share_cached_team_label(
     service.skill_detail = lambda _id: {"skill": {"id": "skill-1", "slug": "skill-1"}}
     assert provider.inspect(request(id="skill-1", version="1"))["data"]["entry"]["provider"] \
         ["label"] == expected
-    info.org_name = "Different team after registration"
     assert getattr_static(provider, "label") == expected
-    assert provider.search(request(query="skill-0"))["data"]["items"][0]["provider"]["label"] \
-        == expected
+    assert getattr_static(provider, "features") == ("lifecycle",)
 
 
 @pytest.mark.parametrize("cache_state", ["missing", "empty", "error", "signed_out"])
@@ -156,4 +144,4 @@ def test_optional_account_cache_keeps_fallback_descriptor(tmp_path, monkeypatch,
                               plugin_id="collective-wisdom")
     register_catalog(SimpleNamespace(register_skill_catalog=lambda row: labels.append(row.label),
                                     has_capability=lambda _name: True), runtime)
-    assert labels == ["Team skills"]
+    assert labels == ["Team Skills"]

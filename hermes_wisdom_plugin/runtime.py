@@ -35,12 +35,12 @@ from .share_sources import LocalSkillNotFound
 def _require_current(may_apply: Callable[[], bool] | None) -> None:
     """Fail closed when an optional interactive invocation has been revoked."""
     if may_apply is not None and may_apply() is not True:
-        raise WisdomAuthError("Collective Wisdom review is no longer current")
+        raise WisdomAuthError("Team Skills review is no longer current")
 
 SLASH_BUDGET_SECONDS = 25.0
 NATIVE_INSPECTION_CHARS = 500
-_UNAVAILABLE = "Collective Wisdom is unavailable. Complete setup in your terminal."
-_REVIEW_UNAVAILABLE = "Couldn't open Collective Wisdom right now. Please try again."
+_UNAVAILABLE = "Team Skills is unavailable. Complete setup in your terminal."
+_REVIEW_UNAVAILABLE = "Couldn't open Team Skills right now. Please try again."
 _INSTALL_UNCERTAIN = (
     "Couldn't confirm the installation. Check installed skills before trying again."
 )
@@ -174,16 +174,16 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
             raise ValueError("Unsupported notification mode")
         owner = self.native_owner()
         if self._set_config is None or self._get_config is None:
-            raise PermissionError("Collective Wisdom notification settings are read-only.")
+            raise PermissionError("Team Skills notification settings are read-only.")
         current = self.notification_mode()
         if expected_mode is not None and current != expected_mode:
             raise WisdomConflict("Notification mode changed; open settings again")
         if self.native_owner() != owner:
-            raise WisdomAuthError("Collective Wisdom notification owner changed")
+            raise WisdomAuthError("Team Skills notification owner changed")
         _require_current(may_apply)
         self._set_config("notifications.delivery_mode", mode)
         if self.native_owner() != owner:
-            raise WisdomAuthError("Collective Wisdom notification owner changed")
+            raise WisdomAuthError("Team Skills notification owner changed")
         if self.notification_mode() != mode:
             raise PermissionError("Notification mode change was not confirmed.")
         return {"delivery_mode": mode}
@@ -191,7 +191,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
     def check_owner(self):
         """Fence profile/account changes before and after every operation."""
         if self._closed:
-            raise WisdomError("Collective Wisdom plugin is unloaded")
+            raise WisdomError("Team Skills plugin is unloaded")
         if current_profile() != self.profile:
             raise WisdomAuthError("Hermes profile changed; reload the plugin")
         if self.account is None:
@@ -251,7 +251,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         owner = self._installation_owner()
         page = self.client.feed(cursor, installation_id=owner.get("installation_id"))
         if owner != self._installation_owner():
-            raise WisdomAuthError("Collective Wisdom notice owner changed")
+            raise WisdomAuthError("Team Skills notice owner changed")
         categories = {
             "new": "new_skill",
             "updated": "update_available",
@@ -273,7 +273,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         owner = self._installation_owner()
         policy = self.client.agent_led_policy()
         if policy.org_id != owner["organization_id"] or owner != self._installation_owner():
-            raise WisdomAuthError("Collective Wisdom notice policy owner changed")
+            raise WisdomAuthError("Team Skills notice policy owner changed")
         defaults = policy.notification_defaults
         settings = self.notification_config()["notifications"]
         enabled = settings["delivery_mode"] == "agent"
@@ -295,10 +295,10 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
             revision = self._discovery().version(skill_id, version)
         except Exception:
             if owner != self._installation_owner():
-                raise WisdomAuthError("Collective Wisdom notice owner changed") from None
+                raise WisdomAuthError("Team Skills notice owner changed") from None
             raise
         if owner != self._installation_owner():
-            raise WisdomAuthError("Collective Wisdom notice owner changed")
+            raise WisdomAuthError("Team Skills notice owner changed")
         return revision
 
     def notice_publishers(
@@ -311,7 +311,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         result = publisher_names(self.account, references, session=self.client.session,
                                  timeout=timeout)
         if owner != self._installation_owner():
-            raise WisdomAuthError("Collective Wisdom publisher owner changed")
+            raise WisdomAuthError("Team Skills publisher owner changed")
         return result
 
     def notice_candidates(self) -> list[dict[str, Any]]:
@@ -349,7 +349,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         remote_keys = list(dict.fromkeys(remote for _local, remote in keyed))
         rows = self.client.recommendation_suppressions(remote_keys) if remote_keys else []
         if mute.org_id != owner["organization_id"] or owner != self._installation_owner():
-            raise WisdomAuthError("Collective Wisdom notice preference owner changed")
+            raise WisdomAuthError("Team Skills notice preference owner changed")
         by_remote = {row.key: row.suppress_until for row in rows}
         suppressed = {local: by_remote[remote] for local, remote in keyed if remote in by_remote}
         return {"muted": bool(mute.muted), "suppressed": suppressed}
@@ -383,7 +383,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
     ):
         """Create state only after explicit disclosure acceptance and scope checks."""
         if not accept_disclosure:
-            raise WisdomValidationError("Collective Wisdom requires disclosure acceptance")
+            raise WisdomValidationError("Team Skills requires disclosure acceptance")
         _require_current(may_apply)
         self._install_credentials()
         _require_current(may_apply)
@@ -520,7 +520,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
 
         self._installation_owner()
         if self.client is None or self._direct_state is None:
-            raise WisdomError("Collective Wisdom publication service is unavailable")
+            raise WisdomError("Team Skills publication service is unavailable")
         return PublicationService(
             self._direct_state,
             self._contribution_reviewer(),
@@ -566,7 +566,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         self.check_owner()
         _require_current(may_apply)
         if owner != self._installation_owner():
-            raise WisdomAuthError("Collective Wisdom contribution owner changed")
+            raise WisdomAuthError("Team Skills contribution owner changed")
         return result
 
     @property
@@ -616,7 +616,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         } for row in self.installed.installations(owner) if row["state"] == "active"][:100]
         self.check_owner()
         if owner != self._installation_owner():
-            raise WisdomAuthError("Collective Wisdom inbox owner changed")
+            raise WisdomAuthError("Team Skills inbox owner changed")
         return {
             "mode": mode, "assessments": assessments, "interactions": interactions,
             "installed_setup": installed_setup, "known_publications": known,
@@ -631,7 +631,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         if (self.qualification_state.owner() != owner or not event
                 or event.get("organization_id") != owner["organization_id"]
                 or event.get("kind") != "wisdom.candidate"):
-            raise WisdomError("Collective Wisdom candidate was not found")
+            raise WisdomError("Team Skills candidate was not found")
         expected = event["content_hash"]
         lock_key = "candidate-preparation:" + json.dumps(
             [owner, event_id, expected], sort_keys=True
@@ -721,18 +721,18 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         owner = self._installation_owner()
         store = self.qualification_state
         if store.owner() != owner:
-            raise WisdomError("Collective Wisdom candidate was not found")
+            raise WisdomError("Team Skills candidate was not found")
         event = store.local_event(event_id)
         if (
             not event or event.get("kind") != "wisdom.candidate"
             or event.get("organization_id") != owner["organization_id"]
         ):
-            raise WisdomError("Collective Wisdom candidate was not found")
+            raise WisdomError("Team Skills candidate was not found")
         local = store.local_skill(str(event.get("skill_id") or ""))
         if not local or local.get("deleted_at") is not None:
-            raise WisdomError("Collective Wisdom candidate was not found")
+            raise WisdomError("Team Skills candidate was not found")
         if local.get("current_hash") != event.get("content_hash"):
-            raise WisdomError("Collective Wisdom candidate changed")
+            raise WisdomError("Team Skills candidate changed")
         payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
         from .qualification import snapshot_tree  # pylint: disable=import-outside-toplevel
         if snapshot_tree(Path(local["canonical_path"]))[0] != event["content_hash"]:
@@ -813,19 +813,19 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         inspected = self.native_candidate_inspect(event_id)
         content_hash = inspected.get("content_hash")
         if not isinstance(content_hash, str) or not content_hash:
-            raise WisdomValidationError("Collective Wisdom candidate is incomplete")
+            raise WisdomValidationError("Team Skills candidate is incomplete")
         if self.client is None:
-            raise WisdomError("Collective Wisdom candidate deferral is unavailable")
+            raise WisdomError("Team Skills candidate deferral is unavailable")
         policy = AgentLedPolicyResponse.model_validate(self.client.agent_led_policy())
         if policy.org_id != owner["organization_id"] or self.native_owner() != owner:
-            raise WisdomAuthError("Collective Wisdom candidate owner changed")
+            raise WisdomAuthError("Team Skills candidate owner changed")
         _require_current(may_apply)
         from .notices import suppression_key  # pylint: disable=import-outside-toplevel
         result = self.client.suppress_recommendation(suppression_key({
             "kind": "candidate", "content_hash": content_hash,
         }))
         if self.native_owner() != owner:
-            raise WisdomAuthError("Collective Wisdom candidate owner changed")
+            raise WisdomAuthError("Team Skills candidate owner changed")
         return {
             "deferred": True,
             "event_id": event_id,
@@ -856,7 +856,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
             gateway_status = "unavailable"
             gateway_mute = None
         if self.native_owner() != owner:
-            raise WisdomAuthError("Collective Wisdom notification owner changed")
+            raise WisdomAuthError("Team Skills notification owner changed")
         _require_current(may_apply)
         return {
             "owner": owner,
@@ -889,13 +889,13 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         owner = self.native_owner()
         client = self.client
         if client is None:
-            raise WisdomValidationError("Collective Wisdom service is unavailable")
+            raise WisdomValidationError("Team Skills service is unavailable")
         current = client.recommendation_mute()
         if current.revision is None or control_id != str(current.revision):
-            raise WisdomConflict("Collective Wisdom mute setting changed; review it again")
+            raise WisdomConflict("Team Skills mute setting changed; review it again")
         _require_current(may_apply)
         if self.native_owner() != owner:
-            raise WisdomAuthError("Collective Wisdom notification owner changed")
+            raise WisdomAuthError("Team Skills notification owner changed")
         result = client.set_recommendation_mute(
             duration,
             expected_revision=current.revision,
@@ -905,10 +905,10 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
             ).replace("+00:00", "Z"),
         )
         if self.native_owner() != owner:
-            raise WisdomAuthError("Collective Wisdom notification owner changed")
+            raise WisdomAuthError("Team Skills notification owner changed")
         confirmed = client.recommendation_mute()
         if self.native_owner() != owner:
-            raise WisdomAuthError("Collective Wisdom notification owner changed")
+            raise WisdomAuthError("Team Skills notification owner changed")
         if (confirmed.revision != result.revision or confirmed.duration != duration
                 or confirmed.muted != (duration is not None)
                 or confirmed.org_id != owner["organization_id"]):
@@ -983,7 +983,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         """Read one owner-fenced snapshot for terminal name resolution only."""
         owner = self._installation_owner()
         if self._direct_state is None:
-            raise WisdomError("Collective Wisdom local state is unavailable")
+            raise WisdomError("Team Skills local state is unavailable")
         snapshot = self._direct_state._load()  # pylint: disable=protected-access
         self.check_owner()
         return owner, snapshot
@@ -1164,7 +1164,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
 
         self._installation_owner()
         if self._direct_state is None:
-            raise WisdomError("Collective Wisdom publication service is unavailable")
+            raise WisdomError("Team Skills publication service is unavailable")
         return self._direct_state.publication_for_candidate(assessment_id)
 
     def local_publication_install_action(
@@ -1199,7 +1199,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         owner = self._installation_owner()
         account = self.account
         if account is None:
-            raise WisdomAuthError("Collective Wisdom account is unavailable")
+            raise WisdomAuthError("Team Skills account is unavailable")
         return {
             **result,
             "portal_url": portal_review_url(
@@ -1221,7 +1221,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         owner = self._installation_owner()
         account = self.account
         if account is None:
-            raise WisdomAuthError("Collective Wisdom account is unavailable")
+            raise WisdomAuthError("Team Skills account is unavailable")
         return {
             **result,
             "portal_url": portal_review_url(
@@ -1257,7 +1257,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         assert self.client is not None
         self.client.record_invocations(rows)
         if owner != self._installation_owner():
-            raise WisdomAuthError("Collective Wisdom usage owner changed")
+            raise WisdomAuthError("Team Skills usage owner changed")
 
     def publication_reopen(
         self, operation_id, *, may_apply: Callable[[], bool] | None = None,
@@ -1386,7 +1386,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         skill_id = skill.get("id") if isinstance(skill, dict) else None
         slug = skill.get("slug") if isinstance(skill, dict) else None
         if not isinstance(skill_id, str) or not skill_id or not isinstance(slug, str) or not slug:
-            raise WisdomValidationError("Wisdom update reference is invalid")
+            raise WisdomValidationError("Team Skills update reference is invalid")
         return skill_id, slug
 
     def update_plan(
@@ -1447,9 +1447,9 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
             or status.get("receipt") != receipt
             or status.get("can_resume") is not True
         ):
-            raise WisdomValidationError("Collective Wisdom update recovery identity is invalid")
+            raise WisdomValidationError("Team Skills update recovery identity is invalid")
         if may_apply() is not True:
-            raise WisdomAuthError("Collective Wisdom review is no longer current")
+            raise WisdomAuthError("Team Skills review is no longer current")
         result = executor.apply(receipt, may_apply=may_apply, expected_recovery=status)
         self.check_owner()
         _require_current(may_apply)
@@ -1461,7 +1461,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         """Preserve the existing update-only interface over shared review deferral."""
 
         if plan.get("operation") != "update":
-            raise WisdomValidationError("Collective Wisdom update deferral is invalid")
+            raise WisdomValidationError("Team Skills update deferral is invalid")
         return self.prepare_review_deferral(plan)
 
     def prepare_review_deferral(  # pylint: disable=too-many-boolean-expressions
@@ -1481,13 +1481,13 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
             or isinstance(version, bool)
             or version < 1
         ):
-            raise WisdomValidationError("Collective Wisdom review deferral is invalid")
+            raise WisdomValidationError("Team Skills review deferral is invalid")
         policy = AgentLedPolicyResponse.model_validate(self.client.agent_led_policy())
         if (
             policy.org_id != owner["organization_id"]
             or self.native_owner() != owner
         ):
-            raise WisdomAuthError("Collective Wisdom review deferral owner changed")
+            raise WisdomAuthError("Team Skills review deferral owner changed")
         return {
             "owner": owner,
             "reference": {
@@ -1510,7 +1510,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
 
 
         if may_apply() is not True:
-            raise WisdomAuthError("Collective Wisdom review is no longer current")
+            raise WisdomAuthError("Team Skills review is no longer current")
         owner = self.native_owner()
         reference = deferral.get("reference")
         days = deferral.get("not_now_suppression_days")
@@ -1527,23 +1527,23 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
             or isinstance(days, bool)
             or not 1 <= days <= 365
         ):
-            raise WisdomValidationError("Collective Wisdom review deferral is invalid")
+            raise WisdomValidationError("Team Skills review deferral is invalid")
         if self.client is None or may_apply() is not True:
-            raise WisdomAuthError("Collective Wisdom review is no longer current")
+            raise WisdomAuthError("Team Skills review is no longer current")
         policy = AgentLedPolicyResponse.model_validate(self.client.agent_led_policy())
         if policy.org_id != owner["organization_id"]:
-            raise WisdomAuthError("Collective Wisdom review deferral owner changed")
+            raise WisdomAuthError("Team Skills review deferral owner changed")
         if policy.not_now_suppression_days != days:
             raise WisdomConflict("Suppression policy changed; open the review again")
         if self.native_owner() != owner:
-            raise WisdomAuthError("Collective Wisdom review deferral owner changed")
+            raise WisdomAuthError("Team Skills review deferral owner changed")
         from .notices import suppression_key  # pylint: disable=import-outside-toplevel
         if may_apply() is not True:
-            raise WisdomAuthError("Collective Wisdom review is no longer current")
+            raise WisdomAuthError("Team Skills review is no longer current")
         key = suppression_key(reference)
         result = self.client.suppress_recommendation(key)
         if self.native_owner() != owner:
-            raise WisdomAuthError("Collective Wisdom review deferral owner changed")
+            raise WisdomAuthError("Team Skills review deferral owner changed")
         return {
             "deferred": True,
             "skill_id": reference["skill_id"],
@@ -1792,7 +1792,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         authorization: every effect still runs ``require_setup`` and owner checks.
         """
         if self._closed:
-            raise WisdomError("Collective Wisdom plugin is unloaded")
+            raise WisdomError("Team Skills plugin is unloaded")
         return self._local_identity() is None
 
     def _discovery(self):
@@ -1842,7 +1842,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         skill = detail.get("skill") if isinstance(detail, dict) else None
         resolved = skill.get("id") if isinstance(skill, dict) else None
         if not isinstance(resolved, str) or not resolved:
-            raise WisdomValidationError("Wisdom skill identity is unavailable")
+            raise WisdomValidationError("Team skill identity is unavailable")
         return self._discovery().versions(resolved)
 
     def close(self):
@@ -1902,7 +1902,7 @@ class CommandRuntime:  # pylint: disable=too-many-instance-attributes
     def _service(self):
         with self._lock:
             if self._closed:
-                raise WisdomError("Collective Wisdom plugin is unloaded")
+                raise WisdomError("Team Skills plugin is unloaded")
             service = InvocationService(
                 self.root, self.profile, llm=self.llm, config=self.config,
                 get_config=self.get_config, set_config=self.set_config,
@@ -1964,7 +1964,7 @@ class CommandRuntime:  # pylint: disable=too-many-instance-attributes
         from .commands import parse_slash  # pylint: disable=import-outside-toplevel
         parsed = parse_slash(raw_args)
         if parsed is None:
-            return "Invalid Wisdom command. Use /wisdom help."
+            return "Invalid Team Skills command. Use /wisdom help."
         command, args = parsed
         if not release_scope().allows_slash(command):
             from .commands import run_slash  # pylint: disable=import-outside-toplevel
@@ -1990,7 +1990,7 @@ class CommandRuntime:  # pylint: disable=too-many-instance-attributes
                 logger.warning("Collective Wisdom review failed (%s)", describe_exception(exc))
                 return (
                     redacted_message(exc, limit=4096) if isinstance(exc, LocalSkillNotFound)
-                    else f"Couldn't open Collective Wisdom: {redacted_message(exc, limit=1000)}"
+                    else f"Couldn't open Team Skills: {redacted_message(exc, limit=1000)}"
                 )
             except Exception as exc:  # pylint: disable=broad-exception-caught
                 logger.warning("Collective Wisdom review failed (%s)", describe_exception(exc))
@@ -2057,7 +2057,7 @@ class CommandRuntime:  # pylint: disable=too-many-instance-attributes
             try:
                 return _native_review_reply(self.native.begin_uninstall(invocation, target))
             except WisdomNotFound:
-                return (f"{target} is not installed from Collective Wisdom on this "
+                return (f"{target} is not installed from Team Skills on this "
                         "computer. Nothing has been changed.")
         effect_review = {
             "update": self.native.begin_update,

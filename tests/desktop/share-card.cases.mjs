@@ -164,7 +164,7 @@ test('rendered card composes real HTTP review, Gateway advisory and publication 
 const HASHES = { content: `sha256:${'3'.repeat(64)}`, author_description: `sha256:${'4'.repeat(64)}`, package_manifest: `sha256:${'5'.repeat(64)}` }
 const FILES = [{ path: 'SKILL.md', content_utf8: '# incident' }, { path: 'skill.manifest.json', content_utf8: '{"name":"incident"}' }]
 const HANDLING = { open: 'Shared with your team right away. The server scans it again before publishing.', moderated: 'A team reviewer approves it before it is available.', managed: "Your team's policy decides how it is published." }
-const confirmed = { state: 'confirmed', draft_id: 'local:d1', skill: 'incident', handling: HANDLING, title: 'Hermes Collective Wisdom', summary: 'incident: you chose Share.', items: [], actions: [], notice: '' }
+const confirmed = { state: 'confirmed', draft_id: 'local:d1', skill: 'incident', handling: HANDLING, title: 'Hermes Team Skills', summary: 'incident: you chose Share.', items: [], actions: [], notice: '' }
 const cleanScan = { local_scan: { allowed: true, findings: [] }, security_check: { upload_allowed: true, local_status: 'pass', findings: [] } }
 const warningScan = { local_scan: { allowed: false, guard: { allowed: false, findings: [{ pattern_id: 'network-rule', severity: 'high', category: 'network', file: 'SKILL.md', description: 'curl with a token' }] } }, security_check: { upload_allowed: false, local_status: 'warning_required', findings: [] } }
 
@@ -312,7 +312,7 @@ test('Share runs the share review and publishes inside the card without leaving 
   let shared = false
   const confirms = []
   const loaded = await harness().loadPlugin(shareHandler({
-    read: () => (shared ? { ...settled('incident'), title: 'Hermes Collective Wisdom', portal_url: 'https://portal.example/orgs/team/wisdom/skills/incident', items: [{ title: 'Shared', detail: 'Available to your team.' }] } : pendingCard),
+    read: () => (shared ? { ...settled('incident'), title: 'Hermes Team Skills', portal_url: 'https://portal.example/orgs/team/wisdom/skills/incident', items: [{ title: 'Shared', detail: 'Available to your team.' }] } : pendingCard),
     choice: body => { assert.equal(body.choice, 'share'); return confirmed },
     confirm: body => { confirms.push(body); shared = true; return { state: 'done', publication_state: 'published', skill_name: 'incident', managed_enrollment: { state: 'managed' } } }
   }), withArea)
@@ -414,7 +414,7 @@ test('changed Gateway evidence cannot be confirmed using the old acknowledgement
 
 test('Cancel keeps the private draft and settles to Draft kept', async () => {
   const sent = []
-  const kept = { ...settled('incident'), title: 'Hermes Collective Wisdom', items: [{ title: 'Draft kept', detail: 'This skill is still a local draft. Nothing was shared. Resume it from Contribute in Collective Wisdom.' }] }
+  const kept = { ...settled('incident'), title: 'Hermes Team Skills', items: [{ title: 'Draft kept', detail: 'This skill is still a local draft. Nothing was shared. Resume it from Contribute in Team Skills.' }] }
   const loaded = await harness().loadPlugin(shareHandler({ choice: body => { sent.push(body.choice); return kept }, confirm: () => assert.fail('no publish') }), withArea)
   const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false, source: '' })
   await harness().click(buttons(mounted).find(item => item.textContent === 'Cancel'))
@@ -579,7 +579,7 @@ test('cancel on Gateway findings never acknowledges or shares and Open in Wisdom
   const loaded = await harness().loadPlugin(gatewayHandler({ choice: body => { assert.equal(body.choice, 'keep'); return settled('Nothing was shared.') }, confirm: () => assert.fail('cancel cannot publish') }), withArea)
   const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false })
   const optional = mounted.container.querySelector('a')
-  assert.equal(optional.textContent, 'Open in Wisdom')
+  assert.equal(optional.textContent, 'Open in Team Skills')
   assert.deepEqual(loaded.calls.navigate, [])
   await harness().click(buttons(mounted).find(item => item.textContent === 'Cancel'))
   assert.match(mounted.container.textContent, /Nothing was shared/)
@@ -595,7 +595,7 @@ test('foreign-session or expired card shows the stale-control line; settled card
   assert.match(mounted.container.textContent, /This control is no longer available\./)
   await mounted.cleanup()
   loaded.dispose()
-  const done = await harness().loadPlugin(cardHandler({ read: () => ({ ...settled('Suggestion for incident closed.'), title: 'Hermes Collective Wisdom' }) }), withArea)
+  const done = await harness().loadPlugin(cardHandler({ read: () => ({ ...settled('Suggestion for incident closed.'), title: 'Hermes Team Skills' }) }), withArea)
   const card = await mountDirective(done, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false })
   assert.match(card.container.textContent, /Suggestion for incident closed\./)
   assert.equal(buttons(card).length, 0)
@@ -627,7 +627,7 @@ test('in-card publish never reverts to pending Share this skill while post-publi
   const shareBtn = buttons(mounted).find(item => item.textContent === 'Share')
   if (shareBtn) assert.equal(shareBtn.disabled, true, 'Share button must stay disabled while settling')
   resolveSettledRead({
-    state: 'settled', title: 'Hermes Collective Wisdom', summary: 'incident',
+    state: 'settled', title: 'Hermes Team Skills', summary: 'incident',
     items: [{ title: 'Shared', detail: 'Published v1.' }], actions: [], notice: '',
     portal_url: 'https://portal.nousresearch.com/orgs/nousresearch-155/wisdom/skills/skill-1'
   })
@@ -672,8 +672,8 @@ test('cold plugin startup serializes the first REST call so concurrent requests 
   releaseFirst()
   await settle()
   assert.equal(sawConcurrent404, false)
-  assert.doesNotMatch(container.textContent, /404|Collective Wisdom unavailable/)
-  assert.match(container.textContent, /Collective Wisdom/)
+  assert.doesNotMatch(container.textContent, /404|Team Skills unavailable/)
+  assert.match(container.textContent, /Team Skills/)
   await act(async () => { root.unmount() })
   container.remove()
   loaded.dispose()

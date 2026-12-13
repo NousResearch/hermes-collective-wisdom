@@ -230,7 +230,7 @@ def test_cli_help_json_lists_only_registered_commands(capsys) -> None:
 @pytest.mark.parametrize("command", HIDDEN_SLASH)
 def test_shared_chat_slash_rejects_hidden_commands(command) -> None:
     rendered = run_slash(parse_slash(command + " target"), SimpleNamespace())
-    assert rendered.startswith("Unsupported Collective Wisdom command.")
+    assert rendered.startswith("Unsupported Team Skills command.")
 
 
 def test_slash_help_lists_no_hidden_commands() -> None:
@@ -257,7 +257,7 @@ def test_admitted_private_slash_never_opens_hidden_reviews(tmp_path, monkeypatch
         if inspect.isawaitable(result):
             result = asyncio.run(result)
         assert not opened
-        assert result.startswith("Unsupported Collective Wisdom command.")
+        assert result.startswith("Unsupported Team Skills command.")
     finally:
         runtime.native.close()
 

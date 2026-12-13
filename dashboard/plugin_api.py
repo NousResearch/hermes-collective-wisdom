@@ -28,7 +28,7 @@ def _load_backend():
         name, package / "__init__.py", submodule_search_locations=[str(package)]
     )
     if spec is None or spec.loader is None:
-        raise ImportError("Collective Wisdom backend package is unavailable")
+        raise ImportError("Team Skills backend package is unavailable")
     module = util.module_from_spec(spec)
     sys.modules[name] = module
     try:

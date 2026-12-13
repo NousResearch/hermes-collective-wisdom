@@ -34,7 +34,7 @@ def test_telegram_failed_catalog_read_offers_manual_retry_without_card(
         ui = TelegramHarness(tmp_path, service)
         result = ui.runtime.begin_catalog(ui.caller, command, target)
         assert result == (
-            "Collective Wisdom is temporarily unavailable. "
+            "Team Skills is temporarily unavailable. "
             f"Resend /wisdom {command} {target} to try again."
         )
         assert len(calls) == 1
@@ -68,7 +68,7 @@ def test_telegram_failed_read_card_alert_does_not_edit_or_replay(tmp_path, monke
         assert calls == ["exact-receipt"]
         assert answers == [{
             "text": (
-                "Collective Wisdom is temporarily unavailable. "
+                "Team Skills is temporarily unavailable. "
                 "Try this read-only control again later."
             ),
             "show_alert": True,

@@ -196,14 +196,14 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
                 raise
             owner = service.binding()
         if not isinstance(owner, dict) or not owner:
-            raise WisdomAuthError("Collective Wisdom review is no longer current")
+            raise WisdomAuthError("Team Skills review is no longer current")
         return {str(key): str(value) for key, value in owner.items()}
 
     @staticmethod
     def _binding(service: Any) -> dict[str, str]:
         owner = service.binding()
         if not isinstance(owner, dict) or not owner:
-            raise WisdomAuthError("Collective Wisdom review is no longer current")
+            raise WisdomAuthError("Team Skills review is no longer current")
         return {str(key): str(value) for key, value in owner.items()}
 
     def open_view(self, service: Any) -> dict[str, Any]:
@@ -252,7 +252,7 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
             elif review_id is not None and kind is not None and not enrolling:
                 self._require_review(service, view_id, review_id, kind)
             else:
-                raise WisdomAuthError("Collective Wisdom review is no longer current")
+                raise WisdomAuthError("Team Skills review is no longer current")
         except WisdomAuthError:
             return False
         return True
@@ -268,7 +268,7 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
                 or not self._enabled()
                 or view.profile != self._profile(service)
             ):
-                raise WisdomAuthError("Collective Wisdom review is no longer current")
+                raise WisdomAuthError("Team Skills review is no longer current")
 
     def _require_view(self, service: Any, view_id: str, *, enrolling: bool = False) -> _View:
         now = self._clock()
@@ -276,7 +276,7 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
             self._purge(now)
             view = self._views.get(str(view_id))
         if view is None:
-            raise WisdomAuthError("Collective Wisdom review is no longer current")
+            raise WisdomAuthError("Team Skills review is no longer current")
         self._require_lifecycle(service, view_id, view)
         owner_reader = (
             self._binding
@@ -286,14 +286,14 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
         first_owner = owner_reader(service)
         self._require_lifecycle(service, view_id, view)
         if view.owner != first_owner:
-            raise WisdomAuthError("Collective Wisdom review is no longer current")
+            raise WisdomAuthError("Team Skills review is no longer current")
         # A host-owned credential read can return the old owner while rotating the
         # backing account immediately afterwards. Two matching snapshots are the
         # bounded consistency fence; kernels still recheck before effects.
         second_owner = owner_reader(service)
         self._require_lifecycle(service, view_id, view)
         if first_owner != second_owner or view.owner != second_owner:
-            raise WisdomAuthError("Collective Wisdom review is no longer current")
+            raise WisdomAuthError("Team Skills review is no longer current")
         return view
 
     def _record_review(
@@ -315,7 +315,7 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
                 or view.expires_at <= self._clock()
                 or not self._enabled()
             ):
-                raise WisdomAuthError("Collective Wisdom review is no longer current")
+                raise WisdomAuthError("Team Skills review is no longer current")
             self._reviews[receipt] = _Review(
                 view_id=view_id,
                 kind=kind,
@@ -338,7 +338,7 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
                 or review.kind != kind
                 or review.expires_at <= self._clock()
             ):
-                raise WisdomAuthError("Collective Wisdom review is no longer current")
+                raise WisdomAuthError("Team Skills review is no longer current")
         return review
 
     def _purge(self, now: float) -> None:
@@ -499,7 +499,7 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
         """Enroll only with explicit disclosure and a current account binding."""
         self._require_view(service, view_id, enrolling=True)
         if accepted is not True:
-            raise WisdomValidationError("Collective Wisdom disclosure was not accepted")
+            raise WisdomValidationError("Team Skills disclosure was not accepted")
         return accept_enrollment(
             service, Path(service.profile[1]),
             # First enrollment creates an identity. Only this action keeps its
@@ -547,16 +547,16 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
         store, row = _suggestion(service, suggestion_id, session_id)
         if choice == "resume":
             if not row.get("kept") or not row.get("uploaded_private"):
-                raise WisdomConflict("Collective Wisdom review is not resumable")
+                raise WisdomConflict("Team Skills review is not resumable")
             if store.transition(suggestion_id, "confirmed", "confirmed", kept=False) is None:
-                raise WisdomConflict("Collective Wisdom review changed")
+                raise WisdomConflict("Team Skills review changed")
             return self.suggestion(service, view_id, suggestion_id, session_id)
         if choice == "keep" and _row_publication(service, row) is not None:
             store.transition(suggestion_id, "confirmed", "confirmed", uploaded_private=True)
             row = store.get(suggestion_id) or row
         if choice == "share" and "installation_id" not in self._owner(service):
             if desktop_card(store, row)["state"] != "pending":
-                raise WisdomConflict("Collective Wisdom suggestion is no longer open")
+                raise WisdomConflict("Team Skills suggestion is no longer open")
             store.transition(suggestion_id, "presented", "presented", enrollment_requested=True)
             self._require_view(service, view_id)
             return self.suggestion(service, view_id, suggestion_id, session_id)
@@ -599,7 +599,7 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
         self._require_view(service, view_id)
         skill_name = str((inspected.get("facts") or {}).get("name") or "")
         if not skill_name:
-            raise WisdomValidationError("Collective Wisdom candidate is incomplete")
+            raise WisdomValidationError("Team Skills candidate is incomplete")
         return service.suggest(
             skill_name,
             allow_model_review=None,
@@ -729,7 +729,7 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
         with self._lock:
             review = self._reviews.get(str(review_id))
         if review is None or review.view_id != view_id or review.kind != "uninstall":
-            raise WisdomAuthError("Collective Wisdom review is no longer current")
+            raise WisdomAuthError("Team Skills review is no longer current")
         current = next(
             (
                 item for item in service.list_installations()
@@ -759,9 +759,9 @@ def _suggestion(service: Any, suggestion_id: str, session_id: str):
     route = (row or {}).get("route") or {}
     if (row is None or not session_id or route.get("platform") != "desktop"
             or session_id not in {row.get("session_id"), route.get("session_key")}):
-        raise WisdomNotFound("Collective Wisdom suggestion not found")
+        raise WisdomNotFound("Team Skills suggestion not found")
     if row.get("owner") is not None and row["owner"] != service.binding():
-        raise WisdomAuthError("Collective Wisdom suggestion owner changed")
+        raise WisdomAuthError("Team Skills suggestion owner changed")
     return store, row
 
 

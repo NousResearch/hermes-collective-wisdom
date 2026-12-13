@@ -53,7 +53,7 @@ class InstalledState:
     def _path(self) -> Path:
         path = Path(self.state.path).resolve(strict=False)
         if path.parent != self.root:
-            raise RuntimeError("Collective Wisdom profile root changed during state operation")
+            raise RuntimeError("Team Skills profile root changed during state operation")
         return path
 
     @staticmethod
@@ -74,7 +74,7 @@ class InstalledState:
                 "installations", "reviews", "operations"
             ))
         ):
-            raise RuntimeError("Collective Wisdom installed state is invalid")
+            raise RuntimeError("Team Skills installed state is invalid")
         return value
 
     @contextmanager

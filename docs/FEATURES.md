@@ -46,6 +46,19 @@ Search and inspect rows carry `usage`, how many other members used the skill in 
 `install_count`), and `category` (Gateway's optional `category`, else null). Rows never offer
 `share`.
 
+The provider declares the `lifecycle` feature. Rows also say what `usage` counts (`usage_unit`),
+whether the skill is live (`status`, and for one that is not: who retired it, why and when),
+whether the viewer shared it (`mine`), what the viewer may do to it now (`manage`, the Portal's
+Manage menu rules), and the shown version's publication time and requirements. `search` lists
+only live skills unless `include_inactive` is true; then a member also gets their own unpublished
+skills and an admin every unpublished and taken-down skill. `inspect` adds the content hash, the
+version's security checks, the version history and the latest status change and publication.
+`manage` unpublishes, takes down, restores or publishes again through the Gateway, bound to the
+lifecycle generation it just read, and returns the changed row (`catalog_lifecycle.py`,
+`catalog_detail.py`). Availability carries the team's display name (`organization`) and the
+viewer's `role`: `admin` with the `wisdom:admin` scope, else `member` (`catalog_team.py`). The
+source label is always `Team Skills`. A Hermes that predates the feature ignores all of it.
+
 Availability reports `shares: true` when the enrolled account holds the `wisdom:publish` scope that
 `hermes wisdom share` requires. Review/confirm with `action: "share"` and the local skill name as
 `id` (`catalog_share.py`) run the existing share pipeline: owner-private preparation, the exact

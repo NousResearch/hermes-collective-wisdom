@@ -219,7 +219,7 @@ class EndTurnNotices:  # pylint: disable=too-few-public-methods
                     awareness_cursor=(page.next_cursor if candidate_event_id is None else None),
                 ))
                 if self.state.identity() != identity:
-                    raise WisdomAuthError("Collective Wisdom notice owner changed")
+                    raise WisdomAuthError("Team Skills notice owner changed")
                 offers = [row for row in [*allowed_events, *allowed_candidates]
                           if _key(row) in selected]
                 if offers and renderer is not None:

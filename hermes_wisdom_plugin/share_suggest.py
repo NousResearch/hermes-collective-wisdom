@@ -81,7 +81,7 @@ def build_prompt(
         f"{SUGGEST_LIMIT} of my own local Hermes skills, ranked by recorded usage.",
         "",
         f"Suggest up to {SUGGEST_COUNT} of them that are most worth sharing with my team "
-        "through Collective Wisdom, ranked best first. For each, give a short reason and "
+        "through Team Skills, ranked best first. For each, give a short reason and "
         "the exact command for me to run, for example "
         f"`{share_command('my-skill', native=native, profile=profile)}`.",
         "You may read the skill files with your normal tools to judge quality and fit. "
@@ -101,7 +101,7 @@ def _compact_prompt(
     command = _share_template(native, profile).format("<skill>")
     return (
         f"Suggest up to {SUGGEST_COUNT} of my local skills worth sharing with my team "
-        "through Collective Wisdom, ranked, each with a short reason and the exact "
+        "through Team Skills, ranked, each with a short reason and the exact "
         f"{command} command for me to run. You may read the skill files. Do not run any "
         f"share or publish command or change anything. Candidates, ranked by usage: {names}"
     )

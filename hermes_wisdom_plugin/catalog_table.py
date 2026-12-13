@@ -36,6 +36,37 @@ def newest_first(rows: list[dict]) -> list[dict]:
     return sorted(rows, key=published, reverse=True)
 
 
+def team_usage(row: dict) -> int | None:
+    """Team usage for "most used": how many teammates used the skill in the last 30 days.
+
+    Gateway counts the other members (never the reader) and reports ``members_30d`` as null below
+    its privacy minimum, which stays null here. A Gateway that predates member counts sends no
+    ``members_30d``; its install count stands in. Both count people, never self-reported
+    invocations, so one member can't top the ranking.
+    """
+    value = row["members_30d"] if "members_30d" in row else row.get("install_count")
+    counted = isinstance(value, int) and not isinstance(value, bool)
+    return value if counted and 0 <= value <= 9007199254740991 else None
+
+
+def team_usage_unit(row: dict) -> str | None:
+    """What ``team_usage`` counted for this row: ``members`` (distinct teammates), ``installs``
+    (installations, so one person on three agents counts three), or None with no count."""
+    if team_usage(row) is None:
+        return None
+    return "members" if "members_30d" in row else "installs"
+
+
+def team_order(rows: list[dict]) -> list[dict]:
+    """The team catalog's browse order: skills the team recommends first, then the rest, each by
+    team usage (most first, uncounted last); the newest publication breaks ties."""
+    def rank(row: dict) -> tuple[bool, int]:
+        usage = team_usage(row)
+        unrecommended = recommended_version(row.get("recommendation")) is None
+        return unrecommended, -(-1 if usage is None else usage)
+    return sorted(newest_first(rows), key=rank)
+
+
 def page_bounds(total: int, page: object) -> tuple[int, int]:
     """The requested page clamped into range, and the page count (at least one)."""
     count = max(1, -(-total // PAGE_SIZE))
@@ -48,6 +79,41 @@ def version_cell(value: object) -> str:
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return f"v{value}"
     return "-"
+
+
+# The team's Recommended mark, worded and placed as the Portal does: beside a skill's name in
+# listings whenever the team recommends any version of it; on a skill's detail only when it shows
+# the recommended version, with ``recommended_line`` under the title otherwise.
+RECOMMENDED_MARK = " · Recommended"
+
+
+def recommended_version(recommendation: object) -> int | None:
+    """The version a Gateway ``recommendation`` (on a listing row or skill detail) names."""
+    return _positive(recommendation.get("version")) if isinstance(recommendation, dict) else None
+
+
+def recommended_line(recommendation: object, shown: object) -> str:
+    """The Portal's line under a skill's title when it shows a version the team doesn't recommend;
+    empty when the team recommends none or recommends ``shown``."""
+    recommended = recommended_version(recommendation)
+    version = _positive(shown)
+    if recommended is None or recommended == version:
+        return ""
+    if version is None:
+        return f"Recommended version: V{recommended}."
+    if version > recommended:
+        return f"Recommended version: V{recommended}. V{version} is newer."
+    return f"Recommended version: V{recommended}. You're viewing V{version}."
+
+
+def recommended_heading(title: str, recommendation: object, shown: object) -> list[str]:
+    """A skill detail's title line, marked Recommended when it shows the recommended version,
+    else followed by the ``recommended_line`` naming that version."""
+    version = _positive(shown)
+    if version is not None and recommended_version(recommendation) == version:
+        return [title + RECOMMENDED_MARK]
+    line = recommended_line(recommendation, shown)
+    return [title, line] if line else [title]
 
 
 def _positive(value: object) -> int | None:

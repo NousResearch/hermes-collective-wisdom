@@ -81,16 +81,16 @@ def test_installed_flags_a_removed_skill_instead_of_active(invocation_executor):
     row = rows[0]
     assert row["state"] == "removed"
     assert row["removed_outside_wisdom"] is True
-    assert row["status_text"] == "Removed from this computer outside Wisdom"
+    assert row["status_text"] == "Removed from this computer outside Team Skills"
     assert row["modified"] is False
     assert _record(store)["state"] == "active", "a read never rewrites the stored record"
 
     text = render_read_command("installed", {"installations": rows})
-    assert "managed-skill v2 · Removed from this computer outside Wisdom" in text
+    assert "managed-skill v2 · Removed from this computer outside Team Skills" in text
     buffer = io.StringIO()
     console = Console(file=buffer, width=300, color_system=None)
     terminal_presentation.render_terminal("installed", {"installations": rows}, console, text)
-    assert "Removed from this computer outside Wisdom" in buffer.getvalue()
+    assert "Removed from this computer outside Team Skills" in buffer.getvalue()
     assert "active" not in buffer.getvalue()
 
 
@@ -304,12 +304,12 @@ def test_check_reports_a_removed_skill_plainly(invocation_executor):
 
     assert result == {
         "skill_id": "skill-1", "slug": "managed-skill", "state": "removed",
-        "reason": "Removed from this computer outside Wisdom",
+        "reason": "Removed from this computer outside Team Skills",
         "installed_version": 2, "latest_version": None,
     }
     text = commands._human_render("check", result)
     assert text == ("Update check\nSkill: managed-skill\n"
-                    "State: Removed from this computer outside Wisdom\n"
+                    "State: Removed from this computer outside Team Skills\n"
                     "Next step: hermes wisdom install managed-skill")
 
 
@@ -321,7 +321,7 @@ def test_update_of_a_removed_skill_names_the_reinstall(invocation_executor):
 
     assert not isinstance(raised.value, SkillRefusal)
     assert str(raised.value) == (
-        "managed-skill was removed from this computer outside Wisdom; "
+        "managed-skill was removed from this computer outside Team Skills; "
         "install it again with: hermes wisdom install managed-skill")
     assert "regular directory" not in str(raised.value)
 

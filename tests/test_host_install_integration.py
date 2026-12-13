@@ -569,7 +569,7 @@ try:
     )
     assert_safe_handoff(slash_uninstall, "uninstall", private_values)
     slash_status = run_slash(server_module, "/wisdom status", 4)
-    assert "Collective Wisdom status" in slash_status
+    assert "Team Skills status" in slash_status
     assert "skill-1" not in slash_status
     assert all(value not in slash_status for value in private_values)
     assert request_snapshot() == requests_before_slash

@@ -18,23 +18,23 @@ def edit_progress(
     # This function runs in the action worker. Host ownership can refresh auth;
     # never call current() on the provider's asyncio loop.
     if not current():
-        raise WisdomConflict("Collective Wisdom progress owner changed")
+        raise WisdomConflict("Team Skills progress owner changed")
     if not allowed():
-        raise WisdomConflict("Collective Wisdom progress owner changed")
+        raise WisdomConflict("Team Skills progress owner changed")
 
     async def guarded() -> None:
         if not allowed():
-            raise WisdomConflict("Collective Wisdom progress owner changed")
+            raise WisdomConflict("Team Skills progress owner changed")
         response = await edit()
         if slack and (not callable(getattr(response, "get", None))
                       or response.get("ok") is not True):
-            raise WisdomConflict("Collective Wisdom progress edit was not confirmed")
+            raise WisdomConflict("Team Skills progress edit was not confirmed")
 
     future = asyncio.run_coroutine_threadsafe(guarded(), loop)
     try:
         future.result(timeout=PROGRESS_TIMEOUT)
     except FutureTimeout:
         future.cancel()
-        raise WisdomConflict("Collective Wisdom progress edit timed out") from None
+        raise WisdomConflict("Team Skills progress edit timed out") from None
     if not current():
-        raise WisdomConflict("Collective Wisdom progress owner changed")
+        raise WisdomConflict("Team Skills progress owner changed")

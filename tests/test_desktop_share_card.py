@@ -297,7 +297,7 @@ def test_cancel_on_the_in_card_review_keeps_the_draft_once(tmp_path):
     assert kept["state"] == "settled" and kept["actions"] == []
     assert kept["items"] == [{"title": "Draft kept", "detail": (
         "This skill is still a local draft. Nothing was shared. "
-        "Resume it from Contribute in Collective Wisdom.")}]
+        "Resume it from Contribute in Team Skills.")}]
     assert store.get("sugg-0001")["kept"] is True
     assert _choose(http, "keep").status_code == 409
     assert _card(http).json() == kept  # A reloaded chat shows the same.

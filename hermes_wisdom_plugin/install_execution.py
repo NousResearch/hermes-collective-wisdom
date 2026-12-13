@@ -35,7 +35,7 @@ from .setup_lock import managed_operation_guard
 
 def _require_current(may_apply: Callable[[], bool] | None) -> None:
     if may_apply is not None and may_apply() is not True:
-        raise WisdomAuthError("Collective Wisdom review is no longer current")
+        raise WisdomAuthError("Team Skills review is no longer current")
 
 
 def _operation_payload(operation: dict) -> dict:

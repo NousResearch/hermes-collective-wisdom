@@ -385,7 +385,7 @@ def test_http_failures_preserve_status_code_and_exit_contract(
     assert raised.value.code == "stable_error_code"
     assert raised.value.exit_code == exit_code
     if isinstance(raised.value, WisdomUnavailable):
-        assert str(raised.value) == "Collective Wisdom is temporarily unavailable."
+        assert str(raised.value) == "Team Skills is temporarily unavailable."
 
 
 @pytest.mark.parametrize(
