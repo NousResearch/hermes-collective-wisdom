@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 from io import BytesIO
 import json
 from types import SimpleNamespace
 
 import pytest
+from urllib3 import HTTPResponse
 
 from installed_test_support import JsonState
 from restoration_support import SlackHarness, TelegramHarness
@@ -22,21 +24,25 @@ from hermes_wisdom_plugin.runtime import InvocationService
 
 
 class Response:
+    """What requests hands over with ``stream=True``: an undecoded urllib3 body."""
     status_code = 200
-    def __init__(self, rows):
-        self.headers = {}
-        self.raw = BytesIO(json.dumps({'publishers': rows}).encode())
+    def __init__(self, rows, *, gzipped=False):
+        body = json.dumps({'publishers': rows}).encode()
+        self.headers = {'Content-Encoding': 'gzip'} if gzipped else {}
+        self.raw = HTTPResponse(body=BytesIO(gzip.compress(body) if gzipped else body),
+                                headers=self.headers, preload_content=False, decode_content=False)
     def close(self):
         pass
 
 
 class Transport:
-    def __init__(self, rows):
+    def __init__(self, rows, *, gzipped=False):
         self.rows = rows
+        self.gzipped = gzipped
         self.calls = []
     def request(self, method, url, **options):
         self.calls.append((method, url, options))
-        return Response(self.rows)
+        return Response(self.rows, gzipped=self.gzipped)
 
 
 class Account:
@@ -144,6 +150,14 @@ def test_portal_batch_exact_ids_nullable_name_and_no_token_redirect():
     bad.portal_base_url = 'https://portal.nousresearch.com.evil/path'
     with pytest.raises(WisdomAuthError):
         publisher_names(bad, refs, session=transport)
+
+
+def test_portal_names_are_read_from_a_compressed_response():
+    row = {'skill_id': 'skill-1', 'version': 2, 'published_by_user_id': 'publisher-1',
+           'publisher_display_name': 'Alice', 'team_display_name': 'Team'}
+    names = publisher_names(Account(), [{'skill_id': 'skill-1', 'version': 2}],
+                            session=Transport([row], gzipped=True))
+    assert names[('skill-1', 2)]['publisher_display_name'] == 'Alice'
 
 
 def test_publisher_failure_is_nullable_but_owner_switch_does_not_advance(tmp_path):
