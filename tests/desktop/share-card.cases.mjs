@@ -414,7 +414,7 @@ test('changed Gateway evidence cannot be confirmed using the old acknowledgement
 
 test('Cancel keeps the private draft and settles to Draft kept', async () => {
   const sent = []
-  const kept = { ...settled('incident'), title: 'Hermes Team Skills', items: [{ title: 'Draft kept', detail: 'This skill is still a local draft. Nothing was shared. Resume it from Contribute in Team Skills.' }] }
+  const kept = { ...settled('incident'), title: 'Hermes Team Skills', items: [{ title: 'Draft kept', detail: 'This skill is still a local draft. Nothing was shared. Share it later from Team Skills.' }] }
   const loaded = await harness().loadPlugin(shareHandler({ choice: body => { sent.push(body.choice); return kept }, confirm: () => assert.fail('no publish') }), withArea)
   const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false, source: '' })
   await harness().click(buttons(mounted).find(item => item.textContent === 'Cancel'))

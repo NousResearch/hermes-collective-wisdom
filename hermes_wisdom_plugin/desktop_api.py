@@ -778,8 +778,12 @@ def _add_suggestion_routes(router, api, invoke):
     @router.post("/suggestions/desktop-card")
     def suggestion_check_in():
         # The Desktop plugin renders the card in this profile's chats; renewed while it runs.
-        return invoke(lambda service: (suggestion_store(service).desktop_check_in(),
-                                       {"ready": True})[1])
+        # host_catalog: this Hermes lists the team's skills in its own Skills pages, so the
+        # Desktop plugin leaves its own Team Skills page out.
+        return invoke(lambda service: (suggestion_store(service).desktop_check_in(), {
+            "ready": True,
+            "host_catalog": getattr(service, "catalog_enabled", False) is True,
+        })[1])
 
     @router.get("/suggestions/{suggestion_id}")
     def suggestion_card(suggestion_id: str,

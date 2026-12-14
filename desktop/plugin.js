@@ -1278,6 +1278,20 @@ const shareHandoff = {
   subscribe(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener) }
 }
 
+// Whether this plugin's own Team Skills page is on show. A Hermes that lists the team's skills in
+// its own Skills pages needs no second one: the page, its sidebar entry, its palette command and
+// the links to it stay out there.
+const ownPage = {
+  shown: true,
+  listeners: new Set(),
+  set(shown) {
+    if (ownPage.shown === shown) return
+    ownPage.shown = shown
+    for (const listener of ownPage.listeners) listener()
+  },
+  subscribe(listener) { ownPage.listeners.add(listener); return () => ownPage.listeners.delete(listener) }
+}
+
 function useShareHandoff(identity, onOffer) {
   const latest = useRef(onOffer)
   latest.current = onOffer
@@ -1318,6 +1332,7 @@ const fileCount = files => Array.isArray(files) ? `${files.length} file${files.l
 function InCardShare({ busy, card, client, freshView, lifecycle, onDone, onFindings, onKeep }) {
   const name = text(card.skill)
   const [accepted, setAccepted] = useState(false)
+  const pageShown = useSyncExternalStore(ownPage.subscribe, () => ownPage.shown)
   const gateway = card.state === 'review_required'
   const review = useQuery(queryOptions(['share-card-review', lifecycle.key, card.draft_id, card.operation_id], async () => {
     const viewId = await freshView()
@@ -1387,7 +1402,7 @@ function InCardShare({ busy, card, client, freshView, lifecycle, onDone, onFindi
       jsx(Button, { disabled: working, onClick: onKeep, size: 'sm', type: 'button', variant: 'secondary', children: 'Cancel' }),
       jsx(Button, { disabled: working || problems.length > 0 || (warningRequired && (!warningComplete || !accepted)), loading: publish.isPending, onClick: () => publish.mutate(value), size: 'sm', type: 'button', children: 'Share' })
     ] }),
-    jsx('a', { href: WISDOM_ROUTE, className: 'text-xs text-(--ui-accent)', onClick: event => { event.preventDefault(); if (!working) onFindings() }, children: 'Open in Team Skills' })
+    pageShown ? jsx('a', { href: WISDOM_ROUTE, className: 'text-xs text-(--ui-accent)', onClick: event => { event.preventDefault(); if (!working) onFindings() }, children: 'Open in Team Skills' }) : null
   ] }) })
 }
 
@@ -1421,7 +1436,10 @@ function ShareSuggestionCard({ attrs, client, sessionId, streaming }) {
   const tracker = useRef({ generation: 0, gateway: null, manualGeneration: -1, mounted: true, signature: null }).current
   tracker.mounted = true
   const lifecycle = { ...lifecycleFor({ connectionId, profile }, gateway, 0, tracker), mounted: () => tracker.mounted }
-  useEffect(() => () => { tracker.mounted = false }, [tracker])
+  // Set on mount as well as on render: React's development double-mount runs the cleanup once
+  // after the first render, and a card whose data is already cached does not render again, so
+  // its first answer would be refused as no longer current.
+  useEffect(() => { tracker.mounted = true; return () => { tracker.mounted = false } }, [tracker])
   const queryClient = useQueryClient()
   const [answered, setAnswered] = useState(null)
   // Attributes are model output: only an id of the shape the backend issues is used. Hosts before
@@ -1713,13 +1731,21 @@ export default {
       return null
     }
     ctx.onDispose(() => { active = false; slashDialog.close() })
-    const contributions = [
+    const page = [
       { id: 'page', area: ROUTES_AREA, data: { path: WISDOM_ROUTE }, render: () => jsx(WisdomPage, { client }) },
       { id: 'nav', area: SIDEBAR_NAV_AREA, order: 60, data: { codicon: 'library', label: 'Team Skills', path: WISDOM_ROUTE } },
-      { id: 'open', area: PALETTE_AREA, data: { id: 'collective-wisdom.open', label: 'Team Skills: Open', keywords: ['wisdom', 'skills', 'catalog', 'install', 'contribute'], run: () => host.navigate(WISDOM_ROUTE) } },
+      { id: 'open', area: PALETTE_AREA, data: { id: 'collective-wisdom.open', label: 'Team Skills: Open', keywords: ['wisdom', 'skills', 'catalog', 'install', 'contribute'], run: () => host.navigate(WISDOM_ROUTE) } }
+    ]
+    const contributions = [
       { id: 'slash-dialog', area: COMPOSER_AREAS.top, render: () => jsx(WisdomDialogHost, { client }) },
       { id: 'slash-middleware', area: COMPOSER_AREAS.middleware, order: 40, data: { handler: openDiscovery } }
     ]
+    let removePage = null
+    const showPage = shown => {
+      ownPage.set(shown)
+      if (shown && !removePage) removePage = ctx.registerMany(page)
+      else if (!shown && removePage) { removePage(); removePage = null }
+    }
     // Hosts with transcript directives render the share suggestion card in the chat. The backend
     // sends the directive only while this check-in is fresh; elsewhere it sends the text card.
     const directiveArea = typeof pluginSdk.TRANSCRIPT_DIRECTIVE_AREA === 'string' ? pluginSdk.TRANSCRIPT_DIRECTIVE_AREA : null
@@ -1728,13 +1754,30 @@ export default {
         name: SHARE_DIRECTIVE,
         render: props => jsx(ShareSuggestionCard, { attrs: props?.attrs, client, sessionId: props?.sessionId, streaming: props?.streaming === true })
       } })
+      // The check-in also answers whether this profile's Hermes lists the team's skills itself.
+      // The page stays out until it says no: a host that does never shows it, even briefly.
+      showPage(false)
       const timers = { handle: null }
-      const checkIn = () => { if (active) client.rest('/suggestions/desktop-card', { method: 'POST' }).catch(() => undefined) }
+      const checkIn = () => {
+        if (!active) return
+        client.rest('/suggestions/desktop-card', { method: 'POST' }).then(
+          answer => { if (active) showPage(answer?.host_catalog !== true) },
+          () => undefined
+        )
+      }
       const renew = () => { checkIn(); timers.handle = active ? setTimeout(renew, CHECK_IN_MS) : null }
       renew()
-      // Plugin REST follows the active profile: declare the card to a newly selected one at once.
+      // Plugin REST follows the active profile: declare the card to a newly selected one at once,
+      // and again when its backend connects, since a check-in sent before that is lost.
       const unlisten = host.state.profile?.subscribe?.(checkIn)
-      ctx.onDispose(() => { clearTimeout(timers.handle); if (typeof unlisten === 'function') unlisten() })
+      const unlistenGateway = host.state.gateway?.subscribe?.(() => { if (host.state.gateway.get?.() === 'open') checkIn() })
+      ctx.onDispose(() => {
+        clearTimeout(timers.handle)
+        for (const stop of [unlisten, unlistenGateway]) if (typeof stop === 'function') stop()
+      })
+    } else {
+      // Hosts before transcript directives never list the team's skills themselves.
+      showPage(true)
     }
     ctx.registerMany(contributions)
   }

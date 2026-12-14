@@ -246,7 +246,7 @@ def _confirmed_card(row: dict[str, Any], publication: dict[str, Any] | None) -> 
         return {"state": "settled", **_view_json(NativeView(
             "Hermes Team Skills", name, [NativeItem(
                 "Draft kept", "This skill is still a local draft. Nothing was shared. "
-                "Resume it from Contribute in Team Skills.")]))}
+                "Share it later from Team Skills.")]))}
     if isinstance(publication, dict) and publication.get("phase") == "policy_review_required":
         return {"state": "review_required", **draft,
                 "operation_id": str(publication.get("operation_id") or ""),

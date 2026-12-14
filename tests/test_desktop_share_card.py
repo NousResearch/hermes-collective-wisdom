@@ -156,8 +156,13 @@ def test_release_registers_the_card_routes_without_the_candidates_tab(tmp_path):
     service = _Service(tmp_path)
     store = SuggestionStore(service._state, service.root)
     assert store.desktop_card_ready() is False
-    assert _app(service).post("/suggestions/desktop-card").json() == {"ready": True}
+    assert _app(service).post("/suggestions/desktop-card").json() == {
+        "ready": True, "host_catalog": False}
     assert store.desktop_card_ready() is True
+    # A Hermes that lists the team's skills itself says so; the Desktop plugin drops its own page.
+    service.catalog_enabled = True
+    assert _app(service).post("/suggestions/desktop-card").json() == {
+        "ready": True, "host_catalog": True}
 
 
 def test_pending_card_carries_the_messaging_card_copy(tmp_path):
@@ -297,7 +302,7 @@ def test_cancel_on_the_in_card_review_keeps_the_draft_once(tmp_path):
     assert kept["state"] == "settled" and kept["actions"] == []
     assert kept["items"] == [{"title": "Draft kept", "detail": (
         "This skill is still a local draft. Nothing was shared. "
-        "Resume it from Contribute in Team Skills.")}]
+        "Share it later from Team Skills.")}]
     assert store.get("sugg-0001")["kept"] is True
     assert _choose(http, "keep").status_code == 409
     assert _card(http).json() == kept  # A reloaded chat shows the same.

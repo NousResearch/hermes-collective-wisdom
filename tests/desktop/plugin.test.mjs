@@ -170,6 +170,30 @@ test('unbound session_end cannot consume or toast a human notice', async () => {
   assert.equal(loaded.calls.notify.length, 0)
 })
 
+test('the plugin page stays out where Hermes lists team skills itself', async () => {
+  const areas = loaded => loaded.calls.registrations.map(item => item.area)
+  const load = hostCatalog => loadPlugin(async path => {
+    if (path === '/suggestions/desktop-card') return { ready: true, host_catalog: hostCatalog }
+    throw new Error(`unexpected ${path}`)
+  }, { sdk: { TRANSCRIPT_DIRECTIVE_AREA: 'transcript.directive' } })
+
+  const native = await load(true)
+  await act(async () => {})
+  assert.deepEqual(areas(native), ['composer.top', 'composer.middleware', 'transcript.directive'])
+  native.dispose()
+
+  // The page waits for the backend's answer, then joins the parts already registered.
+  const older = await load(false)
+  assert.deepEqual(areas(older), ['composer.top', 'composer.middleware', 'transcript.directive'])
+  await act(async () => {})
+  assert.deepEqual(areas(older), ['composer.top', 'composer.middleware', 'transcript.directive', 'routes', 'sidebar.nav', 'palette'])
+  // A later check-in with the same answer adds nothing.
+  older.profile.set('B')
+  await act(async () => {})
+  assert.equal(areas(older).filter(area => area === 'routes').length, 1)
+  older.dispose()
+})
+
 test('stock SDK registers composer discovery without transcript extensions', async () => {
   const loaded = await loadPlugin(baseHandler)
   assert.ok(loaded.calls.registrations.find(item => item.area === 'composer.middleware'))
