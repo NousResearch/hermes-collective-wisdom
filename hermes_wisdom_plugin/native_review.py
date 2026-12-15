@@ -233,10 +233,12 @@ def _approval_is_lossless(view: NativeView) -> bool:
 
 
 def _owner_matches(record: dict[str, Any], service: Any, invocation: NativeInvocation) -> bool:
-    owner = record_owner(service, record)
+    return _route_matches(record, invocation) and record['owner'] == record_owner(service, record)
+
+
+def _route_matches(record, invocation):
     return (
-        record.get("owner") == owner
-        and invocation.profile == owner.get("profile_name")
+        invocation.profile == record.get('owner', {}).get("profile_name")
         and bool(record.get("message_id"))
         and invocation.message_id == record.get("message_id")
         and record.get("route") == {
@@ -2126,7 +2128,7 @@ class NativeReviewController:
         try:
             return (authority() is True and self.load(claimed["id"]) == claimed
                     and _plan_owner_matches(claimed)
-                    and _owner_matches(claimed, service, invocation))
+                    and self._action_owner(claimed, service, invocation, authority))
         except Exception:  # pylint: disable=broad-exception-caught
             return False
 
@@ -2340,6 +2342,21 @@ class NativeReviewController:
             raise WisdomAuthError("Collective Wisdom review owner changed")
         return result
 
+    def _action_owner(self, record, service, invocation, authority):
+        if record['operation'] not in {'auto_suggest', 'install_suggest', 'connect'}:
+            return _owner_matches(record, service, invocation)
+        if not _route_matches(record, invocation) or not authority():
+            return False
+        try:
+            matches = record_owner(service, record) == record['owner']
+        except WisdomAuthError as error:
+            if error.code not in {'signed_out', 'team_disabled'}:
+                raise
+            matches = False
+        if not matches and record['state'] in {'pending', 'preparing'} and authority():
+            self.state.compare_replace(record, {**record, 'state': 'cancelled'})
+        return matches
+
     def act(  # pylint: disable=too-many-branches,too-many-return-statements,too-many-arguments
         self, record_id: str, action: str, service: Any,
         invocation: NativeInvocation, *, authority: Callable[[], bool] = lambda: True,
@@ -2347,8 +2364,8 @@ class NativeReviewController:
     ) -> dict[str, Any]:
         record = self.load(record_id)
         state = str(record.get("state") or "")
-        if state not in {"pending", "kept", "applying", "preparing"} or not _owner_matches(
-            record, service, invocation
+        if state not in {"pending", "kept", "applying", "preparing"} or not self._action_owner(
+            record, service, invocation, authority
         ):
             raise WisdomAuthError("Collective Wisdom review is no longer current")
         if action == "cancel":

@@ -314,7 +314,9 @@ def test_install_card_routes_refuse_other_chats_and_owners(tmp_path, case):
     expected = 401 if case == "other_owner" else 404
     assert _card(http, sid, session).status_code == expected
     assert _choose(http, "install", sid, session).status_code == expected
-    assert store.get("inst-0001")["state"] == "presented" and not service.detail_reads
+    # Only the original conversation can observe a definitive account change.
+    state = 'closed' if case == 'other_owner' else 'presented'
+    assert store.get("inst-0001")["state"] == state and not service.detail_reads
 
 
 def test_install_on_the_desktop_card_rereads_the_row_then_hands_over_the_review(tmp_path):

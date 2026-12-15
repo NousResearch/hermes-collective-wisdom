@@ -15,8 +15,8 @@ from typing import Any
 
 from .auto_suggest import SuggestionStore
 from .access import APPROVAL, CONNECT, message as access_message
-from .connection import exact_source, suggestions_allowed
-from .enrollment_review import record_owner
+from .connection import eligible, exact_source, retire, suggestions_allowed
+
 from .errors import ShareCopyError, WisdomAuthError, WisdomConflict, WisdomValidationError
 from .native_review import (
     _SHARE_HANDLING, OPERATION_CARDS, NativeAction, NativeItem, NativeView, OperationCard,
@@ -133,6 +133,9 @@ def native_offer(store, record, service, *, state='presented'):
             or row.get('skill') != plan['skill_name'] or row.get('expires_at', 0) <= store.clock()
             or row.get('route', {}).get('kind') != 'messaging'):
         return None
+    if 'local_home' not in row['owner'] and not eligible(service, 'skill_id' in plan):
+        retire(store, row)
+        return None
     if 'skill_id' in plan:
         key, revision = plan['skill_id'], str(plan['version'])
         if (row.get('kind') != 'install' or row.get('skill_id') != key
@@ -215,8 +218,8 @@ def _unchanged(controller, record, service, state):
     name, digest = plan['skill_name'], plan['content_hash']
     if plan.get('manual') is True:
         return (service.share_candidate(name) or {}).get('content_hash') == digest
-    return (exact_source(service, name, digest)
-            and native_offer(store, record, service, state=state) is not None)
+    return (native_offer(store, record, service, state=state) is not None
+            and exact_source(service, name, digest))
 
 
 def _confirm(controller: Any, record: dict[str, Any], service: Any,
@@ -233,7 +236,8 @@ def _confirm(controller: Any, record: dict[str, Any], service: Any,
         return (authority() is True and controller.clock() < record['expires_at']
                 and controller.load(record['id']) == claimed
                 and _unchanged(controller, record, service, 'preparing')
-                and record_owner(service, record) == record['owner'] and authority() is True)
+                and controller.display_current(claimed, service, invocation, authority)
+                and authority() is True)
 
     merged = adopt_review(controller, record, claimed, lambda: controller.request_suggest(
         service, invocation, plan["skill_name"], may_apply=current),
@@ -249,6 +253,8 @@ OPERATION_CARDS[OPERATION] = OperationCard(auto_suggest_view, act_auto_suggest)
 
 def _connect(controller, record, service, authority):
     state = service.access()['state']
+    if state == 'unavailable':
+        raise WisdomAuthError(access_message(state))
     updated = {**record, 'operation': 'connect', 'display_ready': False}
     if state in {'ready', 'signed_out'} and not _unchanged(
             controller, record, service, 'presented'):

@@ -241,7 +241,7 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
             ):
                 raise WisdomAuthError("Collective Wisdom review is no longer current")
 
-    def _require_view(self, service: Any, view_id: str, *, offer: bool = False) -> _View:
+    def _require_view(self, service: Any, view_id: str, *, offer=None) -> _View:
         now = self._clock()
         with self._lock:
             self._purge(now)
@@ -260,6 +260,7 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
             if view.owner != owner:
                 with self._lock:
                     self._views.pop(view_id, None)
+                _retire_changed_offer(service, view, owner, offer)
                 raise WisdomAuthError("Collective Wisdom review is no longer current")
         return view
 
@@ -484,15 +485,15 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
     def suggestion(self, service: Any, view_id: str, suggestion_id: str,
                    session_id: str) -> dict[str, Any]:
         """The card for one automatic share or install suggestion made in this Desktop chat."""
-        view = self._require_view(service, view_id, offer=True)
+        view = self._require_view(service, view_id, offer=(suggestion_id, session_id))
         store, row = _suggestion(service, suggestion_id, session_id, view.owner)
-        self._require_view(service, view_id, offer=True)
+        self._require_view(service, view_id, offer=(suggestion_id, session_id))
         if row.get("kind") == INSTALL_KIND:
             view.install_offer = (suggestion_id, session_id)
             return desktop_install_card(store, row)
         waiting = connection.connection_card(service, store, row)
         if waiting:
-            self._require_view(service, view_id, offer=True)
+            self._require_view(service, view_id, offer=(suggestion_id, session_id))
             return waiting
         publication = _row_publication(service, row)
         if isinstance(publication, dict) and publication.get("publication_state") == "published":
@@ -506,7 +507,7 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
                     detail = {}
                 publication = {**publication,
                                "portal_url": safe_portal_url(detail.get("portal_url"))}
-        self._require_view(service, view_id, offer=True)
+        self._require_view(service, view_id, offer=(suggestion_id, session_id))
         return desktop_card(store, row, publication)
 
     def answer_suggestion(  # pylint: disable=too-many-arguments
@@ -517,8 +518,8 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
         An install row takes Install (the recommended row is reread, then the card walks the
         install review), Not now, Don't suggest again, cancel and installed.
         """
-        view = self._require_view(service, view_id, offer=True)
-        store, row = _suggestion(service, suggestion_id, session_id, view.owner)
+        view = self._require_view(service, view_id, offer=(suggestion_id, session_id))
+        store, row = _suggestion(service, suggestion_id, session_id, view.owner, choice=choice)
         if row.get("kind") == INSTALL_KIND:
             view.install_offer = (suggestion_id, session_id)
             result = desktop_install_answer(
@@ -536,13 +537,14 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
             store.transition(suggestion_id, "confirmed", "confirmed", uploaded_private=True)
             row = store.get(suggestion_id) or row
         row, selected = connection.choose(service, store, row, choice)
-        self._require_view(service, view_id, offer=True)
+        self._require_view(service, view_id, offer=(suggestion_id, session_id))
         if selected is None:
             return connection.connection_card(service, store, row)
 
         def prepare(name):
             def current():
-                return (self.current(service, view_id) and connection.live(store, row)
+                return (self._require_view(service, view_id, offer=(suggestion_id, session_id))
+                        and connection.live(store, row)
                         and connection.exact_source(service, name, row['content_hash'])
                         and (store.get(suggestion_id) or {}).get('state') == 'preparing')
 
@@ -551,7 +553,7 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
             return service.suggest(name, allow_model_review=None, may_apply=current)
 
         result = desktop_answer(store, row, selected, prepare)
-        self._require_view(service, view_id, offer=True)
+        self._require_view(service, view_id, offer=(suggestion_id, session_id))
         return result
 
     def candidates(self, service: Any, view_id: str) -> dict[str, Any]:
@@ -768,7 +770,23 @@ def _install_current(service: Any, skill_id: str, version: int) -> bool:
         return False
 
 
-def _suggestion(service: Any, suggestion_id: str, session_id: str, owner):
+def _retire_changed_offer(service, view, owner, offer):
+    target = offer or view.install_offer
+    if not target or owner.get('access_only') == 'unavailable':
+        return
+    store, row = _routed_offer(service, *target)
+    if row.get('owner') == view.owner:
+        connection.retire(store, row)
+
+
+def _suggestion(service, suggestion_id, session_id, owner, *, choice=None):
+    store, row = _routed_offer(service, suggestion_id, session_id)
+    if choice == 'continue' and 'local_home' in (row.get('owner') or {}):
+        raise WisdomConflict('Return to the original card after sign-in.')
+    return store, connection.bind_offer(service, store, row, owner)
+
+
+def _routed_offer(service: Any, suggestion_id: str, session_id: str):
     """This profile's suggestion store and one row (share, else install), only for the chat it
     was made in."""
     store = suggestion_store(service)
@@ -781,7 +799,7 @@ def _suggestion(service: Any, suggestion_id: str, session_id: str, owner):
     if (row is None or not session_id or route.get("platform") != "desktop"
             or session_id not in {row.get("session_id"), route.get("session_key")}):
         raise WisdomNotFound("Collective Wisdom suggestion not found")
-    return store, connection.bind_offer(service, store, row, owner)
+    return store, row
 
 
 def _row_publication(service: Any, row: dict[str, Any]) -> dict[str, Any] | None:

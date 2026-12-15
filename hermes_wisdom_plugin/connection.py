@@ -55,16 +55,45 @@ def _replace(store, row, state, **updates):
         return new
 
 
+def retire(store, row):
+    """Retire only the observed reservation, never a draft or an effect journal."""
+    if row['state'] in {'pending', 'presented', 'connecting', 'preparing'} or (
+            row.get('kind') == 'install' and row['state'] == 'confirmed'):
+        store.transition(row['id'], row['state'], 'closed', expected_row=row)
+
+
+def eligible(service, install):
+    """Read access alone does not grant the action on an offer."""
+    kind, permission = ('install_suggest', 'can_install') if install else (
+        'auto_suggest', 'can_publish')
+    if not suggestions_allowed(service, kind):
+        return False
+    if not hasattr(service, 'access'):
+        return True  # Device-only adapters still enforce authority at the operation.
+    access = service.access()
+    if access['state'] == 'unavailable':
+        raise WisdomAuthError(message('unavailable'))
+    return access['state'] == 'ready' and access.get(permission) is True
+
+
 def bind_offer(service, store, row, owner):
     """Never promote a missing, previously account-bound or expired owner."""
     if row.get('owner') == owner and 'access_only' not in owner:
+        if row['state'] in {'presented', 'connecting'} or (
+                row.get('kind') == 'install' and row['state'] == 'confirmed'):
+            if not eligible(service, row.get('kind') == 'install'):
+                return _replace(store, row, 'closed')
         return row
     if (row.get('owner') != local_owner(service) or row.get('kind') == 'install'
             or row.get('state') not in {'presented', 'connecting', 'dismissed', 'never', 'closed'}):
+        if owner.get('access_only') != 'unavailable':
+            retire(store, row)
         raise WisdomAuthError('Collective Wisdom suggestion owner changed')
     state = owner.get('access_only')
     if state == 'signed_out' or row['state'] not in {'presented', 'connecting'}:
         return row
+    if state == 'unavailable':
+        return {**row, 'problem': state}
     if state:
         return _replace(store, row, 'closed', problem=state)
     return _replace(store, row, row['state'], owner=owner)
