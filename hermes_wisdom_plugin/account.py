@@ -294,7 +294,7 @@ def _login(state, decode, is_guest):
         raise RuntimeError("Nous login is unavailable")
     token = state.get("access_token")
     claims = decode(token)
-    if not isinstance(claims, Mapping):
+    if not isinstance(claims, Mapping) or claims.get("token_use", "access") != "access":
         raise RuntimeError("Nous credentials are malformed")
     if (claims.get("account_tier") == "anonymous" or claims.get("nous_client") == "nas-anonymous"
             or claims.get("client_id") == "nas-anonymous"):
@@ -426,9 +426,10 @@ def _validated_snapshot(  # pylint: disable=too-many-arguments,too-many-locals,t
         base_url=base_url,
         portal_base_url=portal_base_url,
         access_token=token,
-        session_key=hashlib.sha256(
-            (portal_base_url + "\0" + claims.get("sid", token)).encode()
-        ).hexdigest(),
+        # Current Portal refresh preserves sid. Legacy projections without it
+        # still support same-principal bearer rotation; never retain a token hash.
+        session_key=(hashlib.sha256(f"{portal_base_url}\0{claims['sid']}".encode()).hexdigest()
+                     if "sid" in claims else ""),
     )
 
 

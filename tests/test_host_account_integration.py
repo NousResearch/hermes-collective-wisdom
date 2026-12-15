@@ -39,6 +39,10 @@ def synthetic_token(subject="member", org="team", scopes=None, ttl=600, marker="
     claims = {"sub": subject, "org_id": org, "exp": time.time() + ttl,
               "scope": "inference:invoke", "jti": marker,
               "wisdom_scopes": ["wisdom:read"] if scopes is None else scopes}
+    if marker.startswith("session:"):
+        claims["sid"] = marker.split(":")[1]
+    if scopes == "omitted":
+        del claims["wisdom_scopes"]
     encode = lambda value: base64.urlsafe_b64encode(
         json.dumps(value).encode()).decode().rstrip("=")
     return encode({"alg": "none"}) + "." + encode(claims) + ".fixture"
@@ -69,6 +73,17 @@ assert adapter.credentials().base_url == "https://gateway.example"
 
 rotated = persist(marker="rotated")
 assert adapter.credentials().access_token == rotated
+original = persist(marker="session:first:original")
+session = HermesAccountAdapter.current()
+assert session.credentials().access_token == original
+renewed = persist(marker="session:first:renewed")
+assert session.credentials().access_token == renewed
+persist(marker="session:second:original")
+denied(session.credentials)
+persist(scopes="omitted")
+disabled = HermesAccountAdapter.current()
+assert disabled.entitlement_claims().scopes == []
+denied(disabled.credentials)
 persist(subject="different-member")
 assert adapter.entitlement_claims() is None
 denied(adapter.credentials)

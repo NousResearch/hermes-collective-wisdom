@@ -114,10 +114,17 @@ def _resolve_publishers(publications, service):
 class EndTurnNotices:  # pylint: disable=too-few-public-methods
     """Poll one page, mark attempts, render once, and forget delivery."""
 
-    def __init__(self, state: Any, service_factory: Callable[[], Any], *, clock=time.time):
+    def __init__(self, state: Any, service_factory: Callable[[], Any], *, clock=time.time,
+                 owner=None):
         self.state = state
+        self.owner = owner
         self.service_factory = service_factory
         self.clock = clock
+
+    def _checkpoint(self):
+        if self.owner is not None:
+            return self.state.notice_snapshot(self.owner())
+        return self.state.identity(), self.state.notice_state()
 
     def run(  # pylint: disable=too-many-locals,too-many-statements
         self,
@@ -130,11 +137,10 @@ class EndTurnNotices:  # pylint: disable=too-few-public-methods
         del conversation_history
         polled = False
         try:
-            identity = self.state.identity()
             now = self.clock()
             with managed_operation_guard(self.state.root, "\0wisdom-notice-poll"):
                 service = self.service_factory()
-                checkpoint = self.state.notice_state()
+                identity, checkpoint = self._checkpoint()
                 polled = True
                 feed_cursor = (checkpoint["awareness_cursor"] if renderer is None
                                else checkpoint["cursor"])
@@ -218,7 +224,7 @@ class EndTurnNotices:  # pylint: disable=too-few-public-methods
                     expected_cursor=checkpoint["cursor"],
                     awareness_cursor=(page.next_cursor if candidate_event_id is None else None),
                 ))
-                if self.state.identity() != identity:
+                if self._checkpoint()[0] != identity:
                     raise WisdomAuthError("Collective Wisdom notice owner changed")
                 offers = [row for row in [*allowed_events, *allowed_candidates]
                           if _key(row) in selected]

@@ -13,6 +13,8 @@ from test_skill_catalog import request
 from test_uninstall_review import _installed
 
 from hermes_wisdom_plugin import account, auto_suggest_host, catalog_status, runtime
+from hermes_wisdom_plugin.catalog_provider import CatalogProvider
+from hermes_wisdom_plugin.contract import org_directory_name
 from hermes_wisdom_plugin.direct_services import DirectState
 from hermes_wisdom_plugin.errors import WisdomAuthError
 from hermes_wisdom_plugin.skill_catalog import WisdomCatalog
@@ -24,8 +26,8 @@ def portal(tmp_path, monkeypatch):
     calls = []
     host = SimpleNamespace(provider=_provider_state(), pool=_pool_status(), calls=calls)
     modules = _host_modules(None, None, calls)
-    host.claims = dict(sub="provider-user", org_id="provider-org", exp=time.time()+3600,
-                       wisdom_scopes=["wisdom:read"], sid="private-session")
+    host.claims = {"sub": "provider-user", "org_id": "provider-org", "exp": time.time()+3600,
+                   "wisdom_scopes": ["wisdom:read"], "sid": "private-session"}
     host.auth = modules["hermes_cli.auth"]
     host.auth.get_provider_auth_state = lambda _key: host.provider
     host.auth.resolve_nous_runtime_credentials = lambda: calls.append("refresh")
@@ -83,6 +85,7 @@ def test_absent_provider(portal, pool, expected):
     ({"user_id": "other"}, {}, "unavailable"), ({"user_id": 4}, {}, "unavailable"),
     ({}, {"exp": 1}, "unavailable"), ({}, {"nbf": 1e20}, "unavailable"),
     ({"last_auth_error": {"relogin_required": True}}, {}, "unavailable"),
+    ({}, {"token_use": "id"}, "unavailable"),
 ])
 def test_guest_or_unusable_provider_never_borrows_pool(portal, provider, claims, expected):
     portal.provider.update(provider)
@@ -203,3 +206,61 @@ def test_prior_records_never_project_as_ours_or_installable(tmp_path, library, f
     assert not library.pool()
     assert not library.catalog.installed(request())["ok"]
     assert service._state.path.read_bytes() == before
+
+
+def test_fresh_inspect_has_metadata_only_and_disabled_is_not_login(portal, library):
+    response = library.catalog.inspect(request(id="skill-1", version="1"))
+    assert response["ok"], response
+    detail = response["data"]
+    assert detail["entry"]["id"] == "skill-1"
+    assert not detail["preview_complete"] and not detail["files"] and not detail["skill_md"]
+    assert not library.service._state.path.exists()
+    portal.claims.pop("wisdom_scopes")
+    error = library.catalog.search(request(query=""))["error"]
+    assert error["code"] != "sign_in_required"
+    assert error["message"] == "Your team does not have Collective Wisdom enabled."
+
+
+def test_fresh_update_check_is_an_empty_inventory_without_registration(library):
+    service = library.service
+    provider = CatalogProvider(lambda: nullcontext(service), 'collective-wisdom', None)
+    assert provider.check(request(ids=[])) == {
+        'ok': True, 'data': {'items': [], 'next_cursor': None}}
+    assert not provider.check(request(ids=['skill-1']))['ok']
+    assert not service._state.path.exists()
+
+
+def test_continuation_does_not_cross_logins(portal):
+    def service():
+        item = portal.service()
+        item.search_skills = lambda _: [{'id': key, 'slug': key} for key in ('one', 'two')]
+        return nullcontext(item)
+    provider = WisdomCatalog(service, 'collective-wisdom', None)
+    cursor = provider.search(request(query='', limit=1))['data']['next_cursor']
+    assert cursor
+    portal.claims['sid'] = 'another-login'
+    assert not provider.search(request(query='', limit=1, cursor=cursor))['ok']
+
+
+def test_install_recheck_is_silent_on_scope_loss(portal, library):
+    host = SimpleNamespace(_service=lambda: library.service, _close_service=lambda _: None)
+    portal.claims.pop('wisdom_scopes')
+    assert not auto_suggest_host._install_current(host)('skill-1', 1)
+    assert not portal.calls
+
+
+def test_missing_device_id_never_matches_an_incomplete_record(library):
+    service = library.service
+    partial = service.discovery_owner()
+    directory = org_directory_name(partial['organization_id'])
+    target = service.profile[1] / 'skills' / '_wisdom' / directory / 'skill-one'
+    target.mkdir(parents=True)
+    (target / 'SKILL.md').write_text('# Local')
+    snapshot = service.installed._read()
+    snapshot['installations']['skill-1'] = {
+        'owner': partial, 'target_path': str(target), 'skill_id': 'skill-1', 'slug': 'skill-one',
+        'state': 'active', 'baseline': {'SKILL.md': 'hash'}, 'version': 42,
+    }
+    service._state.set('installed-core', snapshot)
+    status = service.skill_detail('skill-1')['installation_status']
+    assert status['state'] == 'unavailable' and status['installed_version'] is None

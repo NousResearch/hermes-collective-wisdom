@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .contribution_review import exact_review_files, shown_copy_provenance
 from .credential_scan import scan_credentials
+from .devices import lookup, reserve
 from .editorial import (
     copy_problem_message, load_skill_editorial_metadata, overlay_copy_problem,
 )
@@ -110,6 +111,7 @@ class DirectState:
         # Gateway evidence hashes this process returned for display, per operation.
         # Process memory only: a fresh process has rendered nothing.
         self._rendered_gateway_evidence: dict[str, set[str]] = {}
+        self.session_key = None
     # pylint: enable=duplicate-code
 
     def note_gateway_rendered(self, operation_id: str, evidence_hash: str) -> str:
@@ -192,6 +194,12 @@ class DirectState:
     def identity(self) -> dict[str, Any] | None:
         return copy.deepcopy(self._load().get("identity"))
 
+    def device(self, owner, portal):
+        return lookup(self._load(), owner, portal)
+
+    def empty_notices(self):
+        return self._empty()["notices"]
+
     def set_identity(self, record: dict[str, Any]) -> None:
         with self.change() as value:
             if value["identity"] != record:
@@ -212,9 +220,18 @@ class DirectState:
     def notice_state(self) -> dict[str, Any]:
         return copy.deepcopy(self._load()["notices"])
 
-    def known_publications(self) -> list[dict[str, Any]]:
+    def notice_snapshot(self, owner):
+        value = self._load()
+        record = value["identity"] or {}
+        expected = {**record.get("owner", {}), "installation_id": record.get("installation_id")}
+        if owner != expected or record.get("state") != "active":
+            raise WisdomAuthError("Collective Wisdom notice owner changed")
+        return copy.deepcopy(record), copy.deepcopy(value["notices"])
+
+    def known_publications(self, owner=None) -> list[dict[str, Any]]:
         """Read bounded owner-local publication facts, not notification attempts."""
-        return list(copy.deepcopy(self._load()["notices"]["known_publications"]).values())
+        notices = self.notice_state() if owner is None else self.notice_snapshot(owner)[1]
+        return list(notices["known_publications"].values())
 
     @staticmethod
     def _apply_publications(
@@ -271,10 +288,23 @@ class DirectState:
         with self.change() as value:
             if receipt in value["setup_reviews"]:
                 raise WisdomConflict("Setup review already exists")
-            value["setup_reviews"][receipt] = copy.deepcopy(record)
+            value["setup_reviews"][receipt] = self._stamp(record)
+
+    def _stamp(self, record):
+        result = copy.deepcopy(record)
+        if self.session_key:
+            result["session_key"] = self.session_key
+        return result
+
+    def _check_login(self, record):
+        if record and record.get("session_key") != self.session_key:
+            raise WisdomAuthError("Collective Wisdom login changed; review again")
 
     def setup_review(self, receipt: str) -> dict[str, Any] | None:
-        return copy.deepcopy(self._load()["setup_reviews"].get(receipt))
+        row = self._load()["setup_reviews"].get(receipt)
+        if row and not row.get("operation_id"):
+            self._check_login(row)
+        return copy.deepcopy(row)
 
     def begin_setup(self, receipt: str, operation: dict[str, Any]) -> str:
         with self.change() as value:
@@ -460,12 +490,13 @@ class DirectState:
                 if existing.get("draft_id") == draft_id and existing.get("consumed_at") is None:
                     existing["consumed_at"] = _now()
             value["publication_reviews"][receipt] = {
-                **copy.deepcopy(record), "id": receipt, "consumed_at": None,
+                **self._stamp(record), "id": receipt, "consumed_at": None,
             }
         return receipt
 
     def publication_review(self, receipt: str) -> dict[str, Any] | None:
         row = self._load()["publication_reviews"].get(receipt)
+        self._check_login(row)
         return copy.deepcopy(row) if isinstance(row, dict) and row.get("consumed_at") is None else None
 
     def begin_publication(self, receipt: str, record: dict[str, Any]) -> str:
@@ -650,12 +681,35 @@ class EnrollmentService:
     def record(self):
         """Current account's device only. Never infer ownership from skill files."""
         self.account.credentials(scope="wisdom:read")
-        record = self.state.identity()
-        if not record or record.get("owner") != self._owner():
-            return None
-        if not isinstance(record.get("installation_id"), str) or not record["installation_id"]:
-            raise WisdomConflict("Invalid Collective Wisdom device")
+        record = self.state.device(self._owner(), getattr(self.account, "portal_base_url", None))
+        self.account.credentials(scope="wisdom:read")
         return record
+
+    def ensure(self, installed, *, register, may_apply=None, accepted_at=None):
+        """Serialize concurrent intent, not ordinary reads or the aggregate lock."""
+        scope = "wisdom:install" if register else "wisdom:publish"
+        owner = self._owner()
+
+        def check():
+            _current(may_apply)
+            self.account.credentials(scope=scope)
+            if self._owner() != owner:
+                raise WisdomAuthError("Collective Wisdom device owner changed")
+            _current(may_apply)
+
+        check()
+        with managed_operation_guard(self.state.root, "\0wisdom-device", wait=True):
+            check()
+            record = reserve(self.state, installed, owner, register=register,
+                             portal=getattr(self.account, "portal_base_url", None),
+                             accepted_at=accepted_at)
+            if register and record["state"] != "active":
+                self._register(record, may_apply, rotate=False)
+            check()
+            result = self.owner(active=register)
+            if result != {**owner, "installation_id": record["installation_id"]}:
+                raise WisdomConflict("Collective Wisdom device changed")
+            return result
 
     def _previous(self, owner: dict[str, str]) -> tuple[dict[str, Any] | None, bool]:
         previous = self.state.identity()
@@ -700,6 +754,13 @@ class EnrollmentService:
             ),
         }
         self.state.set_identity(record)
+        self._register(record, may_apply, rotate=True)
+        result = self.status()
+        result["disclosure"] = WISDOM_DISCLOSURE
+        return result
+
+    def _register(self, record, may_apply, *, rotate):
+        attempt_id, owner = record["attempt_id"], record["owner"]
         _current(may_apply)
         capability = _model_dict(self.client.capability(), "capability response")
         features = capability.get("features")
@@ -710,13 +771,14 @@ class EnrollmentService:
         _current(may_apply)
         self._assert_owner(owner)
         self.state.compare_identity(attempt_id, record)
+        _current(may_apply)
         try:
             registered = _model_dict(
                 self.client.register_identity(record["installation_id"]),
                 "installation identity response",
             )
         except WisdomConflict as exc:
-            if exc.code != "identity_conflict" or record.get("conflict_rotated"):
+            if not rotate or exc.code != "identity_conflict" or record.get("conflict_rotated"):
                 raise
             _current(may_apply)
             record = {**record, "installation_id": "hwi_" + uuid.uuid4().hex,
@@ -738,9 +800,6 @@ class EnrollmentService:
         active = {**record, "state": "active", "capabilities": {"features": features},
                   "activated_at": _now()}
         self.state.compare_identity(attempt_id, active)
-        result = self.status()
-        result["disclosure"] = WISDOM_DISCLOSURE
-        return result
 
     def status(self) -> dict[str, Any]:
         """Read local state only; unconfigured status never reads credentials."""
@@ -755,16 +814,14 @@ class EnrollmentService:
             owner = self._owner()
         except Exception:  # pylint: disable=broad-exception-caught
             owner = None
-        matches = owner == record.get("owner")
-        if not matches:
-            return {"configured": False, "state": "unavailable",
-                    "reason": "authentication_unavailable" if owner is None else "owner_changed"}
-        configured = bool(matches and record.get("state") == "active")
-        reason = None if configured else (
-            "authentication_unavailable" if owner is None else
-            "owner_changed" if not matches else "registration_incomplete"
-        )
-        shown_owner = owner or {}
+        if owner is None:
+            return {"configured": False, "state": "unavailable", "reason": "authentication_unavailable"}
+        record = self.state.device(owner, getattr(self.account, "portal_base_url", None))
+        if record is None:
+            return {"configured": False, "state": "unavailable", "reason": "owner_changed"}
+        configured = record.get("state") == "active"
+        reason = None if configured else "registration_incomplete"
+        shown_owner = owner
         return {
             "configured": configured,
             "state": record.get("state"),
@@ -786,10 +843,10 @@ class EnrollmentService:
                 code=str(status.get("reason") or "setup_required"),
             )
 
-    def owner(self) -> dict[str, str]:
+    def owner(self, *, active=True) -> dict[str, str]:
         record = self.record()
-        if not record or record["state"] != "active":
-            raise WisdomConflict("Collective Wisdom device is unavailable")
+        if not record or (active and record["state"] != "active"):
+            raise WisdomConflict("Collective Wisdom device is unavailable", code="not_configured")
         return {**record["owner"], "installation_id": str(record["installation_id"])}
 
 

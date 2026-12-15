@@ -57,7 +57,8 @@ def test_prepared_drafts_preserve_same_name_candidates_for_explicit_selection(tm
 def test_invocation_service_exposes_owner_fenced_prepared_listing():
     service = cast(Any, InvocationService.__new__(InvocationService))
     calls = []
-    service._installation_owner = lambda: calls.append("owner")  # pylint: disable=protected-access
+    service._open = lambda: SimpleNamespace(  # pylint: disable=protected-access
+        record=lambda: calls.append("owner") or {"state": "reserved"})
     service._contribution_reviewer = lambda: SimpleNamespace(  # pylint: disable=protected-access
         prepared_drafts=lambda: [{"skill_name": "incident-helper", "draft_id": "draft-1"}]
     )
@@ -71,7 +72,7 @@ def test_invocation_service_exposes_owner_fenced_prepared_listing():
 def test_draft_publication_reads_the_retained_outcome_of_one_draft(tmp_path):
     state = DirectState(JsonState(tmp_path), tmp_path)
     service = cast(Any, InvocationService.__new__(InvocationService))
-    service._installation_owner = lambda: None  # pylint: disable=protected-access
+    service._publication_owner = lambda: None  # pylint: disable=protected-access
     service._direct_state = state  # pylint: disable=protected-access
     statuses = []
     service._publication_service = lambda: SimpleNamespace(  # pylint: disable=protected-access

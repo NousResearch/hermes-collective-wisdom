@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from .errors import WisdomConflict
+from .errors import WisdomAuthError, WisdomConflict
 from .setup_lock import managed_operation_guard
 
 _KEY = "installed-core"
@@ -47,6 +47,7 @@ class InstalledState:
         ):
             raise TypeError("host PluginState is required")
         self.state = state
+        self.session_key = None
         self.root = Path(root).resolve(strict=False)
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
 
@@ -171,9 +172,15 @@ class InstalledState:
             if key in value["reviews"]:
                 raise WisdomConflict("Install review already exists")
             value["reviews"][key] = _copy(record)
+            if self.session_key:
+                value["reviews"][key]["session_key"] = self.session_key
 
     def review(self, key: str) -> dict[str, Any] | None:
-        return _copy(self._read()["reviews"].get(key))
+        row = self._read()["reviews"].get(key)
+        # Already-started journals retain their exact device recovery authority.
+        if row and not row.get("operation_id") and row.get("session_key") != self.session_key:
+            raise WisdomAuthError("Collective Wisdom login changed; review again")
+        return _copy(row)
 
     def bind_review(self, key: str, operation_id: str, *, kind: str) -> None:
         with self._change() as value:

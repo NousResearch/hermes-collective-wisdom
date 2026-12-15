@@ -261,22 +261,22 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
                 route_base_url=self.account.base_url,
             )
         if self._enrollment is None:
-            from .direct_services import (  # pylint: disable=import-outside-toplevel
-                DirectState,
-                EnrollmentService,
-            )
-
-            self._direct_state = self._direct_state or DirectState(self._state, self.root)
-            self._enrollment = EnrollmentService(self._direct_state, self.account, self.client)
+            from .direct_services import EnrollmentService  # pylint: disable=import-outside-toplevel
+            direct = self._direct()
+            direct.session_key = getattr(self.account, "session_key", None) or None
+            self._enrollment = EnrollmentService(direct, self.account, self.client)
         return self._enrollment
 
-    def _local_identity(self):
-        """Read direct enrollment state without constructing credentials or a client."""
+    def _direct(self):
+        """Get profile state without constructing credentials or a client."""
         if self._direct_state is None:
             from .direct_services import DirectState  # pylint: disable=import-outside-toplevel
 
             self._direct_state = DirectState(self._state, self.root)
-        return self._direct_state.identity()
+        return self._direct_state
+
+    def _local_identity(self):
+        return self._direct().identity()
 
     @property
     def local_state(self):
@@ -399,11 +399,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         """Run one failure-isolated best-effort check for a supported renderer."""
         from .notices import EndTurnNotices  # pylint: disable=import-outside-toplevel
 
-        if self._direct_state is None:
-            from .direct_services import DirectState  # pylint: disable=import-outside-toplevel
-
-            self._direct_state = DirectState(self._state, self.root)
-        return EndTurnNotices(self._direct_state, lambda: self).run(
+        return EndTurnNotices(self._direct(), lambda: self, owner=self._installation_owner).run(
             renderer=renderer, candidate_event_id=candidate_event_id,
         )
 
@@ -422,17 +418,37 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         may_apply: Callable[[], bool] | None = None,
     ):
         """Create state only after explicit disclosure acceptance and scope checks."""
-        if not accept_disclosure:
+        if accept_disclosure is not True:
             raise WisdomValidationError("Collective Wisdom requires disclosure acceptance")
-        _require_current(may_apply)
-        self._install_credentials()
-        _require_current(may_apply)
-        result = self._open().setup(
-            accept_disclosure=True, may_apply=may_apply
-        )
-        self.check_owner()
-        _require_current(may_apply)
+        from .direct_services import WISDOM_DISCLOSURE  # pylint: disable=import-outside-toplevel
+        self._ensure_device(register=True, may_apply=may_apply,
+                            accepted_at=datetime.now(timezone.utc).isoformat())
+        result = self.status()
+        result["disclosure"] = WISDOM_DISCLOSURE
         return result
+
+    def _ensure_device(self, *, register, may_apply, accepted_at=None):
+        _require_current(may_apply)
+        enrollment = self._open()
+
+        def current():
+            self.check_owner()
+            return may_apply is None or may_apply() is True
+
+        return enrollment.ensure(self.installed, register=register, may_apply=current,
+                                 accepted_at=accepted_at)
+
+    def ensure_installation(self, *, may_apply=None):
+        """Only on explicit install intent: obtain a revocable registered device."""
+        return self._ensure_device(register=True, may_apply=may_apply)
+
+    def ensure_publication(self, *, may_apply=None):
+        """Only on share intent: reserve a local draft owner, without a POST."""
+        return self._ensure_device(register=False, may_apply=may_apply)
+
+    def _publication_owner(self):
+        self._publish_credentials()
+        return self._open().owner(active=False)
 
     def gateway_injection(self, *, apply_default: bool = False) -> dict[str, Any]:
         """Report, and at setup default on, this plugin's chat-injection permission."""
@@ -471,9 +487,20 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         """Allow an empty local inventory only before any enrollment or install."""
         if current_profile() != self.profile:
             raise WisdomAuthError("Hermes profile changed; reload the plugin")
-        if self.setup_pending() and not self.installed.installations():
-            return None
-        return self.native_owner()
+        fresh = self.setup_pending()
+        rows = self.installed.installations()
+        pending = self.installed.pending_operations()
+        if not rows and not pending:
+            if fresh or self._local_identity().get("state") == "reserved":
+                return None
+        if fresh:
+            raise WisdomAuthError("Missing Collective Wisdom device")
+        owner = self.native_owner()
+        if any(row.get("owner") != owner for row in rows if row.get("state") == "active"):
+            raise WisdomAuthError("Another device owns managed skills")
+        if any(row["payload"].get("owner") != owner for row in pending):
+            raise WisdomAuthError("Another device owns pending changes")
+        return owner
 
     def _installation_owner(self):
         self.require_setup()
@@ -545,12 +572,12 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         from .contribution_review import ContributionReviewer  # pylint: disable=import-outside-toplevel
         from .install_host import InstallationHost  # pylint: disable=import-outside-toplevel
 
-        self._installation_owner()
+        self._publication_owner()
         assert self._direct_state is not None
         return ContributionReviewer(
             self._direct_state,
             InstallationHost(self.profile[1]),
-            self._installation_owner,
+            self._publication_owner,
             llm=self.llm,
             source_store=self.local_state,
         )
@@ -562,17 +589,18 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         from .install_host import InstallationHost  # pylint: disable=import-outside-toplevel
         from .publisher_enrollment import PublisherEnrollment  # pylint: disable=import-outside-toplevel
 
-        self._installation_owner()
+        self._publication_owner()
         if self.client is None or self._direct_state is None:
             raise WisdomError("Collective Wisdom publication service is unavailable")
         return PublicationService(
             self._direct_state,
             self._contribution_reviewer(),
             self.client,
-            self._installation_owner,
+            self._publication_owner,
             PublisherEnrollment(
                 self._direct_state, self.installed, self.client,
-                InstallationHost(self.profile[1]), self._installation_owner,
+                InstallationHost(self.profile[1]), self._publication_owner,
+                ensure_installation=self.ensure_installation,
             ),
         )
 
@@ -586,7 +614,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         """Prepare one exact owner-private local draft without submission authority."""
 
         _require_current(may_apply)
-        owner = self._installation_owner()
+        owner = self.ensure_publication(may_apply=may_apply)
         _require_current(may_apply)
         self.local_state.bind_owner(owner)
         # An explicitly configured refusal is different from the historical
@@ -609,7 +637,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         )
         self.check_owner()
         _require_current(may_apply)
-        if owner != self._installation_owner():
+        if owner != self._publication_owner():
             raise WisdomAuthError("Collective Wisdom contribution owner changed")
         return result
 
@@ -628,6 +656,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
             from .installed_state import InstalledState  # pylint: disable=import-outside-toplevel
 
             self._installed = InstalledState(self._state, self.root)
+        self._installed.session_key = getattr(self.account, "session_key", None) or None
         return self._installed
 
     def notifications(self, *, mark_seen=False):
@@ -645,7 +674,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         owner = self._installation_owner()
         catch_up = self.end_turn_notices(None)
         assert self._direct_state is not None
-        known = self._direct_state.known_publications()
+        known = self._direct_state.known_publications(owner)
         mode = self.notification_mode()
         assessments = self.notice_candidates()[-100:]
         interactions = NativeReviewController(ReviewState(self._state, self.root)).pending(
@@ -1003,7 +1032,6 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         """List current owner's saved local drafts without exposing package bytes."""
         if self._open().record() is None:
             return []
-        self._installation_owner()
         result = self._contribution_reviewer().prepared_drafts()
         self.check_owner()
         return result
@@ -1011,14 +1039,13 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
     def prepared_inspect(self, draft_id):
         """Export one complete exact owner-private editable draft payload."""
 
-        self._installation_owner()
         result = self._contribution_reviewer().inspect_prepared(draft_id)
         self.check_owner()
         return result
 
     def draft_publication(self, draft_id):
         """The retained publication outcome of one local draft; None before it was submitted."""
-        self._installation_owner()
+        self._publication_owner()
         assert self._direct_state is not None
         operation = self._direct_state.publication_for_draft(str(draft_id))
         if operation is None:
@@ -1027,7 +1054,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
 
     def _named_local_state(self):
         """Read one owner-fenced snapshot for terminal name resolution only."""
-        owner = self._installation_owner()
+        owner = self._publication_owner()
         if self._direct_state is None:
             raise WisdomError("Collective Wisdom local state is unavailable")
         snapshot = self._direct_state._load()  # pylint: disable=protected-access
@@ -1122,7 +1149,6 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         """Save one complete local edit without upload or execution."""
 
         _require_current(may_apply)
-        self._installation_owner()
         result = self._contribution_reviewer().save_prepared(
             draft_id,
             author_description=author_description,
@@ -1142,7 +1168,6 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         """Re-run exact local checks and optionally the explicitly authorized model review."""
 
         _require_current(may_apply)
-        self._installation_owner()
         result = self._contribution_reviewer().reopen(
             draft_id,
             allow_model_review=bool(allow_model_review) and release_scope().model_editorial,
@@ -1154,6 +1179,8 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
 
     def share_status(self, skill_name):
         """Read retained incomplete sharing intent without replaying any effect."""
+        if self._open().record() is None:
+            return None
         return self._publication_service().share_status(skill_name)
 
     def publication_review(
@@ -1208,17 +1235,20 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
     def publication_for_candidate(self, assessment_id: str):
         """Read the direct publication identity for one private candidate action."""
 
-        self._installation_owner()
+        owner = self._publication_owner()
         if self._direct_state is None:
             raise WisdomError("Collective Wisdom publication service is unavailable")
-        return self._direct_state.publication_for_candidate(assessment_id)
+        result = self._direct_state.publication_for_candidate(assessment_id)
+        if result and result.get("owner") == owner == self._publication_owner():
+            return result
+        return None
 
     def local_publication_install_action(
         self, *, creator_user_id: str, content_hash: str,
     ) -> str:
         """Project exact profile-owned publication provenance from direct state."""
 
-        owner = self._installation_owner()
+        owner = self.discovery_owner()
         assert self._direct_state is not None
         return self._direct_state.local_publication_install_action(
             owner, creator_user_id=creator_user_id, content_hash=content_hash
@@ -1242,7 +1272,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         remote_id = str(result.get("remote_draft_id") or "")
         if not remote_id:
             return result
-        owner = self._installation_owner()
+        owner = self._publication_owner()
         account = self.account
         if account is None:
             raise WisdomAuthError("Collective Wisdom account is unavailable")
@@ -1264,7 +1294,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         remote_id = str(result.get("remote_draft_id") or "")
         if not remote_id:
             return result
-        owner = self._installation_owner()
+        owner = self._publication_owner()
         account = self.account
         if account is None:
             raise WisdomAuthError("Collective Wisdom account is unavailable")
@@ -1375,8 +1405,9 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         self.check_owner()
         return result
 
-    def install_plan(self, reference, *, update_mode=None, accept_warnings=False):
+    def install_plan(self, reference, *, update_mode=None, accept_warnings=False, may_apply=None):
         """Prepare an owner-bound terminal review without installing any files."""
+        self.ensure_installation(may_apply=may_apply)
         return self._installation_services()[0].plan(
             reference, update_mode=update_mode,
             accept_warnings=bool(accept_warnings),
@@ -1575,9 +1606,15 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         }
 
     def native_owner(self):
-        """Return the exact non-secret enrolment binding for native controls."""
-
-        return self._installation_owner()
+        """Exact durable owner for existing controls; never creates a device."""
+        device = self._open()
+        try:
+            self._install_credentials()
+        except WisdomAuthError as exc:
+            if exc.code != "missing_scope":
+                raise
+            self._publish_credentials()
+        return device.owner(active=False)
 
     def native_team_name(self):
         """Display-only Portal name; owner IDs continue to authorize effects."""
@@ -1704,19 +1741,21 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
 
         try:
             installations = self.installed.installations()
-        except (OSError, RuntimeError, TypeError, ValueError):
-            installations = []
-        try:
-            published = published_source_paths(self._state.get("wisdom-core"))
+            published = published_source_paths(self._direct().read())
         except (OSError, RuntimeError, TypeError, ValueError, AttributeError):
-            published = []
+            return None
         return {"installations": installations, "published_paths": published}
 
     def top_skills(self):
         """Rank this profile's own local skills from Hermes usage; no account needed."""
-        from .top_skills import collect_top_skills  # pylint: disable=import-outside-toplevel
+        from .top_skills import (  # pylint: disable=import-outside-toplevel
+            TopSkills, collect_top_skills,
+        )
 
-        return collect_top_skills(self.profile[1], **self._ownership_inputs())
+        inputs = self._ownership_inputs()
+        if inputs is None:
+            return TopSkills("unavailable")
+        return collect_top_skills(self.profile[1], **inputs)
 
     def share_candidate(self, name: str) -> dict[str, Any] | None:
         """Local facts for an automatic share suggestion, or ``None`` when unshareable.
@@ -1731,6 +1770,8 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         )
 
         inputs = self._ownership_inputs()
+        if inputs is None:
+            return None
         found = owner_skill(self.profile[1], name, **inputs)
         if found is None:
             return None
@@ -1836,6 +1877,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         from .listing_cache import SHARED  # pylint: disable=import-outside-toplevel
 
         owner = self.discovery_owner()
+
         def recheck():
             if self.discovery_owner() != owner:
                 raise WisdomAuthError("Collective Wisdom discovery owner changed")

@@ -87,13 +87,12 @@ def _install_current(runtime: Any) -> Callable[[str, int], bool]:
         service = runtime._service()  # pylint: disable=protected-access
         try:
             owner = service.binding()
-            try:
-                detail = service.skill_detail(skill_id)
-            except WisdomError:
-                return False
+            detail = service.skill_detail(skill_id)
             if service.binding() != owner:
                 return False
             return install_recommended(detail, skill_id, version)
+        except WisdomError:
+            return False
         finally:
             runtime._close_service(service)  # pylint: disable=protected-access
     return install_current

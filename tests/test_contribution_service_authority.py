@@ -26,7 +26,7 @@ def test_invocation_private_draft_exposes_only_acknowledged_owner_portal_url(
         service, "account", SimpleNamespace(portal_base_url="https://portal.example"),
     )
     monkeypatch.setattr(service, "_publication_service", lambda: kernel)
-    monkeypatch.setattr(service, "_installation_owner", lambda: dict(owner))
+    monkeypatch.setattr(service, "_publication_owner", lambda: dict(owner))
     monkeypatch.setattr(service, "check_owner", lambda: None)
     review = kernel.review(prepared["draft_id"])
     outcome = service.publication_submit_private(review["receipt"], may_apply=lambda: True)
@@ -50,7 +50,7 @@ def test_service_rechecks_authority_inside_contribution_kernel(tmp_path, monkeyp
         kernel.store.root, ("default", Path(owner["profile_home"])),
         state=JsonState(kernel.store.root),
     )
-    monkeypatch.setattr(service, "_installation_owner", lambda: dict(owner))
+    monkeypatch.setattr(service, "_publication_owner", lambda: dict(owner))
     monkeypatch.setattr(service, "_contribution_reviewer", lambda: kernel)
     monkeypatch.setattr(service, "check_owner", lambda: None)
     active = [True]
