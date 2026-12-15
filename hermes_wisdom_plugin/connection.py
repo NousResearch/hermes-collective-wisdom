@@ -27,11 +27,23 @@ def exact_source(service, name, digest):
                 and facts.get('content_hash') == digest)
 
 
+def daily_limit(read, key):
+    """Effective automatic budget. Invalid counts are not an opt-out."""
+    if read('auto_suggest', True) is False or read(key.removesuffix('_daily_limit'), True) is False:
+        return 0
+    raw = read(key, 1)
+    if isinstance(raw, bool) or not isinstance(raw, (str, int)):
+        return 1
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 1
+
+
 def suggestions_allowed(service, kind='auto_suggest'):
     """Recheck explicit stops, not today's already-spent reservation."""
     read = getattr(service, '_get_config', None) or getattr(service, 'config', {}).get
-    return (read('auto_suggest', True) is not False and read(kind, True) is not False
-            and int(read(kind + '_daily_limit', 1)) > 0)
+    return daily_limit(read, kind + '_daily_limit') > 0
 
 
 def _replace(store, row, state, **updates):

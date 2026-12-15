@@ -67,6 +67,7 @@ from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from .card_delivery import REFUSED as CARD_REFUSED
 from .card_delivery import CardPoster
+from .connection import daily_limit
 from .delivery_fence import DeliveryFence
 from .install_suggest import (
     INSTALL_DAILY_LIMIT_SETTING, INSTALL_DESKTOP_DIRECTIVE, INSTALL_KIND, INSTALL_POOL_LIMIT,
@@ -96,7 +97,7 @@ HOOKS = ("post_llm_call", "post_tool_call", "on_skill_lifecycle")
 TOOL = "wisdom_share_suggestion"
 SETTING = "auto_suggest"
 DAILY_LIMIT_SETTING = "auto_suggest_daily_limit"
-DEFAULT_DAILY_LIMIT = 1
+
 PENDING_TTL_SECONDS = 30 * 60
 SIDE_QUESTION_TIMEOUT = 20.0
 CLOSE_DELIVERY_WAIT = 5.0  # Unload waits this long for an inject the host already started.
@@ -807,13 +808,7 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
 
     def _daily_limit(self, key: str = DAILY_LIMIT_SETTING) -> int:
         """The share (default) or install daily limit; an unreadable value is the default."""
-        raw = self.setting(key, DEFAULT_DAILY_LIMIT)
-        if isinstance(raw, bool):
-            return DEFAULT_DAILY_LIMIT
-        try:
-            return max(int(raw), 0)
-        except (TypeError, ValueError):
-            return DEFAULT_DAILY_LIMIT
+        return daily_limit(self.setting, key)
 
     def _route(self, facts: Mapping[str, Any]) -> dict[str, Any] | None:
         """Where a suggestion may appear: the owner's local session or a private DM."""
@@ -1332,10 +1327,9 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
         try:
             install = row.get('kind') == INSTALL_KIND
             key = row['skill_id'] if install else row['skill']
-            if (row.get('owner') and self.setting(SETTING, True) is not False
-                    and not store.suppressed(key)):
-                if (install and installs_enabled(self.setting)
-                        and self._install_still_recommended(row)):
+            limit = INSTALL_DAILY_LIMIT_SETTING if install else DAILY_LIMIT_SETTING
+            if row.get('owner') and self._daily_limit(limit) and not store.suppressed(key):
+                if install and self._install_still_recommended(row):
                     return
                 if not install and self._candidate_current({**row, 'name': key}):
                     return
