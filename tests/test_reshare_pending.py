@@ -45,10 +45,11 @@ def _abandoned_private_draft(kernel):
     assert operation["phase"] == "policy_review_required"
     assert operation["requested_action"] == "private_draft"
     assert kernel.publication.state.draft(prepared["draft_id"])["state"] == "submitted"
-    # The exact live failure that reached chat as "Couldn't open Collective Wisdom".
-    again = kernel.suggest("reviewed-skill")
+    # Refuse the new preparation earlier and keep the original submitted draft locked.
+    with pytest.raises(WisdomConflict, match=staged['operation_id']):
+        kernel.suggest('reviewed-skill')
     with pytest.raises(WisdomConflict, match="cannot be edited while it is submitted"):
-        kernel.prepared_review(again["draft_id"])
+        kernel.prepared_review(prepared["draft_id"])
     return staged["operation_id"]
 
 

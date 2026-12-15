@@ -622,10 +622,6 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         """Prepare one exact owner-private local draft without submission authority."""
 
         _require_current(may_apply)
-        pending = self.share_status(skill_name)
-        if pending:
-            raise WisdomConflict('Check the earlier share: hermes wisdom publication status '
-                                 + pending['operation_id'])
         owner = self.ensure_publication(may_apply=may_apply)
         _require_current(may_apply)
         self.local_state.bind_owner(owner)

@@ -415,6 +415,18 @@ class DirectState:
             for row in self._load()["drafts"].values()
         )
 
+    def pending_share(self, owner, source, name):
+        """Find the owner's original operation, independent of the current file hashes."""
+        value = self._load()
+        for operation in value['publications'].values():
+            if operation['status'] == 'done' or operation['owner'] != owner:
+                continue
+            draft = value['drafts'].get(operation['local_draft_id'])
+            if draft and draft.get('owner') == owner and (
+                    draft.get('source_path') == str(source) or draft.get('slug') == name):
+                return operation['id']
+        return None
+
     def prepared_draft(
         self, skill_id: str, source_hash: str, owner: dict[str, Any]
     ) -> dict[str, Any] | None:
@@ -2315,15 +2327,8 @@ class PublicationService:  # pylint: disable=too-many-public-methods
         """Fence repeated one-shot calls behind any unfinished source operation."""
         owner = self._owner()
         source = self.reviewer.source(skill_name)
-        for item in self.state.pending_direct_operations(owner):
-            if item["kind"] != "publication":
-                continue
-            operation = self._operation(item["operation_id"])
-            draft = self.state.draft(operation["local_draft_id"])
-            if draft and draft.get('owner') == owner and (
-                    draft.get('source_path') == str(source) or draft.get('slug') == skill_name):
-                return self.status(operation["id"])
-        return None
+        operation_id = self.state.pending_share(owner, source, skill_name)
+        return self.status(operation_id) if operation_id else None
 
     def enroll(
         self, skill_name: str, *, may_apply: Callable[[], bool] | None = None,

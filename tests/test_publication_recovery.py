@@ -151,6 +151,16 @@ def test_direct_preparation_refuses_unresolved_source_after_edit(author):
     assert author.effects.calls == Counter(upload=1, submit=1)
 
 
+def test_local_reviewer_also_fences_edited_source(author):
+    operation = _unknown(author)
+    _edit(author)
+    service = author.service()
+    with pytest.raises(WisdomConflict, match=operation):
+        service._contribution_reviewer().prepare(NAME, allow_model_review=False)
+    assert len(author.host.direct.read()['drafts']) == 1
+    assert author.effects.calls == Counter(upload=1, submit=1)
+
+
 def test_previously_reviewed_second_revision_cannot_race_recovery(author):
     first = _receipt(author)
     original = (author.source / 'SKILL.md').read_bytes()
