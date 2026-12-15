@@ -15,8 +15,7 @@ from typing import Any
 
 from .auto_suggest import SuggestionStore
 from .access import APPROVAL, CONNECT, message as access_message
-from .connection import eligible, exact_source, retire, suggestions_allowed
-
+from .connection import authority_lost, eligible, exact_source, retire, suggestions_allowed
 from .errors import ShareCopyError, WisdomAuthError, WisdomConflict, WisdomValidationError
 from .native_review import (
     _SHARE_HANDLING, OPERATION_CARDS, NativeAction, NativeItem, NativeView, OperationCard,
@@ -176,10 +175,13 @@ def adopt_review(controller: Any, record: dict[str, Any], claimed: dict[str, Any
             raise WisdomAuthError('This suggestion has changed.')
         if reserved is not None:
             confirm_offer(store, reserved)
-    except Exception:
+    except Exception as error:
+        lost = authority_lost(error)
         if store is not None and reserved is not None:
-            store.transition(sid, 'preparing', 'presented', expected_row=reserved)
-        controller.state.compare_replace(claimed, record)
+            store.transition(sid, 'preparing', 'closed' if lost else 'presented',
+                             expected_row=reserved)
+        restored = {**record, 'state': 'cancelled'} if lost else record
+        controller.state.compare_replace(claimed, restored)
         raise
     merged = {**review, "id": record["id"], "message_id": record["message_id"],
               "created_at": record["created_at"], "display_ready": False,
@@ -429,8 +431,10 @@ def desktop_answer(store: SuggestionStore, row: dict[str, Any], choice: str,
                 "skill_name": name, "editorial_status": "incomplete",
                 "editorial_problem": str(exc)})
             return {"state": "attention", **_view_json(_suggest_prepared_view(plan))}
-        except Exception:
-            store.transition(suggestion_id, "preparing", "presented")
+        except Exception as error:
+            store.transition(suggestion_id, 'preparing',
+                             'closed' if authority_lost(error) else 'presented',
+                             expected_row={**row, 'state': 'preparing'})
             raise
         confirm_offer(store, row, draft_id=draft_id)
         store.record("choice", name, choice="share", source=DESKTOP_SOURCE)

@@ -55,6 +55,12 @@ def _replace(store, row, state, **updates):
         return new
 
 
+def authority_lost(error):
+    """A pinned reader can reject a changed login before the next may_apply check."""
+    return isinstance(error, WisdomAuthError) and error.code in {
+        'binding_changed', 'signed_out', 'team_disabled', 'missing_scope'}
+
+
 def retire(store, row):
     """Retire only the observed reservation, never a draft or an effect journal."""
     if row['state'] in {'pending', 'presented', 'connecting', 'preparing'} or (

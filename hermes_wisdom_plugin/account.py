@@ -233,7 +233,7 @@ class HermesAccountAdapter:
         expected_destinations = (expected.base_url, expected.portal_base_url)
         if (ownership != expected_ownership or destinations != expected_destinations
                 or snapshot.session_key != expected.session_key):
-            raise WisdomAuthError(_UNAVAILABLE)
+            raise WisdomAuthError(_UNAVAILABLE, code='binding_changed')
         return snapshot
 
     def entitlement_claims(self) -> EntitlementClaims | None:

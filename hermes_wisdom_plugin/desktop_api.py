@@ -260,7 +260,8 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
             if view.owner != owner:
                 with self._lock:
                     self._views.pop(view_id, None)
-                _retire_changed_offer(service, view, owner, offer)
+                if owner.get('access_only') != 'unavailable':
+                    _retire_changed_offer(service, view, offer)
                 raise WisdomAuthError("Collective Wisdom review is no longer current")
         return view
 
@@ -352,14 +353,19 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
             return (self.current(service, view_id) and view.install_offer == offer
                     and _install_offer_current(service, view, reference))
 
-        if offer and not (current() and _recommended_reference(service, view)):
-            raise WisdomConflict('This recommendation changed. Nothing was installed.')
-        result = service.install_plan(
-            reference,
-            update_mode=update_mode,
-            accept_warnings=accept_warnings,
-            may_apply=current,
-        )
+        try:
+            if offer and not (current() and _recommended_reference(service, view)):
+                raise WisdomConflict('This recommendation changed. Nothing was installed.')
+            result = service.install_plan(
+                reference,
+                update_mode=update_mode,
+                accept_warnings=accept_warnings,
+                may_apply=current,
+            )
+        except WisdomAuthError as error:
+            if offer and connection.authority_lost(error):
+                _retire_changed_offer(service, view, offer)
+            raise
         return self._record_review(service, view_id, "install", reference, result)
 
     def install_confirm(
@@ -791,9 +797,9 @@ def _recover_offer(store, row, pending):
     return recovery_card(retained, pending)
 
 
-def _retire_changed_offer(service, view, owner, offer):
+def _retire_changed_offer(service, view, offer):
     target = offer or view.install_offer
-    if not target or owner.get('access_only') == 'unavailable':
+    if not target:
         return
     store, row = _routed_offer(service, *target)
     if row.get('owner') == view.owner:

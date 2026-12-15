@@ -22,6 +22,7 @@ from .catalog_table import COLUMNS as CATALOG_COLUMNS
 from .catalog_table import installed_cell, one_line, page_bounds, version_cell
 from .catalog_table import PAGE_SIZE as CATALOG_PAGE_SIZE
 from .enrollment_review import pin_login, record_owner
+from .connection import authority_lost
 from .errors import (
     ShareCopyError, SharePackagingError, StaleControlError, WisdomAuthError, WisdomConflict,
     WisdomNotFound, WisdomValidationError, describe_exception, redacted_message,
@@ -2351,7 +2352,7 @@ class NativeReviewController:
         try:
             matches = record_owner(service, record) == record['owner']
         except WisdomAuthError as error:
-            if error.code not in {'signed_out', 'team_disabled'}:
+            if not authority_lost(error):
                 raise
             matches = False
         if not matches and record['state'] in {'pending', 'preparing'} and authority():
