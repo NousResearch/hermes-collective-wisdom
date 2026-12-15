@@ -44,7 +44,7 @@ def _interrupt(change, store, service, gateway, settings):
 @pytest.mark.parametrize('change', ['ready', 'never', 'dismiss', 'auto_suggest', 'install_suggest',
                                     'zero', 'mid', 'mid-dismiss', 'expired', 'version', 'missing',
                                     'revision', 'other_revision', 'lost_claim'])
-def test_registration_requires_current_offer(tmp_path, monkeypatch, surface, change):
+def test_install_review_requires_current_offer(tmp_path, monkeypatch, surface, change):
     async def scenario():
         service, gateway, state = _service(tmp_path, monkeypatch, 'default')
         service.close = lambda: None
@@ -63,11 +63,12 @@ def test_registration_requires_current_offer(tmp_path, monkeypatch, surface, cha
             assert ui.record(identity)['operation'] == 'install'
             assert store.get('i-1')['state'] == 'confirmed'
         else:
-            assert calls == (['capability'] if change.startswith('mid') else [])
-            assert change.startswith('mid') or not state.identity()
             assert ui.record(identity)['operation'] == 'install_suggest'
+            if change.startswith('mid'):
+                assert 'capability' in calls  # The interrupt actually ran.
             assert (store.get('i-1') or {}).get('state') != 'confirmed'
             assert not any(d.get('choice') == 'install' for d in store.snapshot()['decisions'])
+        assert not service.installed.installations()
         ui.runtime.close()
     asyncio.run(scenario())
 
