@@ -67,7 +67,10 @@ def test_desktop_unknown_source_returns_specific_404(tmp_path):
             self.profile = ("default", tmp_path)
             self._state = JsonState(tmp_path)
 
-        def native_owner(self):
+        def access(self):
+            return {"state": "ready"}
+
+        def binding(self):
             return dict(binding)
 
         def suggest(self, name, **_kwargs):

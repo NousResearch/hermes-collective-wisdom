@@ -126,7 +126,7 @@ async function loadPlugin(restHandler, initial = {}) {
     useValue(source) { return React.useSyncExternalStore(source.subscribe, source.get, source.get) },
     ...(initial.sdk || {})
   }
-  const context = vm.createContext({ console, setTimeout, clearTimeout, URLSearchParams })
+  const context = vm.createContext({ console, setTimeout, clearTimeout, URLSearchParams, window })
   const source = await readFile(PLUGIN_URL, 'utf8')
   const module = new vm.SourceTextModule(source, { context, identifier: fileURLToPath(PLUGIN_URL) })
   await module.link(specifier => {
@@ -1288,28 +1288,25 @@ test('desktop success notifications use the reviewed human name for completed re
   await mounted.cleanup()
 })
 
-test('enrollment uses the exact disclosure and real Checkbox onCheckedChange semantics', async () => {
+for (const state of ['team_disabled', 'unavailable', 'signed_out']) test(`Wisdom access: ${state}`, async () => {
   const loaded = await loadPlugin((path, options, owner) => {
     if (path === '/views') return { view_id: `view-${owner.connectionId}-${owner.profile}` }
-    if (path === '/bootstrap') return { ...bootstrap, status: { configured: false, state: 'not_configured' } }
-    if (path === '/enrollment/disclosure') return { version: 'disclosure-v7', text: 'Exact complete enrollment disclosure.' }
-    if (path === '/enrollment/confirm') {
-      assert.deepEqual(structuredClone(options.body), { view_id: 'view-remote-a-A', accepted: true, disclosure_version: 'disclosure-v7' })
-      return { configured: true, state: 'active' }
-    }
+    if (path === '/bootstrap') return { ...bootstrap, status: { configured: false, state } }
     if (path.startsWith('/catalog?')) return { skills: [] }
     throw new Error(`unexpected ${path}`)
   })
   const mounted = await renderPage(loaded)
-  assert.match(mounted.container.textContent, /Exact complete enrollment disclosure/)
-  const enroll = button(mounted, 'Enroll profile')
-  assert.equal(enroll.disabled, true)
-  const checkbox = mounted.container.querySelector('[role="checkbox"][aria-label="Accept enrollment disclosure"]')
-  await click(checkbox)
-  assert.equal(enroll.disabled, false)
-  await click(enroll)
-  assert.ok(loaded.calls.rest.some(([path]) => path === '/enrollment/confirm'))
+  assert.doesNotMatch(mounted.container.textContent, /enroll|disclosure/i)
+  if (state === 'signed_out') {
+    await click(button(mounted, 'Connect with Nous'))
+    assert.deepEqual(loaded.calls.navigate, ['/settings?tab=providers&pview=accounts'])
+  } else {
+    assert.doesNotMatch(mounted.container.textContent, /Connect with Nous|login/)
+    assert.match(mounted.container.textContent, state === 'team_disabled' ? /Your team does not have Collective Wisdom enabled\./ : /unavailable/)
+  }
+  assert.ok(!loaded.calls.rest.some(([path]) => /^\/(enrollment|catalog)/.test(path)))
   await mounted.cleanup()
+  loaded.dispose()
 })
 
 for (const [kind, diagnostic] of [
@@ -1804,6 +1801,8 @@ test('pending actions remain visible in their own view after reopening', async t
   assert.match(mounted.container.textContent, /Check its status before trying again/)
   await click(button(mounted, 'Contribute'))
   assert.match(mounted.container.textContent, /Publication requires attention for Name unavailable/)
+  assert.match(mounted.container.textContent, /hermes wisdom publication reopen op-share/)
+  assert.match(mounted.container.textContent, /may finish publishing/i)
   assert.doesNotMatch(mounted.container.textContent, /op-install/)
   assert.ok([...mounted.container.querySelectorAll('h3')].every(node => !node.textContent.includes('opaque-')))
   await click(button(mounted, 'Catalog'))

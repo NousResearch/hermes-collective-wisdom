@@ -51,7 +51,7 @@ def run_slash(raw_args, service):
 @pytest.mark.usefixtures("full_release_scope")
 @pytest.mark.parametrize("choice", ["status", "agent", "fixed"])
 def test_cli_notification_settings_are_explicit_and_status_does_not_write(choice, capsys):
-    service = SimpleNamespace(mode="agent", calls=[])
+    service = SimpleNamespace(mode="agent", calls=[], access=lambda: {"state": "ready"})
     service.require_setup = lambda: service.calls.append(("require_setup",))
 
     def set_mode(mode):
@@ -117,6 +117,9 @@ class _Service:  # pylint: disable=too-many-public-methods,too-many-instance-att
 
     def require_setup(self):
         self.calls.append(("require_setup",))
+
+    def access(self):
+        return {"state": "ready"}
 
     def setup(self, *, accept_disclosure=False):
         self.calls.append(("setup", accept_disclosure))
@@ -1014,7 +1017,6 @@ def test_interactive_update_replans_warning_then_requires_final_confirmation(
 @pytest.mark.parametrize(
     "argv",
     [
-        ["setup", "--json"],
         ["uninstall", "skill-1", "--json"],
     ],
 )
@@ -1047,7 +1049,7 @@ def test_cli_dispatch_shapes_and_exit_parity(argv, expected_call, expected_key, 
     assert expected_key in result
     assert expected_call in service.calls
     if argv[0] not in {"status"}:
-        assert ("require_setup",) in service.calls
+        assert ("require_setup",) not in service.calls
 
 
 def test_installed_setup_cli_dispatches_exact_review_and_recovery(capsys):
@@ -1094,7 +1096,7 @@ def test_human_installed_setup_plan_shows_exact_inert_command_and_next_action(ca
 
 def test_cli_json_is_sorted_and_help_has_machine_shape(capsys):
     service = _Service()
-    service.status = lambda **_kwargs: {"z": 1, "a": 2}
+    service.status = lambda **_kwargs: {"pending_operations": [{"z": 1, "a": 2}]}
 
     assert run_cli(_parser().parse_args(["status", "--json"]), service) == 0
     output = capsys.readouterr().out
@@ -1109,41 +1111,41 @@ def test_cli_sanitizes_human_scalar_output_without_changing_json_data(
 ):
     service = _Service()
     raw = "résumé 🦝\x1b[2J\u202espoof"
-    monkeypatch.setattr(service, "status", lambda **_kwargs: raw)
+    monkeypatch.setattr(service, "show", lambda *_args: raw)
 
-    assert run_cli(_parser().parse_args(["status"]), service) == 0
+    assert run_cli(_parser().parse_args(["show", "incident"]), service) == 0
     human_output = capsys.readouterr().out
     assert "résumé 🦝" in human_output
     assert "\x1b" not in human_output
     assert "\u202e" not in human_output
 
-    assert run_cli(_parser().parse_args(["status", "--json"]), service) == 0
+    assert run_cli(_parser().parse_args(["show", "incident", "--json"]), service) == 0
     assert json.loads(capsys.readouterr().out) == raw
 
 
-def test_cli_setup_noninteractive_requires_switch(monkeypatch, capsys):
+def test_cli_setup_noninteractive_is_status(monkeypatch, capsys):
     service = _Service()
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
 
     result = run_cli(_parser().parse_args(["setup", "--json"]), service)
 
-    assert result == 6
-    assert not service.calls
-    assert json.loads(capsys.readouterr().out)["category"] == 6
+    assert result == 0
+    assert service.calls == [("status",)]
+    assert json.loads(capsys.readouterr().out)["state"] == "ready"
 
 
-def test_cli_interactive_disclosure_precedes_setup(monkeypatch, capsys):
+def test_cli_interactive_setup_never_prompts(monkeypatch, capsys):
     service = _Service()
 
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
     monkeypatch.setattr("builtins.input", lambda _prompt: "yes")
 
     assert run_cli(_parser().parse_args(["setup"]), service) == 0
-    assert "Candidate signals stay on this profile" in capsys.readouterr().out
-    assert service.calls == [("setup", True)]
+    assert "State: ready" in capsys.readouterr().out
+    assert service.calls == [("status",)]
 
 
-def test_cli_declined_disclosure_returns_cancel_code(monkeypatch):
+def test_cli_setup_does_not_consume_stdin(monkeypatch):
     service = _Service()
     monkeypatch.setitem(
         sys.modules,
@@ -1151,10 +1153,10 @@ def test_cli_declined_disclosure_returns_cancel_code(monkeypatch):
         SimpleNamespace(WISDOM_DISCLOSURE="DISCLOSURE"),
     )
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
-    monkeypatch.setattr("builtins.input", lambda _prompt: "no")
+    monkeypatch.setattr("builtins.input", lambda _prompt: pytest.fail("must not prompt"))
 
-    assert run_cli(_parser().parse_args(["setup"]), service) == 7
-    assert not service.calls
+    assert run_cli(_parser().parse_args(["setup"]), service) == 0
+    assert service.calls == [("status",)]
 
 
 @pytest.mark.parametrize("error", [WisdomNotFound("missing"), WisdomAuthError("login")])
@@ -1349,7 +1351,7 @@ def test_slash_setup_with_any_arguments_is_instruction_only():
 
     output = run_slash("setup --accept-disclosure anything", service)
 
-    assert "hermes wisdom setup" in output
+    assert "State: ready" in output
     assert not service.calls
 
 
@@ -1358,7 +1360,8 @@ def test_slash_help_distinguishes_reads_private_reviews_and_terminal_instruction
     service = _Service()
     output = run_slash("help", service)
 
-    for command in ("browse", "show", "versions", "status", "setup", "help"):
+    assert '/wisdom setup' not in output
+    for command in ("browse", "show", "versions", "status", "help"):
         assert f"/wisdom {command}" in output
     assert "/wisdom review" not in output
     for command in ("share", "candidate", "suggest", "prepared", "publish", "publication"):
@@ -1406,7 +1409,7 @@ def test_slash_update_state_is_private_terminal_handoff(command):
 def test_slash_status_uses_an_explicit_shared_chat_whitelist():
     output = run_slash("status", _Service())
 
-    assert "Setup: ready" in output
+    assert "Setup:" not in output
     assert "State: ready" in output
     for private in ("account-secret", "private-installation", "/Users/private", "secret-token"):
         assert private not in output
@@ -1415,10 +1418,9 @@ def test_slash_status_uses_an_explicit_shared_chat_whitelist():
 def test_slash_status_does_not_call_previous_owner_setup_ready():
     """An active record for another account is not current readiness."""
     service = _Service()
-    service.status = lambda: {"configured": False, "state": "active", "reason": "owner_changed"}
+    service.access = lambda: {"state": "unavailable"}
     output = run_slash("status", service)
-    assert "Setup: required" in output
-    assert "State: not configured" in output
+    assert "ready" not in output and "unavailable" in output
 
 
 def test_slash_browse_omits_account_local_install_and_private_check_details():
@@ -1633,7 +1635,7 @@ def test_slash_exceptions_are_redacted(error):
 
 
 @pytest.mark.parametrize("raw, method", [
-    ("status", "status"),
+    ("status", "access"),
     ("list", "search_skills"),
     ('browse "incident handoff" --page 2', "search_skills"),
     ("show skill-1", "resolve_skill"),
@@ -1660,11 +1662,11 @@ def test_slash_transient_read_offers_original_manual_retry(raw, method):
 
 def test_slash_auth_failure_does_not_offer_transient_retry():
     service = _Service()
-    service.require_setup = lambda: (_ for _ in ()).throw(WisdomAuthError("private"))
+    service.search_skills = lambda _: (_ for _ in ()).throw(WisdomAuthError("private"))
 
     output = run_slash("browse incident", service)
 
-    assert "Sign in again" in output
+    assert "unavailable" in output
     assert "again to retry" not in output
 
 
@@ -1678,6 +1680,9 @@ def _native_invocation(platform="slack", *, adapter=None, message_id="command-1"
 
 
 class _NativeSuggestService(_Service):
+    def binding(self):
+        return {k: v for k, v in self.native_owner().items() if k != 'installation_id'}
+
     def native_owner(self):
         return _native_owner()
 

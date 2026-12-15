@@ -27,12 +27,16 @@ def _positive_integer(value):
 class PublisherEnrollment:  # pylint: disable=too-few-public-methods
     """Link an unchanged reviewed author source after exact remote publication proof."""
 
-    def __init__(self, direct, installed, client, host, owner: Callable[[], dict[str, str]]):
+    def __init__(  # pylint: disable=too-many-arguments
+        self, direct, installed, client, host, owner: Callable[[], dict[str, str]],
+        *, ensure_installation=None,
+    ):
         self.direct = direct
         self.installed = installed
         self.client = client
         self.host = host
         self.owner_provider = owner
+        self.ensure_installation = ensure_installation
 
     def link(self, operation, result, *, may_apply=None) -> dict[str, Any]:
         """Register one proven publication and atomically retain its source path."""
@@ -48,6 +52,9 @@ class PublisherEnrollment:  # pylint: disable=too-few-public-methods
         source_hash = str(draft.get("source_hash") or "")
         baseline = self._source_snapshot(source, source_hash)
         publication = self._publication_identity(operation, result)
+        if (self.ensure_installation is not None
+                and self.ensure_installation(may_apply=may_apply) != owner):
+            raise WisdomAuthError("Publisher device changed")
         proof = self._published_proof(publication, owner)
         if proof["content_hash"] != operation.get("hashes", {}).get("content"):
             raise WisdomValidationError("published package does not match the reviewed publication")

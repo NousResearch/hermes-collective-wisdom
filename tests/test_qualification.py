@@ -155,6 +155,8 @@ def test_candidate_producer_projects_prepared_copy_only_for_current_source(tmp_p
         Host(skill.parent, frontmatter={"name": "local", "description": "Workflow"}),
         lambda: OWNER, llm=llm, source_store=state,
     )
+    monkeypatch.setattr(service, "ensure_publication", lambda **_: OWNER)
+    monkeypatch.setattr(service, "_publication_owner", lambda: OWNER)
     monkeypatch.setattr(service, "_contribution_reviewer", lambda: reviewer)
 
     service.native_candidate_inspect(event_id)
@@ -199,6 +201,8 @@ def _editorial_offer_service(tmp_path, skill, model, monkeypatch):
         Host(skill.parent, frontmatter={"name": "local", "description": "Workflow"}),
         lambda: OWNER, llm=model, source_store=service._qualification,
     )
+    monkeypatch.setattr(service, "ensure_publication", lambda **_: OWNER)
+    monkeypatch.setattr(service, "_publication_owner", lambda: OWNER)
     monkeypatch.setattr(service, "_contribution_reviewer", lambda: reviewer)
     return service
 
@@ -421,6 +425,8 @@ def test_ordinary_manual_suggest_runs_model_then_respects_explicit_opt_out(tmp_p
         direct, Host(skill.parent, frontmatter={"name": "local", "description": "Workflow"}),
         lambda: OWNER, llm=model, source_store=state,
     )
+    monkeypatch.setattr(service, "ensure_publication", lambda **_: OWNER)
+    monkeypatch.setattr(service, "_publication_owner", lambda: OWNER)
     monkeypatch.setattr(service, "_contribution_reviewer", lambda: reviewer)
     manual = service.suggest("local")
     assert manual["professionalism_check"]["status"] == "pass"

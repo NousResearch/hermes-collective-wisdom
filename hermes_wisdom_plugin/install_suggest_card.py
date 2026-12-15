@@ -19,8 +19,9 @@ from typing import Any, Callable
 from .auto_suggest import SuggestionStore
 from .auto_suggest_card import (
     adopt_review, claim_record, closed_view, complete_record, owner_choice, pending_detail,
-    record_parts,
+    confirm_offer, native_offer, record_parts,
 )
+from .connection import authority_lost
 from .errors import WisdomConflict, WisdomError, WisdomValidationError
 from .install_suggest import (
     INSTALL_STATE_KEY, install_card_title, install_recommended, install_reference,
@@ -102,7 +103,7 @@ def act_install_suggest(  # pylint: disable=too-many-arguments,too-many-position
     choice = owner_choice(action, authority, dismiss=DISMISS, never=NEVER, confirm=INSTALL)
     if choice != "confirm":
         return _decline(controller, record, choice, invocation.platform)
-    return _install(controller, record, service, invocation)
+    return _install(controller, record, service, invocation, authority)
 
 
 def _decline(controller: Any, record: dict[str, Any], choice: str, source: str) -> dict[str, Any]:
@@ -120,11 +121,13 @@ def _decline(controller: Any, record: dict[str, Any], choice: str, source: str) 
 
 
 def _install(controller: Any, record: dict[str, Any], service: Any,
-             invocation: Any) -> dict[str, Any]:
+             invocation: Any, authority: Any) -> dict[str, Any]:
     """Turn this card into the normal install review, in place, after the reread."""
     plan = record["plan"]
-    claimed = claim_record(controller, record, INSTALL)
     store = install_store(controller)
+    if not native_offer(store, record, service):
+        raise WisdomConflict('This suggestion has changed.')
+    claimed = claim_record(controller, record, INSTALL)
     if not install_still_recommended(service, plan["skill_id"], plan["version"]):
         done = {**claimed, "state": "completed", "result": {"choice": "stale"},
                 "display_ready": False}
@@ -134,9 +137,14 @@ def _install(controller: Any, record: dict[str, Any], service: Any,
         store.record("not_installed", plan["skill_name"], skill_id=plan["skill_id"],
                      version=plan["version"], why="not_recommended", source=invocation.platform)
         return copy.deepcopy(done)
+    def current():
+        return (controller.clock() < record['expires_at']
+                and controller.display_current(claimed, service, invocation, authority)
+                and native_offer(store, record, service, state='preparing') is not None)
+
     merged = adopt_review(controller, record, claimed, lambda: controller.request_install(
-        service, invocation, install_reference(plan)), key="install_suggest")
-    store.transition(plan["suggestion_id"], "presented", "confirmed")
+        service, invocation, install_reference(plan), may_apply=current),
+        current=current, store=store)
     store.record("choice", plan["skill_name"], choice="install", skill_id=plan["skill_id"],
                  version=plan["version"], source=invocation.platform)
     return copy.deepcopy(merged)
@@ -154,7 +162,7 @@ DESKTOP_CHOICES = {INSTALL: "install", DISMISS: "dismiss", NEVER: "never"}
 
 def _desktop_open(store: SuggestionStore, row: dict[str, Any]) -> bool:
     return (row.get("state") == "presented" and row.get("expires_at", 0) > store.clock()
-            and not store.suppressed(str(row.get("skill_id") or "")))
+            and store.allows(row))
 
 
 def _desktop_record(store: SuggestionStore, row: dict[str, Any]) -> dict[str, Any]:
@@ -191,7 +199,7 @@ def desktop_install_card(store: SuggestionStore, row: dict[str, Any]) -> dict[st
     """
     name = _safe(clean_text(row.get("skill"), 64))
     if (row.get("state") == "confirmed" and row.get("expires_at", 0) > store.clock()
-            and not store.suppressed(str(row.get("skill_id") or ""))):
+            and store.allows(row)):
         return {"state": "confirmed", "kind": "install", "reference": install_reference(row),
                 "skill": name, "skill_id": str(row.get("skill_id") or ""),
                 "version": int(row.get("version") or 0),
@@ -206,15 +214,15 @@ def desktop_install_card(store: SuggestionStore, row: dict[str, Any]) -> dict[st
             **_view_json(install_suggest_view(record))}
 
 
-def _reread(store: SuggestionStore, suggestion_id: str, current: Callable[[str, int], bool],
+def _reread(store: SuggestionStore, row: dict[str, Any], current: Callable[[str, int], bool],
             skill_id: str, version: int) -> bool:
-    """Install's reread of the recommended row. A reread that raises (the Desktop API lets auth
-    errors and non-Wisdom errors through) puts the claimed row back so the card stays
-    answerable; the native card does the same through ``adopt_review``."""
+    """Restore a transiently interrupted choice, never one whose owner lost access."""
+    claimed = {**row, 'state': 'preparing'}
     try:
-        return current(skill_id, version) is True
-    except BaseException:
-        store.transition(suggestion_id, "preparing", "presented")
+        return current(skill_id, version) is True and store.allows(claimed, reserved=True)
+    except BaseException as error:
+        store.transition(row['id'], 'preparing', 'closed' if authority_lost(error) else 'presented',
+                         expected_row=claimed)
         raise
 
 
@@ -244,19 +252,20 @@ def desktop_install_answer(store: SuggestionStore, row: dict[str, Any], choice: 
         raise WisdomValidationError("Collective Wisdom action was not recognized")
     claimed = {"dismiss": "dismissed", "never": "never", "install": "preparing"}[choice]
     if not _desktop_open(store, row) or store.transition(
-            suggestion_id, "presented", claimed) is None:
+            suggestion_id, "presented", claimed, expected_row=row) is None:
         raise WisdomConflict("Collective Wisdom suggestion is no longer open")
     name = str(row.get("skill") or "")
     if choice == "dismiss":
         store.dismiss(skill_id, str(version), source=DESKTOP_SOURCE, label=name)
     elif choice == "never":
         store.set_suppressed(skill_id, True, source=DESKTOP_SOURCE, label=name)
-    elif not _reread(store, suggestion_id, current, skill_id, version):
-        store.transition(suggestion_id, "preparing", "closed", stale=True)
+    elif not _reread(store, row, current, skill_id, version):
+        store.transition(suggestion_id, "preparing", "closed", stale=True,
+                         expected_row={**row, 'state': 'preparing'})
         store.record("not_installed", name, skill_id=skill_id, version=version,
                      why="not_recommended", source=DESKTOP_SOURCE)
     else:
-        store.transition(suggestion_id, "preparing", "confirmed")
+        confirm_offer(store, row)
         store.record("choice", name, choice="install", skill_id=skill_id, version=version,
                      source=DESKTOP_SOURCE)
     return desktop_install_card(store, store.get(suggestion_id) or row)

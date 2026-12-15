@@ -86,6 +86,20 @@ def _record(uses=0, edits=0, last=None, **extra):
     return {"use_count": uses, "patch_count": edits, "last_used_at": last, **extra}
 
 
+def test_share_candidate_cannot_assume_personal_ownership_on_broken_inventory(
+        tmp_path, monkeypatch):
+    """An unreadable record is not proof of absence, even for a signed-out check."""
+    from hermes_wisdom_plugin.runtime import InvocationService  # pylint: disable=import-outside-toplevel
+    _skill(tmp_path, 'local', 'local')
+    monkeypatch.setattr(top_skills, 'load_usage_api', lambda: _api({'local': _record(uses=1)}))
+    state = JsonState(tmp_path)
+    service = InvocationService(tmp_path, ('default', tmp_path), state=state)
+    assert service.share_candidate('local')['name'] == 'local'
+    state.set('installed-core', {'version': 1})
+    assert service.share_candidate('local') is None
+    assert service.top_skills().state == 'unavailable'
+
+
 def test_ranking_contract_orders_uses_edits_recency_then_name() -> None:
     rows = [
         TopSkill("delta", "", 5, 1, "2026-10-01T00:00:00+00:00", False),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 import time
@@ -17,6 +18,7 @@ from .errors import WisdomAuthError, WisdomUnavailable
 from .gateway_endpoint import host_config_loader, resolve_gateway_base_url
 
 _UNAVAILABLE = "Collective Wisdom credentials are unavailable"
+TEAM_DISABLED = "Your team does not have Collective Wisdom enabled."
 _SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 
 
@@ -34,6 +36,7 @@ class _HostAccountSnapshot:  # pylint: disable=too-many-instance-attributes
     base_url: str
     portal_base_url: str
     access_token: str = field(repr=False)
+    session_key: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,9 +49,17 @@ class _AccountBinding:
     organization_id: str
     base_url: str
     portal_base_url: str
+    session_key: str
 
 
 SnapshotReader = Callable[[], _HostAccountSnapshot]
+
+
+class _SignedOut(WisdomAuthError):
+    """Positive absence of a Portal login, not a failed credential read."""
+
+    def __init__(self):
+        super().__init__(_UNAVAILABLE, code="signed_out")
 
 
 class HermesAccountAdapter:
@@ -74,6 +85,7 @@ class HermesAccountAdapter:
             organization_id=snapshot.organization_id,
             base_url=snapshot.base_url,
             portal_base_url=snapshot.portal_base_url,
+            session_key=snapshot.session_key,
         )
         self._read_snapshot = read_snapshot
         self._clock = clock
@@ -96,10 +108,15 @@ class HermesAccountAdapter:
             snapshot = reader()
             _require_current_snapshot(snapshot, _clock())
             return cls(snapshot, reader, clock=_clock)
-        except WisdomUnavailable:
+        except (WisdomUnavailable, _SignedOut):
             raise  # an expired catalog deadline is not a sign-in problem
         except Exception:  # pylint: disable=broad-exception-caught
             raise WisdomAuthError(_UNAVAILABLE) from None
+
+    @property
+    def session_key(self) -> str:
+        """Opaque login fence for temporary controls, never a device identifier."""
+        return self._binding.session_key
 
     @property
     def profile_name(self) -> str:
@@ -144,6 +161,8 @@ class HermesAccountAdapter:
         """Read the authenticated Portal organisation only when it is the bound one."""
         try:
             snapshot = self._current_bound_snapshot()
+            if DEFAULT_SCOPE not in snapshot.scopes:
+                return None
             account_module = import_module("hermes_cli.nous_account")
             fetch = account_module._fetch_nous_account_info  # pylint: disable=protected-access
             payload = fetch(snapshot.access_token, snapshot.portal_base_url)
@@ -212,8 +231,9 @@ class HermesAccountAdapter:
         )
         destinations = (snapshot.base_url, snapshot.portal_base_url)
         expected_destinations = (expected.base_url, expected.portal_base_url)
-        if ownership != expected_ownership or destinations != expected_destinations:
-            raise WisdomAuthError(_UNAVAILABLE)
+        if (ownership != expected_ownership or destinations != expected_destinations
+                or snapshot.session_key != expected.session_key):
+            raise WisdomAuthError(_UNAVAILABLE, code='binding_changed')
         return snapshot
 
     def entitlement_claims(self) -> EntitlementClaims | None:
@@ -235,17 +255,60 @@ class HermesAccountAdapter:
 
         try:
             snapshot = self._current_bound_snapshot()
-            if not _nonblank(scope) or not {DEFAULT_SCOPE, scope}.issubset(snapshot.scopes):
-                raise WisdomAuthError(_UNAVAILABLE)
+            if DEFAULT_SCOPE not in snapshot.scopes:
+                raise WisdomAuthError(TEAM_DISABLED, code="team_disabled")
+            if not _nonblank(scope) or scope not in snapshot.scopes:
+                raise WisdomAuthError(_UNAVAILABLE, code="missing_scope")
             return WisdomGatewayCredentials(
                 base_url=snapshot.base_url,
                 access_token=snapshot.access_token,
                 organization_id=snapshot.organization_id,
             )
-        except WisdomUnavailable:
+        except (WisdomUnavailable, WisdomAuthError):
             raise
         except Exception:  # pylint: disable=broad-exception-caught
             raise WisdomAuthError(_UNAVAILABLE) from None
+
+
+def _pool_state(state):
+    if not isinstance(state, Mapping):
+        raise RuntimeError("Nous credential pool is unavailable")
+    source = state.get("source")
+    if state.get("logged_in") is False:
+        if not state.get("access_token") and not state.get("has_refresh_token") and (
+                source is None or str(source).startswith("pool:")):
+            raise _SignedOut()
+        raise RuntimeError("Nous pool login is inconsistent")
+    if not isinstance(source, str) or not source.startswith("pool:"):
+        raise RuntimeError("Nous credential pool is unavailable")
+    return state
+
+
+def _login(state, decode, is_guest):
+    if not isinstance(state, Mapping):
+        raise RuntimeError("Nous credentials are missing")
+    if is_guest(state):
+        raise _SignedOut()
+    error = state.get("last_auth_error") or {}
+    if error.get("relogin_required") or state.get("relogin_required"):
+        raise RuntimeError("Nous login is unavailable")
+    token = state.get("access_token")
+    claims = decode(token)
+    if not isinstance(claims, Mapping) or claims.get("token_use", "access") != "access":
+        raise RuntimeError("Nous credentials are malformed")
+    if (claims.get("account_tier") == "anonymous" or claims.get("nous_client") == "nas-anonymous"
+            or claims.get("client_id") == "nas-anonymous"):
+        raise _SignedOut()
+    _check_identity(state, claims)
+    return token, claims
+
+
+def _check_identity(state, claims):
+    for key, claim in (("user_id", "sub"), ("org_id", "org_id")):
+        value = claims.get(claim)
+        if (not _nonblank(value) or value != value.strip()
+                or state.get(key) not in (None, "", value)):
+            raise RuntimeError("Nous account binding is inconsistent")
 
 
 def _read_current_host_account() -> _HostAccountSnapshot:  # pylint: disable=too-many-locals
@@ -270,26 +333,21 @@ def _read_current_host_account() -> _HostAccountSnapshot:  # pylint: disable=too
     state = get_provider_auth_state("nous")
     from_pool = state is None
     if from_pool:
-        state = get_nous_auth_status_local()
-        source = state.get("source") if isinstance(state, Mapping) else None
-        if not isinstance(source, str) or not source.startswith("pool:"):
-            raise RuntimeError("Nous credential pool is unavailable")
-    if not isinstance(state, Mapping):
-        raise RuntimeError("Nous credentials are missing")
-    token = state.get("access_token")
-    claims = decode_jwt_claims(token)
-    expiry = _finite_number(claims.get("exp")) if isinstance(claims, Mapping) else None
+        state = _pool_state(get_nous_auth_status_local())
+    token, claims = _login(state, decode_jwt_claims, is_guest_state)
+    expiry = _finite_number(claims.get("exp"))
+    portal_base_url = resolve_portal_base_url(dict(state))
     if (not from_pool and expiry is not None and expiry <= time.time()
-            and _nonblank(state.get("refresh_token")) and not is_guest_state(state)):
+            and _nonblank(state.get("refresh_token"))):
+        original = (claims["sub"], claims["org_id"], claims.get("sid"), portal_base_url)
         deadline_check()  # the host refresh has its own network budget
         host_auth.resolve_nous_runtime_credentials()
         state = get_provider_auth_state("nous")
-        if not isinstance(state, Mapping):
-            raise RuntimeError("Nous credentials are missing")
-        token = state.get("access_token")
-        claims = decode_jwt_claims(token)
+        token, claims = _login(state, decode_jwt_claims, is_guest_state)
+        if original != (claims["sub"], claims["org_id"], claims.get("sid"),
+                        resolve_portal_base_url(dict(state))):
+            raise RuntimeError("Nous login changed during refresh")
     base_url = resolve_gateway_base_url(load_config=load_host_config)
-    portal_base_url = resolve_portal_base_url(dict(state))
 
     if profile_name != get_active_profile_name() or profile_home != _resolved_home(
         get_hermes_home()
@@ -337,25 +395,21 @@ def _validated_snapshot(  # pylint: disable=too-many-arguments,too-many-locals,t
     organization_id = claims.get("org_id")
     expires_at = _finite_number(claims.get("exp"))
     not_before = _finite_number(claims.get("nbf", 0))
-    scopes = claims.get("wisdom_scopes")
-    identity_valid = _nonblank(account_id) and _nonblank(organization_id)
+    scopes = claims.get("wisdom_scopes", [])
+    _check_identity(state, claims)
     timing_valid = bool(
         expires_at is not None
         and not_before is not None
         and expires_at > current_time >= not_before
     )
     scopes_valid = isinstance(scopes, list) and all(
-        isinstance(scope, str) for scope in scopes
+        _nonblank(scope) and scope == scope.strip() for scope in scopes
     )
-    if not identity_valid or not timing_valid or not scopes_valid:
+    if not timing_valid or not scopes_valid:
         raise RuntimeError("Nous credentials are invalid")
 
-    stored_account = state.get("user_id")
-    stored_org = state.get("org_id")
-    if (_nonblank(stored_account) and stored_account != account_id) or (
-        _nonblank(stored_org) and stored_org != organization_id
-    ):
-        raise RuntimeError("Nous account binding is inconsistent")
+    if "sid" in claims and not _nonblank(claims["sid"]):
+        raise RuntimeError("Nous login is invalid")
     if not _nonblank(base_url):
         raise RuntimeError("Nous Gateway route is unavailable")
     if not _nonblank(portal_base_url):
@@ -372,6 +426,10 @@ def _validated_snapshot(  # pylint: disable=too-many-arguments,too-many-locals,t
         base_url=base_url,
         portal_base_url=portal_base_url,
         access_token=token,
+        # Current Portal refresh preserves sid. Legacy projections without it
+        # still support same-principal bearer rotation; never retain a token hash.
+        session_key=hashlib.sha256(
+            f"{portal_base_url}\0{claims.get('sid', '')}".encode()).hexdigest(),
     )
 
 

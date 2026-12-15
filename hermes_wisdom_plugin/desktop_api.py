@@ -19,10 +19,10 @@ from typing import Any, Callable
 from pydantic import BaseModel, ConfigDict, Field
 
 from .auto_suggest import SuggestionStore, suggestion_store
-from .auto_suggest_card import desktop_answer, desktop_card
+from .auto_suggest_card import desktop_answer, desktop_card, recovery_card
 from .install_suggest import INSTALL_KIND, INSTALL_STATE_KEY, install_recommended
 from .install_suggest_card import desktop_install_answer, desktop_install_card
-from .enrollment_review import accept_enrollment
+from . import connection
 from .errors import (
     WisdomAuthError,
     WisdomConflict,
@@ -31,18 +31,10 @@ from .errors import (
     WisdomUnavailable,
     WisdomValidationError,
 )
-from .direct_services import WISDOM_DISCLOSURE
+from . import access
 from .install_review import confirmed_file_change, confirmed_file_install
 from .release_scope import active as release_scope
 from .portal_urls import safe_portal_url
-
-
-_PRE_ENROLLMENT_CODES = frozenset({
-    "setup_required",
-    "not_configured",
-    "registration_incomplete",
-    "owner_changed",
-})
 
 
 class ViewBody(BaseModel):
@@ -104,13 +96,6 @@ class MuteBody(ViewBody):
     )
 
 
-class EnrollmentBody(ViewBody):
-    """Accept the displayed disclosure version."""
-
-    accepted: bool
-    disclosure_version: str
-
-
 class DraftBody(ViewBody):
     """Prepare one local skill without upload authority."""
 
@@ -146,7 +131,8 @@ class SuggestionBody(ViewBody):
     that review's Cancel, and ``installed`` records that the review was confirmed and applied."""
 
     session_id: str = Field(min_length=1, max_length=256)
-    choice: str = Field(pattern=r"^(share|dismiss|never|keep|resume|install|cancel|installed)$")
+    choice: str = Field(
+        pattern=r"^(share|continue|dismiss|never|keep|resume|install|cancel|installed)$")
 
 
 @dataclass(slots=True)
@@ -154,6 +140,7 @@ class _View:
     profile: tuple[str, str]
     owner: dict[str, str]
     expires_at: float
+    install_offer: tuple[str, str] | None = None
 
 
 @dataclass(slots=True)
@@ -190,33 +177,13 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
         name, home = service.profile
         return str(name), str(Path(home).resolve(strict=False))
 
-    @staticmethod
-    def _owner(service: Any) -> dict[str, str]:
-        """Prefer the exact enrolment owner; pre-enrolment falls back to account binding."""
-        try:
-            owner = service.native_owner()
-        except (WisdomConflict, WisdomValidationError) as exc:
-            if exc.code not in _PRE_ENROLLMENT_CODES:
-                raise
-            owner = service.binding()
-        if not isinstance(owner, dict) or not owner:
-            raise WisdomAuthError("Collective Wisdom review is no longer current")
-        return {str(key): str(value) for key, value in owner.items()}
-
-    @staticmethod
-    def _binding(service: Any) -> dict[str, str]:
-        owner = service.binding()
-        if not isinstance(owner, dict) or not owner:
-            raise WisdomAuthError("Collective Wisdom review is no longer current")
-        return {str(key): str(value) for key, value in owner.items()}
-
     def open_view(self, service: Any) -> dict[str, Any]:
         """Bind a short-lived page to fresh account and profile state."""
         now = self._clock()
         view_id = "wiv_" + secrets.token_hex(20)
         view = _View(
             profile=self._profile(service),
-            owner=self._owner(service),
+            owner=connection.view_owner(service),
             expires_at=now + self._view_ttl,
         )
         with self._lock:
@@ -224,6 +191,7 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
             self._views[view_id] = view
         return {
             "view_id": view_id,
+            "access": view.owner.get('access_only', 'ready'),
             "profile": view.profile[0],
             "expires_at_monotonic": view.expires_at,
         }
@@ -245,15 +213,14 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
         service: Any,
         view_id: str,
         *,
-        enrolling: bool = False,
         review_id: str | None = None,
         kind: str | None = None,
     ) -> bool:
         """Provide the shared executor’s late authority fence."""
         try:
             if review_id is None and kind is None:
-                self._require_view(service, view_id, enrolling=enrolling)
-            elif review_id is not None and kind is not None and not enrolling:
+                self._require_view(service, view_id)
+            elif review_id is not None and kind is not None:
                 self._require_review(service, view_id, review_id, kind)
             else:
                 raise WisdomAuthError("Collective Wisdom review is no longer current")
@@ -274,7 +241,7 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
             ):
                 raise WisdomAuthError("Collective Wisdom review is no longer current")
 
-    def _require_view(self, service: Any, view_id: str, *, enrolling: bool = False) -> _View:
+    def _require_view(self, service: Any, view_id: str, *, offer=None) -> _View:
         now = self._clock()
         with self._lock:
             self._purge(now)
@@ -282,22 +249,20 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
         if view is None:
             raise WisdomAuthError("Collective Wisdom review is no longer current")
         self._require_lifecycle(service, view_id, view)
-        owner_reader = (
-            self._binding
-            if enrolling and "installation_id" not in view.owner
-            else self._owner
-        )
-        first_owner = owner_reader(service)
-        self._require_lifecycle(service, view_id, view)
-        if view.owner != first_owner:
-            raise WisdomAuthError("Collective Wisdom review is no longer current")
+        if not offer and 'access_only' in view.owner:
+            raise WisdomAuthError(access.message(view.owner['access_only']))
         # A host-owned credential read can return the old owner while rotating the
         # backing account immediately afterwards. Two matching snapshots are the
         # bounded consistency fence; kernels still recheck before effects.
-        second_owner = owner_reader(service)
-        self._require_lifecycle(service, view_id, view)
-        if first_owner != second_owner or view.owner != second_owner:
-            raise WisdomAuthError("Collective Wisdom review is no longer current")
+        for _ in range(2):
+            owner = connection.view_owner(service)
+            self._require_lifecycle(service, view_id, view)
+            if view.owner != owner:
+                with self._lock:
+                    self._views.pop(view_id, None)
+                if owner.get('access_only') != 'unavailable':
+                    _retire_changed_offer(service, view, offer)
+                raise WisdomAuthError("Collective Wisdom review is no longer current")
         return view
 
     def _record_review(
@@ -381,12 +346,26 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
         accept_warnings: bool = False,
     ) -> dict[str, Any]:
         """Prepare the existing hash-bound installation review."""
-        self._require_view(service, view_id)
-        result = service.install_plan(
-            reference,
-            update_mode=update_mode,
-            accept_warnings=accept_warnings,
-        )
+        view = self._require_view(service, view_id)
+        offer = view.install_offer
+
+        def current():
+            return (self.current(service, view_id) and view.install_offer == offer
+                    and _install_offer_current(service, view, reference))
+
+        try:
+            if offer and not (current() and _recommended_reference(service, view)):
+                raise WisdomConflict('This recommendation changed. Nothing was installed.')
+            result = service.install_plan(
+                reference,
+                update_mode=update_mode,
+                accept_warnings=accept_warnings,
+                may_apply=current,
+            )
+        except WisdomAuthError as error:
+            if offer and connection.authority_lost(error):
+                _retire_changed_offer(service, view, offer)
+            raise
         return self._record_review(service, view_id, "install", reference, result)
 
     def install_confirm(
@@ -499,17 +478,6 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
             may_apply=lambda: self.current(service, view_id),
         )
 
-    def enroll(self, service: Any, view_id: str, *, accepted: bool):
-        """Enroll only with explicit disclosure and a current account binding."""
-        self._require_view(service, view_id, enrolling=True)
-        if accepted is not True:
-            raise WisdomValidationError("Collective Wisdom disclosure was not accepted")
-        return accept_enrollment(
-            service, Path(service.profile[1]),
-            # First enrollment creates an identity. Only this action keeps its
-            # pre-enrollment account binding; old install controls stay stale.
-            may_apply=lambda: self.current(service, view_id, enrolling=True),
-        )
 
     def prepare_draft(self, service: Any, view_id: str, skill_name: str):
         """Prepare an owner-private draft with the configured editorial route."""
@@ -523,11 +491,21 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
     def suggestion(self, service: Any, view_id: str, suggestion_id: str,
                    session_id: str) -> dict[str, Any]:
         """The card for one automatic share or install suggestion made in this Desktop chat."""
-        self._require_view(service, view_id)
-        store, row = _suggestion(service, suggestion_id, session_id)
+        view = self._require_view(service, view_id, offer=(suggestion_id, session_id))
+        store, row = _suggestion(service, suggestion_id, session_id, view.owner)
+        self._require_view(service, view_id, offer=(suggestion_id, session_id))
         if row.get("kind") == INSTALL_KIND:
+            view.install_offer = (suggestion_id, session_id)
             return desktop_install_card(store, row)
+        waiting = connection.connection_card(service, store, row)
+        if waiting:
+            self._require_view(service, view_id, offer=(suggestion_id, session_id))
+            return waiting
         publication = _row_publication(service, row)
+        if row.get('state') == 'recovery':
+            result = recovery_card(row, service.publication_status(row['operation_id']))
+            self._require_view(service, view_id)
+            return result
         if isinstance(publication, dict) and publication.get("publication_state") == "published":
             skill_id = (publication.get("publication_result") or {}).get("skill_id")
             if skill_id:
@@ -539,11 +517,8 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
                     detail = {}
                 publication = {**publication,
                                "portal_url": safe_portal_url(detail.get("portal_url"))}
-        self._require_view(service, view_id)
-        card = desktop_card(store, row, publication)
-        if row.get("enrollment_requested") and card["state"] == "pending":
-            return {**card, "state": "enrollment_required", "view_id": view_id}
-        return card
+        self._require_view(service, view_id, offer=(suggestion_id, session_id))
+        return desktop_card(store, row, publication)
 
     def answer_suggestion(  # pylint: disable=too-many-arguments
         self, service: Any, view_id: str, suggestion_id: str, session_id: str, *, choice: str,
@@ -553,9 +528,10 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
         An install row takes Install (the recommended row is reread, then the card walks the
         install review), Not now, Don't suggest again, cancel and installed.
         """
-        self._require_view(service, view_id)
-        store, row = _suggestion(service, suggestion_id, session_id)
+        view = self._require_view(service, view_id, offer=(suggestion_id, session_id))
+        store, row = _suggestion(service, suggestion_id, session_id, view.owner, choice=choice)
         if row.get("kind") == INSTALL_KIND:
+            view.install_offer = (suggestion_id, session_id)
             result = desktop_install_answer(
                 store, row, choice, lambda skill_id, version: _install_current(
                     service, skill_id, version))
@@ -570,16 +546,34 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
         if choice == "keep" and _row_publication(service, row) is not None:
             store.transition(suggestion_id, "confirmed", "confirmed", uploaded_private=True)
             row = store.get(suggestion_id) or row
-        if choice == "share" and "installation_id" not in self._owner(service):
-            if desktop_card(store, row)["state"] != "pending":
-                raise WisdomConflict("Collective Wisdom suggestion is no longer open")
-            store.transition(suggestion_id, "presented", "presented", enrollment_requested=True)
-            self._require_view(service, view_id)
-            return self.suggestion(service, view_id, suggestion_id, session_id)
-        result = desktop_answer(
-            store, row, choice, lambda name: self.prepare_draft(service, view_id, name))
-        self._require_view(service, view_id)
+        row, selected = connection.choose(service, store, row, choice)
+        self._require_view(service, view_id, offer=(suggestion_id, session_id))
+        if selected is None:
+            return connection.connection_card(service, store, row)
+        result = self._share_choice(service, view_id, (store, row), selected)
+        self._require_view(service, view_id, offer=(suggestion_id, session_id))
         return result
+
+    def _share_choice(self, service, view_id, offer, choice):
+        store, row = offer
+        if choice == 'share' and callable(getattr(service, 'share_status', None)):
+            pending = service.share_status(row['skill'])
+            self._require_view(service, view_id)
+            if pending:
+                return _recover_offer(store, row, pending)
+
+        def prepare(name):
+            def current():
+                self._require_view(service, view_id, offer=(row['id'], row['session_id']))
+                return (connection.live(store, row)
+                        and connection.exact_source(service, name, row['content_hash'])
+                        and store.get(row['id']) == {**row, 'state': 'preparing'})
+
+            if not current():
+                raise WisdomAuthError('This suggestion has changed.')
+            return service.suggest(name, allow_model_review=None, may_apply=current)
+
+        return desktop_answer(store, row, choice, prepare)
 
     def candidates(self, service: Any, view_id: str) -> dict[str, Any]:
         """Read current local candidates without granting publication authority."""
@@ -768,17 +762,58 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
         return self._named_outcome(result, review.snapshot)
 
 
+def _install_offer_current(service, view, reference):
+    """A reloaded card must not turn stale intent into a new device registration."""
+    if not view.install_offer:
+        return True
+    store, row = _suggestion(service, *view.install_offer, view.owner)
+    return (row.get('kind') == INSTALL_KIND
+            and connection.suggestions_allowed(service, 'install_suggest')
+            and desktop_install_card(store, row).get('reference') == reference)
+
+
+def _recommended_reference(service, view):
+    _, row = _suggestion(service, *view.install_offer, view.owner)
+    return _install_current(service, row['skill_id'], row['version'])
+
+
 def _install_current(service: Any, skill_id: str, version: int) -> bool:
     """Reread one recommended row before Install opens the review (owner-checked read)."""
     try:
-        return install_recommended(service.skill_detail(skill_id), skill_id, int(version))
+        return (connection.suggestions_allowed(service, 'install_suggest') and
+                install_recommended(service.skill_detail(skill_id), skill_id, int(version))
+                and connection.eligible(service, install=True))
     except WisdomAuthError:
         raise
     except WisdomError:
         return False
 
 
-def _suggestion(service: Any, suggestion_id: str, session_id: str):
+def _recover_offer(store, row, pending):
+    retained = store.transition(row['id'], 'presented', 'recovery', expected_row=row,
+                                operation_id=pending['operation_id'])
+    if not retained:
+        raise WisdomConflict('This suggestion has changed.')
+    return recovery_card(retained, pending)
+
+
+def _retire_changed_offer(service, view, offer):
+    target = offer or view.install_offer
+    if not target:
+        return
+    store, row = _routed_offer(service, *target)
+    if row.get('owner') == view.owner:
+        connection.retire(store, row)
+
+
+def _suggestion(service, suggestion_id, session_id, owner, *, choice=None):
+    store, row = _routed_offer(service, suggestion_id, session_id)
+    if choice == 'continue' and 'local_home' in (row.get('owner') or {}):
+        raise WisdomConflict('Return to the original card after sign-in.')
+    return store, connection.bind_offer(service, store, row, owner)
+
+
+def _routed_offer(service: Any, suggestion_id: str, session_id: str):
     """This profile's suggestion store and one row (share, else install), only for the chat it
     was made in."""
     store = suggestion_store(service)
@@ -791,8 +826,6 @@ def _suggestion(service: Any, suggestion_id: str, session_id: str):
     if (row is None or not session_id or route.get("platform") != "desktop"
             or session_id not in {row.get("session_id"), route.get("session_key")}):
         raise WisdomNotFound("Collective Wisdom suggestion not found")
-    if row.get("owner") is not None and row["owner"] != service.binding():
-        raise WisdomAuthError("Collective Wisdom suggestion owner changed")
     return store, row
 
 
@@ -852,12 +885,18 @@ def _add_catalog_read_routes(router, api, invoke):
     def bootstrap():
         def read(service):
             scope = release_scope()
-            status = service.status(include_operations=True)
+            status = access.status(service, operations=True)
             configured = status.get("configured") is True
             result = {"status": status, "surfaces": {
                 "notification_settings": scope.notification_settings,
                 "share_suggestions": "candidates" in scope.desktop_route_groups,
-            }, "installations": service.list_installations() if configured else []}
+            }, "installations": []}
+            if configured and status.get("can_install"):
+                try:
+                    result["installations"] = service.list_installations()
+                except WisdomError:
+                    service.check_owner()
+                    result["inventory_unavailable"] = True
             if scope.notification_settings:
                 result["settings"] = service.notification_config()
                 result["activity"] = service.inbox() if configured else {
@@ -1065,27 +1104,6 @@ def build_router(  # pylint: disable=too-many-locals
                 close()
 
     _add_catalog_and_install_routes(router, api, invoke)
-
-    router.add_api_route(
-        "/enrollment/disclosure",
-        lambda: {
-            "version": "wisdom-desktop-v1",
-            "text": (
-                WISDOM_DISCLOSURE + " Enrolling does not upload local skill contents. "
-                "Install, setup, and publication remain separate approvals."
-            ),
-        },
-        methods=["GET"],
-        name="enrollment_disclosure",
-    )
-
-    @router.post("/enrollment/confirm")
-    def enrollment_confirm(body: EnrollmentBody):
-        if body.disclosure_version != "wisdom-desktop-v1":
-            raise HTTPException(status_code=409, detail="Disclosure changed; review it again")
-        return invoke(lambda service: api.enroll(
-            service, body.view_id, accepted=body.accepted
-        ))
 
     @router.post("/drafts/prepare")
     def draft_prepare(body: DraftBody):

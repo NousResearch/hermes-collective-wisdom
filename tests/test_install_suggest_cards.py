@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 from installed_test_support import JsonState
 from restoration_support import SlackHarness, TelegramHarness
 from test_auto_suggest import DUE, SLACK_DM
-from test_auto_suggest_card import _rendered_labels, _suggestion as _share_suggestion
+from test_auto_suggest_card import _presented, _rendered_labels, _suggestion as _share_suggestion
 from test_auto_suggest_cards import _build as _share_build
 from test_auto_suggest_fork import _turn
 from test_desktop_share_card import _card as _share_card, _choose as _share_choose
@@ -192,6 +192,9 @@ def test_the_install_day_limit_is_reserved_at_delivery(tmp_path):
 # The Desktop card -------------------------------------------------------------------------------
 
 class _Service:
+    def access(self):
+        return {'state': 'ready', 'can_install': True}
+
     def __init__(self, root, *, current=True):
         self._state = JsonState(root)
         self.root = root
@@ -253,6 +256,36 @@ def _choose(http, choice, sid="inst-0001", session=SESSION):
     return _share_choose(http, choice, sid=sid, session=session)
 
 
+@pytest.mark.parametrize('change', ['cancel', 'stopped', 'withdrawn', 'expired', 'ready'])
+def test_install_review_only_registers_for_a_current_card(tmp_path, monkeypatch, change):
+    service = _Service(tmp_path)
+    calls = []
+
+    def plan(reference, **options):
+        assert options['may_apply']()
+        calls.append(reference)
+        return {'receipt': 'exact-receipt'}
+
+    monkeypatch.setattr(service, 'install_plan', plan, raising=False)
+    store = _pending(service)
+    http = _app(service)
+    assert _choose(http, 'install').json()['state'] == 'confirmed'
+    view = http.post('/views').json()['view_id']
+    read = http.get('/suggestions/inst-0001', params={'view_id': view, 'session_id': SESSION})
+    assert read.json()['state'] == 'confirmed'
+    if change == 'cancel':
+        _choose(http, 'cancel')
+    if change == 'stopped':
+        monkeypatch.setattr(service, '_get_config', {'install_suggest': False}.get, raising=False)
+    if change == 'withdrawn':
+        service.current = False
+    if change == 'expired':
+        store.transition('inst-0001', 'confirmed', 'confirmed', expires_at=1)
+    result = http.post('/install/review', json={'view_id': view, 'reference': 'skill-1@v2'})
+    assert result.status_code == (200 if change == 'ready' else 409)
+    assert calls == (['skill-1@v2'] if change == 'ready' else [])
+
+
 def test_pending_install_card_carries_the_messaging_card_copy(tmp_path):
     service = _Service(tmp_path)
     _pending(service)
@@ -281,7 +314,9 @@ def test_install_card_routes_refuse_other_chats_and_owners(tmp_path, case):
     expected = 401 if case == "other_owner" else 404
     assert _card(http, sid, session).status_code == expected
     assert _choose(http, "install", sid, session).status_code == expected
-    assert store.get("inst-0001")["state"] == "presented" and not service.detail_reads
+    # Only the original conversation can observe a definitive account change.
+    state = 'closed' if case == 'other_owner' else 'presented'
+    assert store.get("inst-0001")["state"] == state and not service.detail_reads
 
 
 def test_install_on_the_desktop_card_rereads_the_row_then_hands_over_the_review(tmp_path):
@@ -571,6 +606,7 @@ def _suggestion(ui):
 
 async def _native_card(ui):
     route, suggestion = _suggestion(ui)
+    _presented(ui, route, suggestion, store=_install_store(ui))
     queued = ui.runtime.present_install_suggest(route, "session-1", suggestion)
     assert queued["state"] == "queued"
     await ui.flush()
@@ -604,10 +640,7 @@ def test_native_install_rereads_then_becomes_the_install_review_in_place(tmp_pat
         ui = surface(tmp_path, service)
         identity = await _native_card(ui)
         store = _install_store(ui)
-        store.add_pending({"id": "i-1", "kind": "install", "skill": "incident",
-                           "skill_id": "skill-1", "version": 2, "state": "presented",
-                           "created_at": 0, "expires_at": time.time() + 600,
-                           "route": {"kind": "messaging"}, "session_id": "session-1"})
+        assert store.get('i-1')['state'] == 'presented'
         await ui.click(identity, INSTALL)
         assert service.detail_reads == ["skill-1"], "reread on Install"
         record = ui.record(identity)

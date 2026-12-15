@@ -190,8 +190,8 @@ def test_installed_tty_uses_actual_installation_fields(monkeypatch, width):
 
 
 @pytest.mark.parametrize(("command", "payload", "expected"), [
-    ("status", {"configured": True, "state": "active"},
-     ("Collective Wisdom status", "Setup", "ready", "State")),
+    ("status", {"configured": True, "state": "ready"},
+     ("Collective Wisdom status", "approval", "ready", "State")),
     ("check", {"skill_id": "skill-1", "slug": "Friendly Skill", "state": "update_available"},
      ("Update check", "Skill", "Friendly Skill", "update_available")),
     ("settings", {"delivery_mode": "agent", "writable": True},

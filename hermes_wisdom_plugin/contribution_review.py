@@ -930,6 +930,10 @@ class ContributionReviewer:  # pylint: disable=too-few-public-methods
         expected_owner = self._owner()
         self._require_current(may_apply)
         source = self.source(skill_name)
+        pending = self.store.pending_share(expected_owner, source, skill_name)
+        if pending:
+            raise WisdomConflict('Check the earlier share: hermes wisdom publication status '
+                                 + pending)
         source_hash = source_fingerprint(source)
         self._assert_owner(expected_owner, may_apply)
         self._require_current(may_apply)

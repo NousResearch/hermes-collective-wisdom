@@ -46,3 +46,5 @@ def enrolled_profile(monkeypatch):
     )
 
     monkeypatch.setattr(InvocationService, "setup_pending", lambda _self: False)
+    monkeypatch.setattr(InvocationService, "access", lambda _self: {
+        "state": "ready", "can_install": True, "can_publish": True})

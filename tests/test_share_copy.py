@@ -233,7 +233,8 @@ def test_runtime_config_refusal_is_the_documented_off_switch(tmp_path, monkeypat
     kernel = _with_model(tmp_path, _CASES["over-limit"][0])
     service = InvocationService(tmp_path / "runtime", ("fixture", tmp_path),
                                 state=JsonState(tmp_path / "runtime"), llm=kernel.reviewer.llm)
-    monkeypatch.setattr(service, "_installation_owner", lambda: dict(kernel.owner))
+    monkeypatch.setattr(service, "ensure_publication", lambda **_: dict(kernel.owner))
+    monkeypatch.setattr(service, "_publication_owner", lambda: dict(kernel.owner))
     monkeypatch.setattr(service, "check_owner", lambda: None)
     monkeypatch.setattr(service, "_contribution_reviewer", lambda: kernel.reviewer)
     monkeypatch.setattr(service.local_state, "bind_owner", lambda _owner: None)

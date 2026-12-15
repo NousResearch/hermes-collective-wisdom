@@ -45,10 +45,11 @@ def _abandoned_private_draft(kernel):
     assert operation["phase"] == "policy_review_required"
     assert operation["requested_action"] == "private_draft"
     assert kernel.publication.state.draft(prepared["draft_id"])["state"] == "submitted"
-    # The exact live failure that reached chat as "Couldn't open Collective Wisdom".
-    again = kernel.suggest("reviewed-skill")
+    # Refuse the new preparation earlier and keep the original submitted draft locked.
+    with pytest.raises(WisdomConflict, match=staged['operation_id']):
+        kernel.suggest('reviewed-skill')
     with pytest.raises(WisdomConflict, match="cannot be edited while it is submitted"):
-        kernel.prepared_review(again["draft_id"])
+        kernel.prepared_review(prepared["draft_id"])
     return staged["operation_id"]
 
 
@@ -97,6 +98,7 @@ def test_second_native_share_shows_status_for_other_unfinished_phase(tmp_path):
     view = controller.view(record)
     assert view.title == "Hermes Collective Wisdom"
     assert "hasn't finished" in view.to_text()
+    assert f'hermes wisdom publication reopen {operation_id}' in view.to_text()
     assert not any(a.primary for a in view.actions)
     controller.bind_message(record["id"], caller, "card-1")
     cancelled = controller.act(record["id"], "cancel", kernel, replace(caller, message_id="card-1"))

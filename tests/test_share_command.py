@@ -30,6 +30,9 @@ class ShareCli:
     def binding(self):
         return dict(self.owner)
 
+    def access(self):
+        return {"state": "ready"}
+
     def share_status(self, skill):
         return self.publication.share_status(skill)
 
@@ -98,6 +101,7 @@ def test_uncertain_is_not_resent_on_second_share(tmp_path, capsys, phase):
         result = json.loads(capsys.readouterr().out)
         assert result["outcome"] == "uncertain"
         assert "hermes wisdom publication status " in result["detail"]
+        assert "hermes wisdom publication reopen " in result["detail"]
     assert service.client.state.calls[phase] == 1
 
 

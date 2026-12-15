@@ -10,7 +10,8 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from .auto_suggest import AutoSuggest, SuggestionStore, self_learning_interval
+from .access import offer_owner
+from .auto_suggest import AutoSuggest, InstallPool, SuggestionStore, self_learning_interval
 from .card_delivery import CardPoster
 from .errors import WisdomError
 from .gateway_endpoint import host_config_loader
@@ -51,23 +52,28 @@ def _method(ctx: Any, name: str) -> Callable[..., Any] | None:
     return value if callable(value) else None
 
 
-def _install_pool(runtime: Any,
-                  install_store: SuggestionStore) -> Callable[[], list[dict[str, Any]]]:
+def _offer_binding(runtime, read):
+    """Use a fresh account reader without walking the catalog or ranking skills."""
+    service = runtime._service()  # pylint: disable=protected-access
+    try:
+        return read(service)
+    finally:
+        runtime._close_service(service)  # pylint: disable=protected-access
+
+
+def _install_pool(runtime: Any, install_store: SuggestionStore) -> InstallPool:
     """The org-recommended, not-installed pool from one owner-checked listing read.
 
     The Gateway rows come through the shared listing cache with this reader's quarter-hour
     bound (``INSTALL_LISTING_TTL_SECONDS``); the local installation status is read every
-    time. Empty before enrollment (``search_skills`` requires setup) and on any Wisdom or
+    time. Empty without current read authority and on any Wisdom or
     network failure: a missing pool is never an error for the turn.
     """
     def install_pool() -> list[dict[str, Any]]:
         service = runtime._service()  # pylint: disable=protected-access
         try:
             owner = service.binding()
-            try:
-                rows = service.search_skills(listing_ttl=INSTALL_LISTING_TTL_SECONDS)
-            except WisdomError:
-                return []
+            rows = service.search_skills(listing_ttl=INSTALL_LISTING_TTL_SECONDS)
             if service.binding() != owner:
                 return []
             # The owner rides on each entry so the card can refuse another account later. The
@@ -76,25 +82,29 @@ def _install_pool(runtime: Any,
             return [{**item, "owner": owner} for item in install_candidates(
                 rows, suppressed=install_store.suppressed, seen=install_store.seen,
                 local_os=local_os(), limit=len(rows) if isinstance(rows, list) else 0)]
+        except WisdomError:
+            return []
         finally:
             runtime._close_service(service)  # pylint: disable=protected-access
-    return install_pool
+
+    return InstallPool(install_pool, lambda: _offer_binding(runtime, lambda svc: svc.binding()))
 
 
-def _install_current(runtime: Any) -> Callable[[str, int], bool]:
+def _install_current(runtime: Any) -> Callable[..., bool]:
     """Reread one recommended row by Gateway skill id, owner-checked on both sides: still
     active, recommended at exactly ``version``, and ``not_installed`` here."""
-    def install_current(skill_id: str, version: int) -> bool:
+    def install_current(skill_id: str, version: int, expected=None) -> bool:
         service = runtime._service()  # pylint: disable=protected-access
         try:
             owner = service.binding()
-            try:
-                detail = service.skill_detail(skill_id)
-            except WisdomError:
+            if expected is not None and owner != expected:
                 return False
+            detail = service.skill_detail(skill_id)
             if service.binding() != owner:
                 return False
             return install_recommended(detail, skill_id, version)
+        except WisdomError:
+            return False
         finally:
             runtime._close_service(service)  # pylint: disable=protected-access
     return install_current
@@ -119,9 +129,9 @@ def build(ctx: Any, runtime: Any, profile: tuple[str, Path],  # pylint: disable=
             return None
         service = runtime._service()  # pylint: disable=protected-access
         try:
-            owner = service.binding()
+            owner = offer_owner(service)
             found = service.share_candidate(name)
-            if service.binding() != owner:
+            if offer_owner(service) != owner:
                 return None
             return {**found, "owner": owner} if found is not None else None
         finally:
@@ -140,6 +150,7 @@ def build(ctx: Any, runtime: Any, profile: tuple[str, Path],  # pylint: disable=
         cards=CardPoster(_method(ctx, "post_card"), ctx.has_capability),
         self_learning=lambda: self_learning_interval(lambda: _core_config(profile[1])),
         candidate=candidate, session=host_session,
+        share_binding=lambda: _offer_binding(runtime, offer_owner),
         native_available=runtime.native.auto_suggest_available,
         present=runtime.native.present_auto_suggest,
         present_install=getattr(runtime.native, "present_install_suggest", None),

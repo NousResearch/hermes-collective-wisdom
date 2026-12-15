@@ -10,6 +10,7 @@ def test_desktop_removal_retains_receipt_before_confirmation(tmp_path):
     row = {"skill_id": "skill-1", "slug": "demo", "version": 1}
     service = SimpleNamespace(
         profile=("default", tmp_path), native_owner=lambda: {"owner": "one"},
+        binding=lambda: {"owner": "one"}, access=lambda: {"state": "ready"},
         list_installations=lambda: [row], catalog_available=lambda: True,
         catalog_mutations=object(),
         uninstall_plan=lambda skill: events.append(("review", skill)) or {"receipt": "receipt-1"},

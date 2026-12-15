@@ -75,9 +75,9 @@ def test_current_host_registers_without_opening_account(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("team_name,expected", [
-    ("Nous", "Team skills · Nous"),
-    ("  Nous  ", "Team skills · Nous"),
-    ("N" * 100, ("Team skills · " + "N" * 100)[:80]),
+    ("Nous", "Team skills"),
+    ("  Nous  ", "Team skills"),
+    ("N" * 100, "Team skills"),
     (None, "Team skills"),
     ("   ", "Team skills"),
     (42, "Team skills"),
@@ -87,7 +87,7 @@ def test_current_host_registers_without_opening_account(tmp_path, monkeypatch):
     ("Bad\x85name", "Team skills"),
     ("Bad\ud800name", "Team skills"),
 ])
-def test_registered_descriptor_and_read_rows_share_cached_team_label(
+def test_registered_descriptor_and_read_rows_never_retain_previous_team_label(
     catalog, monkeypatch, team_name, expected,
 ):
     import sys

@@ -357,6 +357,9 @@ def test_admitted_private_share_still_opens_the_owner_review(tmp_path, monkeypat
 
 
 class _DesktopService:
+    def access(self):
+        return {"state": "ready", "can_install": True}
+
     def status(self, include_operations=False):
         del include_operations
         return {"configured": True, "pending_operations": []}
@@ -405,7 +408,8 @@ def test_preparation_never_sends_content_to_the_model(tmp_path, monkeypatch) -> 
     calls = []
     service = InvocationService.__new__(InvocationService)
     service._get_config = lambda _key, default=None: default  # pylint: disable=protected-access
-    monkeypatch.setattr(InvocationService, "_installation_owner", lambda self: {"id": "o"})
+    monkeypatch.setattr(InvocationService, "ensure_publication", lambda self, **_: {"id": "o"})
+    monkeypatch.setattr(InvocationService, "_publication_owner", lambda self: {"id": "o"})
     monkeypatch.setattr(InvocationService, "check_owner", lambda self: None)
     monkeypatch.setattr(InvocationService, "local_state", property(
         lambda self: SimpleNamespace(bind_owner=lambda _owner: None)))

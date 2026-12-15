@@ -13,7 +13,10 @@ class _Owner:
         self.profile = ("disposable", home)
         self.on_read = lambda: None
 
-    def native_owner(self):
+    def access(self):
+        return {"state": "ready"}
+
+    def binding(self):
         self.on_read()
         return {"account_id": "fixture", "installation_id": "fixture-installation"}
 
@@ -53,7 +56,10 @@ def test_owner_rotation_immediately_after_first_snapshot_revokes_view(tmp_path):
             self.account = "account-a"
             self.rotate_after_read = False
 
-        def native_owner(self):
+        def access(self):
+            return {"state": "ready"}
+
+        def binding(self):
             owner = {
                 "account_id": self.account,
                 "installation_id": f"installation-{self.account}",

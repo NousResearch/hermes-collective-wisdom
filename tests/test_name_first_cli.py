@@ -19,6 +19,9 @@ def args(*words):
 
 
 class NamedService:
+    def access(self):
+        return {"state": "ready"}
+
     def __init__(self):
         self.calls = []
 
@@ -134,7 +137,7 @@ def test_draft_name_resolution_refuses_ambiguous_and_binds_operation():
     }
     service = cast(Any, InvocationService.__new__(InvocationService))
     service._direct_state = SimpleNamespace(_load=lambda: rows)
-    service._installation_owner = lambda: owner
+    service._publication_owner = lambda: owner
     service.check_owner = lambda: None
     assert service.resolve_local_draft("Friendly Skill") == "local:one"
     assert service.resolve_publication_operation("Friendly Skill") == "op-1"
@@ -175,7 +178,7 @@ def test_name_uses_current_source_when_prior_published_draft_is_retained(tmp_pat
     }}
     service = cast(Any, InvocationService.__new__(InvocationService))
     service._direct_state = SimpleNamespace(_load=lambda: rows)
-    service._installation_owner = lambda: owner
+    service._publication_owner = lambda: owner
     service.check_owner = lambda: None
     service._contribution_reviewer = lambda: SimpleNamespace(source=lambda _name: source)
     assert service.resolve_local_draft(name) == "local:new"

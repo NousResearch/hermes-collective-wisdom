@@ -35,6 +35,9 @@ class _Service:  # pylint: disable=too-few-public-methods
     def top_skills(self):
         return self.result
 
+    def access(self):
+        return {"state": "ready"}
+
 
 def _runtime(  # pylint: disable=too-many-arguments
     tmp_path, monkeypatch, *, inject, invocation=None, pending=False, surface=None,
@@ -122,7 +125,7 @@ def test_recommended_command_reaches_the_share_flow_on_its_own_surface(tmp_path,
                         lambda args, _service: shared.append(args.skill) or 0)
     parser = argparse.ArgumentParser(prog="hermes wisdom")
     build_parser(parser)
-    assert run_cli(parser.parse_args("wisdom share skill-00".split()[1:]), object()) == 0
+    assert run_cli(parser.parse_args("wisdom share skill-00".split()[1:]), _Service([])) == 0
     assert shared == ["skill-00"]
 
     assert "`/wisdom share my-skill`" in build_prompt(_items(1), native=True)

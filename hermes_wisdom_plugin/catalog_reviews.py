@@ -251,7 +251,7 @@ class CatalogReviews(WisdomCatalog):
             raise WisdomValidationError("invalid version")
         if action == "uninstall" and version is not None:
             raise WisdomValidationError("uninstall cannot select a version")
-        with self.opened() as (service, owner):
+        with self.opened(install=action == "install") as (service, owner):
             plan = self._pending_plan(service, owner, action, request["id"])
             if plan is None:
                 plan = self._new_plan(service, action, request["id"], version)

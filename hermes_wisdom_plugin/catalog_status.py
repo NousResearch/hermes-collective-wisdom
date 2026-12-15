@@ -58,7 +58,8 @@ class CatalogInstallationStatus:  # pylint: disable=too-few-public-methods
         if not self._managed_available or not isinstance(skill_id, str) or not skill_id:
             return dict(_STATUS_UNAVAILABLE)
         record = self._managed.get(skill_id)
-        if record is not None and record.get("owner") != self.owner:
+        if record is not None and (not self.owner.get("installation_id")
+                                   or record.get("owner") != self.owner):
             # Re-enrollment can leave an old owner's active or inactive record.
             # Both install and uninstall refuse it; the resolver cannot override it.
             return {**_STATUS_UNAVAILABLE, "latest_version": latest}

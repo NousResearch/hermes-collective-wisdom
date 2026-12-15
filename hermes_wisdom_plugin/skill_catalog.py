@@ -55,6 +55,12 @@ def _package_check_passes(target):
     return True
 
 
+def _can_preview(service, owner):
+    if not owner.get("installation_id"):
+        return False
+    return not hasattr(service, "access") or service.access()["can_install"]
+
+
 def _actions(state, status):
     """Offer only what the projected facts support; an unknown latest keeps update."""
     if state in {"not_installed", "removed"}:
@@ -78,7 +84,7 @@ _FAILURES = (  # first match wins; every message is provider-authored
      "The catalog request is invalid or its review changed."),
     ((PackagePolicyError, WisdomConflict), "review_changed",
      "The reviewed facts changed; review the skill again."),
-    (WisdomAuthError, "sign_in_required", "Sign in to an enabled team and complete Wisdom setup."),
+    (WisdomAuthError, "sign_in_required", "Sign in with Nous."),
     (WisdomNotFound, "not_found", "This team skill is unavailable."),
     (WisdomUnavailable, "provider_unavailable", "The team library is temporarily unavailable."),
 )
@@ -91,6 +97,11 @@ def expected_failure(exc):
 
 def _failure_for(exc):
     """Map a service exception onto the catalog error vocabulary without its raw text."""
+    if isinstance(exc, WisdomAuthError) and exc.code == "team_disabled":
+        from .account import TEAM_DISABLED  # pylint: disable=import-outside-toplevel
+        return failure("provider_unavailable", TEAM_DISABLED)
+    if isinstance(exc, WisdomAuthError) and exc.code == "missing_scope":
+        return failure("provider_unavailable", "Your account cannot perform this action.")
     for kinds, code, message in _FAILURES:
         if isinstance(exc, kinds):
             if isinstance(exc, WisdomValidationError) and exc.code in _RETRYABLE:
@@ -169,13 +180,17 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
 
 
     @contextmanager
-    def opened(self, *, inventory=False):
+    def opened(self, *, inventory=False, discovery=False, install=False):
         """Recheck the exact owner, including proven pre-enrollment absence."""
         with self.services() as service:
             def resolve():
+                if discovery:
+                    return getattr(service, "discovery_owner", service.native_owner)()
                 return (getattr(service, "inventory_owner", service.native_owner)()
                         if inventory else service.native_owner())
 
+            if install and hasattr(service, "ensure_installation"):
+                service.ensure_installation()
             owner = resolve()
             yield service, owner
             if resolve() != owner:
@@ -185,7 +200,7 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
     def availability(self, _request):
         """Known ineligibility is hidden; failure is never a flag-off inference."""
         try:
-            with self.opened() as (service, _owner):
+            with self.opened(discovery=True) as (service, _owner):
                 service.probe_discovery()
                 return {"state": "ready", "message": ""}
         except WisdomAuthError:
@@ -218,9 +233,10 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
                     self._pages.popitem(last=False)
         return {"items": selected, "next_cursor": next_cursor}
 
-    def _scope(self, request, owner, method):
+    def _scope(self, request, owner, method, service):
         context = request["context"]
-        return digest([owner, context["profile_key"],
+        login = getattr(getattr(service, "account", None), "session_key", None)
+        return digest([owner, login, context["profile_key"],
                        method, request.get("query", "")])
 
     def entry(self, row):
@@ -249,8 +265,8 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
     @endpoint("query", "limit", "cursor")
     def search(self, request):
         """Browse/search the same authoritative paginated library as native Wisdom."""
-        with self.opened() as (service, owner):
-            scope = self._scope(request, owner, "search")
+        with self.opened(discovery=True) as (service, owner):
+            scope = self._scope(request, owner, "search", service)
             if request.get("cursor") is not None:
                 return self._page(request, scope)
             rows = service.search_skills(request.get("query", ""))
@@ -260,12 +276,16 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
     def inspect(self, request):  # pylint: disable=too-many-locals
         """Read exact content for preview without preparing or activating an install."""
         from .package import verify_content_files  # pylint: disable=import-outside-toplevel
-        with self.opened() as (service, _owner):
+        with self.opened(discovery=True) as (service, _owner):
             skill_id = request["id"]
             detail = service.skill_detail(skill_id)
             skill = detail["skill"]
             if skill.get("id") != skill_id:
                 raise WisdomValidationError("catalog identity changed")
+            if not _can_preview(service, _owner):
+                # Browsing the catalog is not intent to register a device or fetch bytes.
+                entry = self.entry({**skill, "installation_status": detail["installation_status"]})
+                return {"entry": entry, "skill_md": "", "preview_complete": False, "files": []}
             version = request.get("version")
             if version is None:
                 latest = detail.get("latest_version_detail") or {}
@@ -328,7 +348,7 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
     def installed(self, request):
         """Read only local provider records; no remote installation listing or writes."""
         with self.opened(inventory=True) as (service, owner):
-            scope = self._scope(request, owner, "installed")
+            scope = self._scope(request, owner, "installed", service)
             if request.get("cursor") is not None:
                 return self._page(request, scope)
             rows = [] if owner is None else service.installed.installations(owner=owner)

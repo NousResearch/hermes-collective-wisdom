@@ -43,6 +43,7 @@ def _controller(store, clock):
         has_capability=lambda name: name == CAPABILITY, inject=lambda *_a, **_k: True,
         setting=lambda _key, default=None: default, self_learning=lambda: 1,
         candidate=lambda name: {"name": name, "description": "Review incident notes.",
+                                "owner": {"account_id": "a"},
                                 "content_hash": "sha-1", "shared": False, "top": False},
         session=lambda: {"source": "desktop", "session_key": KEY},
         native_available=lambda _platform: False, present=lambda *_a: {},
@@ -87,6 +88,15 @@ def test_tool_keeps_the_text_card_without_a_desktop_renderer(tmp_path, case):
 
 
 class _Service:
+    def access(self):
+        return {'state': 'ready', 'can_publish': True}
+
+    def binding(self):
+        return {'account_id': 'a'}
+
+    def share_candidate(self, _):
+        return {'content_hash': 'sha-1'}
+
     def __init__(self, root):
         self._state = JsonState(root)
         self.root = root
@@ -124,6 +134,7 @@ def _pending(service, *, sid="sugg-0001", state="presented", platform="desktop",
              expires=None, session_id=SESSION):
     store = SuggestionStore(service._state, service.root)
     store.add_pending({
+        "owner": service.binding(),
         "id": sid, "skill": "incident", "description": "Review incident notes.",
         "reason": "Teams run incident reviews often.", "content_hash": "sha-1",
         "session_id": session_id, "state": state, "created_at": time.time(),
@@ -377,27 +388,18 @@ class _UnenrolledService(_Service):
         return {"configured": True}
 
 
-def test_first_share_discloses_enrollment_before_preparing_then_resumes(tmp_path):
+def test_first_share_prepares_without_device_or_disclosure(tmp_path):
     service = _UnenrolledService(tmp_path)
     store = _pending(service)
     http = _app(service)
     view_id = _view(http)
     result = http.post("/suggestions/sugg-0001/choice", json={
         "view_id": view_id, "session_id": SESSION, "choice": "share"})
-    assert result.status_code == 200 and result.json()["state"] == "enrollment_required"
-    assert result.json()["view_id"] == view_id
-    assert service.registrations == 0 and not service.prepared
-    assert _card(http).json()["state"] == "enrollment_required", "reload retains Share intent"
-    version = http.get("/enrollment/disclosure").json()["version"]
-    assert http.post("/enrollment/confirm", json={"view_id": view_id, "accepted": False,
-        "disclosure_version": version}).status_code == 409
+    assert result.status_code == 200 and result.json()["state"] == "confirmed"
+    assert service.registrations == 0 and service.prepared == ["incident"]
+    assert _card(http).json()["state"] == "confirmed", "reload retains Share intent"
     assert not service.enrolled
-    accepted = {"view_id": view_id, "accepted": True, "disclosure_version": version}
-    assert http.post("/enrollment/confirm", json=accepted).status_code == 200
-    # Lost response: an explicit retry keeps the original binding and does not register twice.
-    assert http.post("/enrollment/confirm", json=accepted).status_code == 200
-    assert service.registrations == 1 and not service.prepared
-    assert _choose(http, "share").json()["state"] == "confirmed"
+    assert _choose(http, "share").status_code == 409
     assert _choose(http, "keep").json()["state"] == "settled"
     assert service.prepared == ["incident"] and store.get("sugg-0001")["kept"]
 
@@ -406,7 +408,6 @@ def test_cancel_enrollment_leaves_no_identity_or_draft(tmp_path):
     service = _UnenrolledService(tmp_path)
     _pending(service)
     http = _app(service)
-    assert _choose(http, "share").json()["state"] == "enrollment_required"
     assert _choose(http, "dismiss").json()["state"] == "settled"
     assert not service.enrolled and not service.prepared
 

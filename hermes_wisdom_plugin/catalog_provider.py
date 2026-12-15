@@ -32,13 +32,17 @@ class CatalogProvider(CatalogReviews):
                 or any(type(value) is not str or not _ID.fullmatch(value) for value in ids)
                 or len(set(ids)) != len(ids)):
             raise WisdomValidationError("invalid ids")
-        with self.opened() as (service, owner):
-            scope = digest([self._scope(request, owner, "check"), ids])
+        with self.opened(inventory=True) as (service, owner):
+            if owner is None:
+                service.check_owner()
+            scope = digest([self._scope(request, owner, "check", service), ids])
             if request.get("cursor") is not None:
                 return self._page(request, scope)
-            rows = {row["skill_id"]: row for row in service.installed.installations(owner=owner)
-                    if row.get("state") == "active"
-                    and (row.get("target_provenance") or {}).get("kind") != "publisher_source"}
+            rows = {} if owner is None else {
+                row["skill_id"]: row for row in service.installed.installations(owner=owner)
+                if row.get("state") == "active"
+                and (row.get("target_provenance") or {}).get("kind") != "publisher_source"
+            }
             if any(value not in rows for value in ids):
                 raise WisdomValidationError("unknown installation")
             selected = ids or sorted(rows)

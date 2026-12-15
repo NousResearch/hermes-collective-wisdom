@@ -7,6 +7,7 @@ import json
 
 import pytest
 from installed_test_support import JsonState
+from native_test_support import owner
 
 from hermes_wisdom_plugin.auto_suggest import (
     CAPABILITY, AutoSuggest, SuggestionStore, approval_prompt, local_card, parse_verdict,
@@ -41,6 +42,7 @@ class _Fake:  # pylint: disable=too-many-instance-attributes
         self.interval = 3
         self.surface = {"source": "cli"}
         self.facts = {"incident": {"name": "incident", "description": "Review incident notes.",
+                                   "owner": owner(),
                                    "uses": 4, "edits": 1, "content_hash": "sha-1",
                                    "shared": False, "top": False}}
         self.presented = []

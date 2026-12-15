@@ -215,7 +215,9 @@ def test_unfiltered_results_are_equal_with_and_without_the_cache_and_hits_skip_t
     assert [item["id"] for item in second] == ["newest", "old"]
     assert second[0]["installation_status"] == {"state": "not_installed", "latest_version": 3}
     assert len(cached_client.list_calls) == 2  # one walk of two pages, then served from the cache
-    assert cached_checks == ["owner"] * 4 + ["owner"]  # a hit still fences the owner once
+    # Both paths additionally fence the result after local installation enrichment.
+    assert plain_checks == ["owner"] * 5
+    assert cached_checks == plain_checks + ["owner", "owner"]
 
 
 def test_cache_hits_apply_the_current_local_installation_status():

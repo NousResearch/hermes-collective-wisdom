@@ -8,15 +8,17 @@ capability gates are not a sandbox against malicious Python code.
 
 - Reuse existing OAuth credentials. Locally decoded Wisdom scopes, organization
   identity, and expiry are availability hints, not proof of server authority.
-- Missing, expired, malformed, or mismatched entitlement fails closed. Never
-  refresh credentials simply to populate menus or presentation state.
+- Missing, expired, malformed, or mismatched entitlement fails closed. Only
+  Hermes can refresh the existing account. The plugin never starts its own login.
 - Do not hardcode a Nous organization ID or grant access to global admins.
   Portal flag targeting controls newly issued scopes; Gateway checks requests.
-- Keep plugin enablement, feature opt-in, disclosure, and server entitlement
-  distinct. Proactive qualification/reviews/delivery require all applicable gates.
+- Separate host capability grants, server entitlement and action approval. A grant
+  or a sign-in never counts as a disclosure acknowledgement or publication consent.
 - Check current profile/account/org/scopes/expiry inside the plugin before
   protected operations, not only at load. Ownership changes invalidate cached
-  state and pending approvals. Background availability checks never refresh.
+  state and pending approvals. Signed-out offers cover only eligible personal skills
+  and bind to the same profile and conversation. First sign-in can open a review
+  of unchanged bytes, never submit it.
 - Ordinary commands rely on existing host admission and reply-to-caller routing;
   no new universal invocation context or core menu/completion gate is required.
   Installed but unavailable commands may return a clear denial instead of hiding.

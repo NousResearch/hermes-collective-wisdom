@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .contribution_review import exact_review_files, shown_copy_provenance
 from .credential_scan import scan_credentials
+from .devices import lookup, reserve
 from .editorial import (
     copy_problem_message, load_skill_editorial_metadata, overlay_copy_problem,
 )
@@ -110,6 +111,7 @@ class DirectState:
         # Gateway evidence hashes this process returned for display, per operation.
         # Process memory only: a fresh process has rendered nothing.
         self._rendered_gateway_evidence: dict[str, set[str]] = {}
+        self.session_key = None
     # pylint: enable=duplicate-code
 
     def note_gateway_rendered(self, operation_id: str, evidence_hash: str) -> str:
@@ -192,6 +194,12 @@ class DirectState:
     def identity(self) -> dict[str, Any] | None:
         return copy.deepcopy(self._load().get("identity"))
 
+    def device(self, owner, portal):
+        return lookup(self._load(), owner, portal)
+
+    def empty_notices(self):
+        return self._empty()["notices"]
+
     def set_identity(self, record: dict[str, Any]) -> None:
         with self.change() as value:
             if value["identity"] != record:
@@ -212,9 +220,18 @@ class DirectState:
     def notice_state(self) -> dict[str, Any]:
         return copy.deepcopy(self._load()["notices"])
 
-    def known_publications(self) -> list[dict[str, Any]]:
+    def notice_snapshot(self, owner):
+        value = self._load()
+        record = value["identity"] or {}
+        expected = {**record.get("owner", {}), "installation_id": record.get("installation_id")}
+        if owner != expected or record.get("state") != "active":
+            raise WisdomAuthError("Collective Wisdom notice owner changed")
+        return copy.deepcopy(record), copy.deepcopy(value["notices"])
+
+    def known_publications(self, owner=None) -> list[dict[str, Any]]:
         """Read bounded owner-local publication facts, not notification attempts."""
-        return list(copy.deepcopy(self._load()["notices"]["known_publications"]).values())
+        notices = self.notice_state() if owner is None else self.notice_snapshot(owner)[1]
+        return list(notices["known_publications"].values())
 
     @staticmethod
     def _apply_publications(
@@ -271,10 +288,23 @@ class DirectState:
         with self.change() as value:
             if receipt in value["setup_reviews"]:
                 raise WisdomConflict("Setup review already exists")
-            value["setup_reviews"][receipt] = copy.deepcopy(record)
+            value["setup_reviews"][receipt] = self._stamp(record)
+
+    def _stamp(self, record):
+        result = copy.deepcopy(record)
+        if self.session_key:
+            result["session_key"] = self.session_key
+        return result
+
+    def _check_login(self, record):
+        if record and record.get("session_key") != self.session_key:
+            raise WisdomAuthError("Collective Wisdom login changed; review again")
 
     def setup_review(self, receipt: str) -> dict[str, Any] | None:
-        return copy.deepcopy(self._load()["setup_reviews"].get(receipt))
+        row = self._load()["setup_reviews"].get(receipt)
+        if row and not row.get("operation_id"):
+            self._check_login(row)
+        return copy.deepcopy(row)
 
     def begin_setup(self, receipt: str, operation: dict[str, Any]) -> str:
         with self.change() as value:
@@ -385,6 +415,18 @@ class DirectState:
             for row in self._load()["drafts"].values()
         )
 
+    def pending_share(self, owner, source, name):
+        """Find the owner's original operation, independent of the current file hashes."""
+        value = self._load()
+        for operation in value['publications'].values():
+            if operation['status'] == 'done' or operation['owner'] != owner:
+                continue
+            draft = value['drafts'].get(operation['local_draft_id'])
+            if draft and draft.get('owner') == owner and (
+                    draft.get('source_path') == str(source) or draft.get('slug') == name):
+                return operation['id']
+        return None
+
     def prepared_draft(
         self, skill_id: str, source_hash: str, owner: dict[str, Any]
     ) -> dict[str, Any] | None:
@@ -460,12 +502,13 @@ class DirectState:
                 if existing.get("draft_id") == draft_id and existing.get("consumed_at") is None:
                     existing["consumed_at"] = _now()
             value["publication_reviews"][receipt] = {
-                **copy.deepcopy(record), "id": receipt, "consumed_at": None,
+                **self._stamp(record), "id": receipt, "consumed_at": None,
             }
         return receipt
 
     def publication_review(self, receipt: str) -> dict[str, Any] | None:
         row = self._load()["publication_reviews"].get(receipt)
+        self._check_login(row)
         return copy.deepcopy(row) if isinstance(row, dict) and row.get("consumed_at") is None else None
 
     def begin_publication(self, receipt: str, record: dict[str, Any]) -> str:
@@ -474,10 +517,15 @@ class DirectState:
             if not isinstance(review, dict) or review.get("consumed_at") is not None:
                 raise WisdomConflict("Publication review receipt is missing or already used")
             for row in value["publications"].values():
-                if row.get("local_draft_id") == record["local_draft_id"] and row.get(
-                    "status"
-                ) != "done":
-                    raise WisdomConflict("A publication operation already owns this draft")
+                if row.get('status') == 'done':
+                    continue
+                if row.get('local_draft_id') == record['local_draft_id']:
+                    raise WisdomConflict('A publication operation already owns this draft')
+                if (row.get('owner') == record['owner'] and
+                        (row.get('skill_id') == record['skill_id'] or
+                         row.get('request', {}).get('slug') == record['request']['slug'])):
+                    raise WisdomConflict('Check the earlier share: hermes wisdom publication status '
+                                         + row['id'])
             operation_id = uuid.uuid4().hex
             now = _now()
             value["publications"][operation_id] = {
@@ -647,6 +695,39 @@ class EnrollmentService:
         self.account.credentials(scope="wisdom:install")
         return self._owner()
 
+    def record(self):
+        """Current account's device only. Never infer ownership from skill files."""
+        self.account.credentials(scope="wisdom:read")
+        record = self.state.device(self._owner(), getattr(self.account, "portal_base_url", None))
+        self.account.credentials(scope="wisdom:read")
+        return record
+
+    def ensure(self, installed, *, register, may_apply=None, accepted_at=None):
+        """Serialize concurrent intent, not ordinary reads or the aggregate lock."""
+        scope = "wisdom:install" if register else "wisdom:publish"
+        owner = self._owner()
+
+        def check():
+            _current(may_apply)
+            self.account.credentials(scope=scope)
+            if self._owner() != owner:
+                raise WisdomAuthError("Collective Wisdom device owner changed")
+            _current(may_apply)
+
+        check()
+        with managed_operation_guard(self.state.root, "\0wisdom-device", wait=True):
+            check()
+            record = reserve(self.state, installed, owner, register=register,
+                             portal=getattr(self.account, "portal_base_url", None),
+                             accepted_at=accepted_at)
+            if register and record["state"] != "active":
+                self._register(record, may_apply, rotate=False)
+            check()
+            result = self.owner(active=register)
+            if result != {**owner, "installation_id": record["installation_id"]}:
+                raise WisdomConflict("Collective Wisdom device changed")
+            return result
+
     def _previous(self, owner: dict[str, str]) -> tuple[dict[str, Any] | None, bool]:
         previous = self.state.identity()
         same_owner = bool(previous and previous.get("owner") == owner)
@@ -690,6 +771,13 @@ class EnrollmentService:
             ),
         }
         self.state.set_identity(record)
+        self._register(record, may_apply, rotate=True)
+        result = self.status()
+        result["disclosure"] = WISDOM_DISCLOSURE
+        return result
+
+    def _register(self, record, may_apply, *, rotate):
+        attempt_id, owner = record["attempt_id"], record["owner"]
         _current(may_apply)
         capability = _model_dict(self.client.capability(), "capability response")
         features = capability.get("features")
@@ -700,13 +788,14 @@ class EnrollmentService:
         _current(may_apply)
         self._assert_owner(owner)
         self.state.compare_identity(attempt_id, record)
+        _current(may_apply)
         try:
             registered = _model_dict(
                 self.client.register_identity(record["installation_id"]),
                 "installation identity response",
             )
         except WisdomConflict as exc:
-            if exc.code != "identity_conflict" or record.get("conflict_rotated"):
+            if not rotate or exc.code != "identity_conflict" or record.get("conflict_rotated"):
                 raise
             _current(may_apply)
             record = {**record, "installation_id": "hwi_" + uuid.uuid4().hex,
@@ -728,9 +817,6 @@ class EnrollmentService:
         active = {**record, "state": "active", "capabilities": {"features": features},
                   "activated_at": _now()}
         self.state.compare_identity(attempt_id, active)
-        result = self.status()
-        result["disclosure"] = WISDOM_DISCLOSURE
-        return result
 
     def status(self) -> dict[str, Any]:
         """Read local state only; unconfigured status never reads credentials."""
@@ -745,13 +831,14 @@ class EnrollmentService:
             owner = self._owner()
         except Exception:  # pylint: disable=broad-exception-caught
             owner = None
-        matches = owner == record.get("owner")
-        configured = bool(matches and record.get("state") == "active")
-        reason = None if configured else (
-            "authentication_unavailable" if owner is None else
-            "owner_changed" if not matches else "registration_incomplete"
-        )
-        shown_owner = owner or {}
+        if owner is None:
+            return {"configured": False, "state": "unavailable", "reason": "authentication_unavailable"}
+        record = self.state.device(owner, getattr(self.account, "portal_base_url", None))
+        if record is None:
+            return {"configured": False, "state": "unavailable", "reason": "owner_changed"}
+        configured = record.get("state") == "active"
+        reason = None if configured else "registration_incomplete"
+        shown_owner = owner
         return {
             "configured": configured,
             "state": record.get("state"),
@@ -769,14 +856,14 @@ class EnrollmentService:
         status = self.status()
         if status["configured"] is not True:
             raise WisdomConflict(
-                "Collective Wisdom is not set up for this profile; run setup first",
+                "No active installation for this account",
                 code=str(status.get("reason") or "setup_required"),
             )
 
-    def owner(self) -> dict[str, str]:
-        self.require_setup()
-        record = self.state.identity()
-        assert record is not None
+    def owner(self, *, active=True) -> dict[str, str]:
+        record = self.record()
+        if not record or (active and record["state"] != "active"):
+            raise WisdomConflict("Collective Wisdom device is unavailable", code="not_configured")
         return {**record["owner"], "installation_id": str(record["installation_id"])}
 
 
@@ -2240,14 +2327,8 @@ class PublicationService:  # pylint: disable=too-many-public-methods
         """Fence repeated one-shot calls behind any unfinished source operation."""
         owner = self._owner()
         source = self.reviewer.source(skill_name)
-        for item in self.state.pending_direct_operations(owner):
-            if item["kind"] != "publication":
-                continue
-            operation = self._operation(item["operation_id"])
-            draft = self.state.draft(operation["local_draft_id"])
-            if draft and draft.get("source_path") == str(source):
-                return self.status(operation["id"])
-        return None
+        operation_id = self.state.pending_share(owner, source, skill_name)
+        return self.status(operation_id) if operation_id else None
 
     def enroll(
         self, skill_name: str, *, may_apply: Callable[[], bool] | None = None,
