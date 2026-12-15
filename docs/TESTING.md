@@ -6,7 +6,12 @@ The target is an external plugin on unmodified Hermes Agent, with Desktop
 management pages using authenticated plugin REST and explicit native messaging
 workflows. Dashboard/full six-surface parity and manual/live acceptance are
 deferred. Retired SQLite/queue-era test counts do not validate this replacement.
-Keep dated execution logs outside this requirements document.
+Keep dated execution logs outside this requirements document. The dated
+receipts for the 0.1.0rc1 candidate (full serialized pytest, pylint, renderer
+tests, build, complexity against main, and the bed live check) live in the
+release evidence packet kept with the release preparation, not in this
+repository. Unit coverage on main is not an installed-client acceptance run, and
+the Telegram live suggestion cells remain deferred, not passed.
 
 Distinguish local fixture automation, actual-host dispatch (possibly with mocked
 business services), real-service acceptance in disposable organizations, and
@@ -145,6 +150,11 @@ disposable profiles and an inert skill; never reset existing user state as a tes
 7. In installed Desktop, exercise catalog/installed/activity/contribution pages,
    native confirmations, OAuth remotes without sockets, keyboard/focus behavior,
    dialog labels, long text, themes and scrolling. Record visual evidence.
+
+8. In a private Telegram chat, exercise the automatic suggestion card: live
+   delivery, the card itself, no extra model turn, the daily budget and
+   cancellation. These cells are deferred for 0.1.0rc1. The accepted Desktop
+   journey does not establish Slack or Telegram parity.
 
 Mocks and credential-free Electron layout smokes do not establish deployed
 workflow success. Report unavailable clients/services explicitly.

@@ -3,6 +3,6 @@
   "label": "Collective Wisdom",
   "description": "Browse and manage owner-bound team skills from Hermes Desktop.",
   "icon": "Library",
-  "version": "0.1.0.dev0",
+  "version": "0.1.0rc1",
   "api": "plugin_api.py"
 }

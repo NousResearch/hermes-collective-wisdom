@@ -1,6 +1,6 @@
 [project]
 name = "hermes-collective-wisdom"
-version = "0.1.0.dev0"
+version = "0.1.0rc1"
 description = "External Hermes Collective Wisdom plugin, under development."
 readme = "README.md"
 license = "MIT"
