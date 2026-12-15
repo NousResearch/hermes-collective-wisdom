@@ -107,7 +107,7 @@ def bind_offer(service, store, row, owner):
 
 def live(store, row):
     """A declined or expired prompt cannot start or finish preparation."""
-    return row.get('expires_at', 0) > store.clock() and not store.suppressed(row['skill'])
+    return row.get('expires_at', 0) > store.clock() and store.allows(row)
 
 
 def connection_card(service, store, row):

@@ -428,8 +428,8 @@ def _validated_snapshot(  # pylint: disable=too-many-arguments,too-many-locals,t
         access_token=token,
         # Current Portal refresh preserves sid. Legacy projections without it
         # still support same-principal bearer rotation; never retain a token hash.
-        session_key=(hashlib.sha256(f"{portal_base_url}\0{claims['sid']}".encode()).hexdigest()
-                     if "sid" in claims else ""),
+        session_key=hashlib.sha256(
+            f"{portal_base_url}\0{claims.get('sid', '')}".encode()).hexdigest(),
     )
 
 

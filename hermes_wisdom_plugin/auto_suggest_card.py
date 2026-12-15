@@ -136,17 +136,14 @@ def native_offer(store, record, service, *, state='presented'):
         retire(store, row)
         return None
     if 'skill_id' in plan:
-        key, revision = plan['skill_id'], str(plan['version'])
-        if (row.get('kind') != 'install' or row.get('skill_id') != key
+        if (row.get('kind') != 'install' or row.get('skill_id') != plan['skill_id']
                 or row.get('version') != plan['version']
                 or not suggestions_allowed(service, 'install_suggest')):
             return None
     else:
-        key, revision = plan['skill_name'], plan['content_hash']
-        if row.get('content_hash') != revision or not suggestions_allowed(service):
+        if row.get('content_hash') != plan['content_hash'] or not suggestions_allowed(service):
             return None
-    seen = store.snapshot()['seen'].get(key, {}).get(revision, {})
-    return row if not store.suppressed(key) and seen.get('outcome') != 'dismissed' else None
+    return row if store.allows(row, reserved=True) else None
 
 
 def confirm_offer(store, row, **fields):
@@ -304,7 +301,7 @@ DESKTOP_CHOICES = {SHARE: "share", DISMISS: "dismiss", NEVER: "never"}
 
 def _desktop_open(store: SuggestionStore, row: dict[str, Any]) -> bool:
     return (row.get("state") == "presented" and row.get("expires_at", 0) > store.clock()
-            and not store.suppressed(str(row.get("skill") or "")))
+            and store.allows(row))
 
 
 def _desktop_record(store: SuggestionStore, row: dict[str, Any]) -> dict[str, Any]:
