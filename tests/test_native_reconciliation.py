@@ -51,6 +51,7 @@ def _direct_share_card(tmp_path, monkeypatch):
     monkeypatch.setattr(service, "_installation_owner", lambda: dict(owner))
     monkeypatch.setattr(service, "check_owner", lambda: None)
     monkeypatch.setattr(service, "native_owner", lambda: dict(owner))
+    monkeypatch.setattr(service, "binding", lambda: dict(owner))
     monkeypatch.setattr(service, "native_team_name", lambda: "Incident Response")
     controller = _controller(tmp_path)
     caller = _native_invocation()

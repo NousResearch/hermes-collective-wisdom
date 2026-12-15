@@ -1,4 +1,4 @@
-"""Explicit in-card enrollment recovery using the real enrollment state machine."""
+"""Lazy device recovery and in-place review cancellation with real device state."""
 # pylint: disable=missing-function-docstring,protected-access
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -8,7 +8,8 @@ from typing import cast
 import pytest
 from installed_test_support import JsonState
 from test_account import NOW, Reader, snapshot
-from test_desktop_share_card import SESSION, _pending
+from test_auto_suggest_card import SHARE, _suggestion
+from test_install_suggest_cards import INSTALL, _InstallService, _native_card
 from test_direct_services import Client, Identity
 
 from hermes_wisdom_plugin import runtime
@@ -33,7 +34,21 @@ def _service(tmp_path, monkeypatch, profile_name="work"):
     service.client = client
     service._direct_state = state
     service._enrollment = EnrollmentService(state, service.account, client)
+    monkeypatch.setattr(service, 'share_candidate', lambda _: {'content_hash': 'sha-1'})
+    monkeypatch.setattr(service, 'skill_detail', _InstallService().skill_detail)
+
+    def install_plan(reference, **kwargs):
+        service.ensure_installation(may_apply=kwargs['may_apply'])
+        return _InstallService().install_plan(reference)
+
+    monkeypatch.setattr(service, 'install_plan', install_plan)
     return service, client, state
+
+
+def _offer(ui, skill='incident'):
+    route, suggestion = _suggestion(ui)
+    suggestion['skill'] = skill
+    return ui.runtime.present_auto_suggest(route, 'session-1', suggestion)['review_id']
 
 
 def _invalidate_owner(service, monkeypatch, change, tmp_path):
@@ -50,10 +65,7 @@ def _invalidate_owner(service, monkeypatch, change, tmp_path):
 def test_lost_registration_ack_requires_explicit_retry_of_same_identity(tmp_path, monkeypatch):
     service, client, state = _service(tmp_path, monkeypatch)
     workflow = DesktopWorkflowApi()
-    _pending(service)
     view = workflow.open_view(service)["view_id"]
-    assert workflow.answer_suggestion(service, view, "sugg-0001", SESSION,
-                                      choice="share")["state"] == "enrollment_required"
     assert state.identity() is None and not client.calls
     registered = set()
     attempts = []
@@ -67,11 +79,11 @@ def test_lost_registration_ack_requires_explicit_retry_of_same_identity(tmp_path
 
     monkeypatch.setattr(client, "register_identity", register)
     with pytest.raises(TimeoutError):
-        workflow.enroll(service, view, accepted=True)
+        workflow.install_review(service, view, 'skill-1@v2')
     reserved = state.identity()["installation_id"]
     assert state.identity()["state"] == "registering" and attempts == [reserved]
-    assert workflow.enroll(service, view, accepted=True)["configured"] is True
-    assert workflow.enroll(service, view, accepted=True)["configured"] is True
+    assert workflow.install_review(service, view, 'skill-1@v2')['receipt']
+    assert workflow.install_review(service, view, 'skill-1@v2')['receipt']
     assert attempts == [reserved, reserved] and registered == {reserved}
     assert state.identity()["installation_id"] == reserved
     assert not state.read()["drafts"] and not state.read()["publications"]
@@ -91,40 +103,36 @@ def test_concurrent_enrollment_acceptance_avoids_a_second_registration(tmp_path,
     monkeypatch.setattr(client, "register_identity", register)
     workflow = DesktopWorkflowApi()
     view = workflow.open_view(service)["view_id"]
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        first = pool.submit(workflow.enroll, service, view, accepted=True)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(workflow.install_review, service, view, 'skill-1@v2')
         assert entered.wait(5)
         try:
-            with pytest.raises(ValueError):
-                workflow.enroll(service, view, accepted=True)
+            second = pool.submit(workflow.install_review, service, view, 'skill-1@v2')
         finally:
             release.set()
-        assert first.result()["configured"] is True
+        assert first.result()['receipt'] == second.result()['receipt']
     assert attempts == [state.identity()["installation_id"]]
 
 
 @pytest.mark.parametrize("change", [
     "account", "org", "revoked", "signed_out", "profile", "closed_view"])
-def test_disclosure_acceptance_rechecks_real_account_before_registration(
+def test_install_review_rechecks_real_account_before_registration(
         tmp_path, monkeypatch, change):
     service, client, state = _service(tmp_path, monkeypatch)
     workflow = DesktopWorkflowApi()
-    _pending(service)
     view = workflow.open_view(service)["view_id"]
-    assert workflow.answer_suggestion(service, view, "sugg-0001", SESSION,
-                                     choice="share")["state"] == "enrollment_required"
     if change == "closed_view":
         workflow.close_view(service, view)
     else:
         _invalidate_owner(service, monkeypatch, change, tmp_path)
     with pytest.raises(WisdomAuthError):
-        workflow.enroll(service, view, accepted=True)
+        workflow.install_review(service, view, 'skill-1@v2')
     assert state.identity() is None and not client.calls
     assert not state.read()["drafts"] and not state.read()["publications"]
 
 
 @pytest.mark.parametrize("surface_name", ["slack", "telegram"])
-def test_native_lost_ack_retains_disclosure_until_explicit_retry(
+def test_native_lost_ack_retains_install_offer_until_explicit_retry(
         tmp_path, monkeypatch, surface_name):
     import asyncio  # pylint: disable=import-outside-toplevel
     from restoration_support import SlackHarness, TelegramHarness  # pylint: disable=import-outside-toplevel
@@ -148,19 +156,18 @@ def test_native_lost_ack_retains_disclosure_until_explicit_retry(
         monkeypatch.setattr(client, "register_identity", register)
         monkeypatch.setattr(service, "suggest", lambda name: prepared.append(name) or {
             "draft_id": "local:d1", "editorial_status": "incomplete"})
-        identity = ui.runtime.begin_suggest(ui.caller, "incident")["review_id"]
-        await ui.flush()
-        assert ui.record(identity)["operation"] == "enrollment" and not attempts
-        await ui.click(identity, "enrollment.accept.v1")
+        identity = await _native_card(ui)
+        assert ui.record(identity)["operation"] == "install_suggest" and not attempts
+        await ui.click(identity, INSTALL)
         reserved_identity = state.identity()
         assert reserved_identity is not None
         reserved = reserved_identity["installation_id"]
         assert attempts == [reserved] and not prepared
-        assert ui.record(identity)["operation"] == "enrollment"
+        assert ui.record(identity)["operation"] == "install_suggest"
         assert ui.record(identity)["state"] == "pending"
-        await ui.click(identity, "enrollment.accept.v1")
+        await ui.click(identity, INSTALL)
         assert attempts == [reserved, reserved]
-        assert prepared == ["incident"] and ui.record(identity)["operation"] == "suggest"
+        assert not prepared and ui.record(identity)["operation"] == "install"
         await ui.click(identity, "cancel")
         assert not state.read()["publications"]
         ui.runtime.close()
@@ -180,11 +187,10 @@ def test_native_disclosure_rechecks_owner_before_registration(
         monkeypatch.setattr(service, "close", lambda: None)
         surface = SlackHarness if surface_name == "slack" else TelegramHarness
         ui = surface(tmp_path, service)
-        identity = ui.runtime.begin_suggest(ui.caller, "incident")["review_id"]
-        await ui.flush()
-        assert ui.record(identity)["operation"] == "enrollment"
+        identity = await _native_card(ui)
+        assert ui.record(identity)["operation"] == "install_suggest"
         _invalidate_owner(service, monkeypatch, change, tmp_path)
-        await ui.click(identity, "enrollment.accept.v1")
+        await ui.click(identity, INSTALL)
         assert state.identity() is None and not client.calls
         assert not state.read()["drafts"] and not state.read()["publications"]
         ui.runtime.close()
@@ -199,9 +205,13 @@ def _native_disclosure(tmp_path, monkeypatch, surface_name, prepare):
     service, client, state = _service(tmp_path, monkeypatch, "default")
     monkeypatch.setattr(service, "close", lambda: None)
     monkeypatch.setattr(service, "share_status", lambda _name: None)
-    monkeypatch.setattr(service, "suggest", prepare)
+    def reserve(name, *, may_apply=None):
+        service.ensure_publication(may_apply=may_apply)
+        return prepare(name)
+
+    monkeypatch.setattr(service, "suggest", reserve)
     ui = (SlackHarness if surface_name == "slack" else TelegramHarness)(tmp_path, service)
-    identity = ui.runtime.begin_suggest(ui.caller, "incident")["review_id"]
+    identity = _offer(ui)
     return ui, identity, service, client, state
 
 
@@ -214,7 +224,8 @@ def _lose_route(ui):
 def _assert_disclosure_intact(ui, identity, edits):
     assert len(ui.edits) == edits, "obsolete route rendered " + repr(ui.edits[edits:])
     record = ui.record(identity)
-    assert (record["operation"], record["state"]) == ("enrollment", "pending"), repr(record)
+    assert record['operation'] in {'auto_suggest', 'install_suggest', 'enrollment'}
+    assert record['state'] == 'pending', repr(record)
 
 
 @pytest.mark.parametrize("surface_name", ["slack", "telegram"])
@@ -234,10 +245,10 @@ def test_native_preparation_authority_reaches_real_draft_commit(
         monkeypatch.setattr(service, "close", lambda: None)
         monkeypatch.setattr(service, "share_status", lambda _name: None)
         reviewer = ContributionReviewer(state, Host(tmp_path / "skills"),
-                                        service._installation_owner)
+                                        service._publication_owner)
         monkeypatch.setattr(service, "_contribution_reviewer", lambda: reviewer)
         ui = (SlackHarness if surface_name == "slack" else TelegramHarness)(tmp_path, service)
-        identity = ui.runtime.begin_suggest(ui.caller, "reviewed-skill")["review_id"]
+        identity = _offer(ui, 'reviewed-skill')
         await ui.flush()
         disclosure = ui.record(identity)
         edits, posts = len(ui.edits), len(ui.posts)
@@ -251,7 +262,7 @@ def test_native_preparation_authority_reaches_real_draft_commit(
             return result
 
         monkeypatch.setattr(contribution_review, "prepare_package", package_then_pause)
-        click = asyncio.create_task(ui.click(identity, "enrollment.accept.v1"))
+        click = asyncio.create_task(ui.click(identity, SHARE))
         try:
             assert await asyncio.to_thread(entered.wait, 5)
             if cancelled:
@@ -270,8 +281,8 @@ def test_native_preparation_authority_reaches_real_draft_commit(
             await asyncio.sleep(0.02)
         assert not state.read()["drafts"], "retired callback committed a private draft"
         assert not state.read()["publications"]
-        assert state.identity()["state"] == "active"
-        assert len([call for call in client.calls if call[0] == "register"]) == 1
+        assert state.identity()["state"] == "reserved"
+        assert not client.calls
         assert ui.record(identity) == disclosure
         assert (len(ui.edits), len(ui.posts)) == (edits, posts)
         ui.runtime.close()
@@ -297,11 +308,10 @@ def test_native_continuation_refuses_route_lost_during_preparation(
             tmp_path, monkeypatch, surface_name, prepare)
         await ui.flush()
         edits = len(ui.edits)
-        await ui.click(identity, "enrollment.accept.v1")
+        await ui.click(identity, SHARE)
         assert prepared == ["incident"]
-        assert [call for call in client.calls if call[0] == "register"] == [
-            ("register", state.identity()["installation_id"])]
-        assert state.identity()["state"] == "active"
+        assert not client.calls
+        assert state.identity()["state"] == "reserved"
         _assert_disclosure_intact(ui, identity, edits)
         assert not ui.runtime.reviews.state.pending(service.native_owner()), (
             "the prepared twin is retired, not left pending")
@@ -331,7 +341,7 @@ def test_native_continuation_cancelled_during_preparation_never_renders(
             tmp_path, monkeypatch, surface_name, prepare)
         await ui.flush()
         edits = len(ui.edits)
-        click = asyncio.create_task(ui.click(identity, "enrollment.accept.v1"))
+        click = asyncio.create_task(ui.click(identity, SHARE))
         assert await asyncio.to_thread(entered.wait, 5)
         click.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -342,8 +352,8 @@ def test_native_continuation_cancelled_during_preparation_never_renders(
                 break
             await asyncio.sleep(0.02)
         assert prepared == ["incident"]
-        assert len([call for call in client.calls if call[0] == "register"]) == 1
-        assert state.identity()["state"] == "active"
+        assert not client.calls
+        assert state.identity()["state"] == "reserved"
         _assert_disclosure_intact(ui, identity, edits)
         assert not state.read()["publications"]
         ui.runtime.close()
@@ -381,9 +391,9 @@ def test_native_continuation_re_owned_after_preparation_retires_twin(
         await ui.flush()
         disclosure = ui.record(identity)
         edits, posts = len(ui.edits), len(ui.posts)
-        await ui.click(identity, "enrollment.accept.v1")
-        assert len([call for call in client.calls if call[0] == "register"]) == 1
-        assert state.identity()["state"] == "active"
+        await ui.click(identity, SHARE)
+        assert not client.calls
+        assert state.identity()["state"] == "reserved"
         assert (len(ui.edits), len(ui.posts)) == (edits, posts), (
             ui.edits[edits:], ui.posts[posts:])
         assert ui.record(identity) == disclosure, repr(ui.record(identity))
@@ -410,13 +420,13 @@ def test_native_continuation_retry_after_sign_in_again_lists_one_review(
         await ui.flush()
         reader = cast(Reader, service.account._read_snapshot)
         signed_in = reader.value
-        await ui.click(identity, "enrollment.accept.v1")
+        await ui.click(identity, SHARE)
         _assert_disclosure_intact(ui, identity, len(ui.edits))
         reader.value = signed_in
         del ui.runtime.reviews.request_suggest  # the plain controller method again
-        await ui.click(identity, "enrollment.accept.v1")
+        await ui.click(identity, SHARE)
         assert ui.record(identity)["operation"] == "suggest", repr(ui.record(identity))
-        assert len([call for call in client.calls if call[0] == "register"]) == 1
+        assert not client.calls
         listed = ui.runtime.reviews.pending(service.native_owner(), invocation=ui.caller)
         assert [(row["id"], bool(row["message_id"])) for row in listed] == [(identity, True)], [
             (row["id"], row["operation"], row["state"], row["message_id"]) for row in listed]
@@ -438,6 +448,7 @@ def test_native_acceptance_refuses_lost_route_with_unchanged_account(
         ui, identity, service, client, state = _native_disclosure(
             tmp_path, monkeypatch, surface_name, prepared.append)
         await ui.flush()
+        identity = await _native_card(ui)
         if timing == "before_registration":
             read_binding = service.binding
 
@@ -454,7 +465,7 @@ def test_native_acceptance_refuses_lost_route_with_unchanged_account(
 
             monkeypatch.setattr(client, "register_identity", register)
         edits = len(ui.edits)
-        await ui.click(identity, "enrollment.accept.v1")
+        await ui.click(identity, INSTALL)
         registered = [call for call in client.calls if call[0] == "register"]
         if timing == "before_registration":
             assert state.identity() is None and not registered
@@ -482,11 +493,11 @@ def test_native_acceptance_refuses_obsolete_disclosure_version(
             tmp_path, monkeypatch, surface_name, prepared.append)
         await ui.flush()
         record = ui.record(identity)
-        assert record["plan"]["disclosure_version"] == "wisdom-desktop-v1"
-        obsolete = {**record, "plan": {**record["plan"], "disclosure_version": "wisdom-desktop-v0"}}
+        obsolete = {**record, 'operation': 'enrollment',
+                    'plan': {**record['plan'], 'disclosure_version': 'wisdom-desktop-v1'}}
         assert ui.runtime.reviews.state.compare_replace(record, obsolete)
         edits = len(ui.edits)
-        await ui.click(identity, "enrollment.accept.v1")
+        await ui.click(identity, 'enrollment.accept.v1')
         assert state.identity() is None and not client.calls and not prepared
         _assert_disclosure_intact(ui, identity, edits)
         assert not state.read()["drafts"] and not state.read()["publications"]
@@ -528,14 +539,17 @@ def test_same_owner_enrollment_keeps_other_offers_answerable(tmp_path, monkeypat
     """Two distinct pre-enrollment offers; enrolling through one leaves the other usable."""
     import asyncio  # pylint: disable=import-outside-toplevel
     from restoration_support import SlackHarness, TelegramHarness  # pylint: disable=import-outside-toplevel
-    from test_auto_suggest_card import DISMISS, SHARE, _suggestion  # pylint: disable=import-outside-toplevel
+    from test_auto_suggest_card import DISMISS  # pylint: disable=import-outside-toplevel
 
     async def scenario():
         service, client, state = _service(tmp_path, monkeypatch, "default")
         monkeypatch.setattr(service, "close", lambda: None)
         monkeypatch.setattr(service, "share_status", lambda _name: None)
-        monkeypatch.setattr(service, "suggest", lambda _name: {
-            "draft_id": "local:d1", "editorial_status": "incomplete"})
+        def reserve(_name, *, may_apply=None):
+            service.ensure_publication(may_apply=may_apply)
+            return {"draft_id": "local:d1", "editorial_status": "incomplete"}
+
+        monkeypatch.setattr(service, "suggest", reserve)
         ui = (SlackHarness if surface_name == "slack" else TelegramHarness)(tmp_path, service)
         cards = []
         for index in ("1", "2"):
@@ -549,8 +563,7 @@ def test_same_owner_enrollment_keeps_other_offers_answerable(tmp_path, monkeypat
         first, second = cards[0], cards[1]
         assert "installation_id" not in ui.record(second)["owner"]
         await ui.click(first, SHARE)
-        await ui.click(first, "enrollment.accept.v1")
-        assert state.identity()["state"] == "active" and len(client.calls) == 2
+        assert state.identity()["state"] == "reserved" and not client.calls
         assert ui.record(first)["operation"] == "suggest"
         await ui.click(second, DISMISS)
         assert ui.record(second)["state"] == "completed", repr(ui.record(second))

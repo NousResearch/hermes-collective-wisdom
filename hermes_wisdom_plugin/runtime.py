@@ -21,7 +21,8 @@ from uuid import uuid4
 
 from .account import HermesAccountAdapter
 from .client import AgentLedPolicyResponse, WisdomClient
-from .commands import PRIVATE_LOCAL_COMMANDS, read_unavailable
+from .access import UNAVAILABLE as _UNAVAILABLE, local_owner, message as access_message
+from .commands import PRIVATE_LOCAL_COMMANDS, command_access, read_unavailable
 from .errors import (
     WisdomAuthError, WisdomConflict, WisdomError, WisdomUnavailable, WisdomValidationError,
     describe_exception, redacted_message,
@@ -55,7 +56,7 @@ def _listing_cache_key(owner: dict[str, Any], profile: tuple[str, Path]) -> tupl
         profile[0], str(profile[1]),
     )
 
-_UNAVAILABLE = "Collective Wisdom is unavailable. Complete setup in your terminal."
+
 _REVIEW_UNAVAILABLE = "Couldn't open Collective Wisdom right now. Please try again."
 _INSTALL_UNCERTAIN = (
     "Couldn't confirm the installation. Check installed skills before trying again."
@@ -1844,7 +1845,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         self.check_owner()
         if self._local_identity() is None:
             raise WisdomValidationError(
-                "Run hermes wisdom setup in your terminal first",
+                "No active installation for this account",
                 code="setup_required",
             )
         self._open().require_setup()
@@ -2055,11 +2056,9 @@ class CommandRuntime:  # pylint: disable=too-many-instance-attributes
             from .commands import run_slash  # pylint: disable=import-outside-toplevel
             # Dormant reviews (settings, suggestions, recommendations) never open.
             return run_slash(parsed, object())
-        if (not (invocation is not None and command in {"share", "suggest"})
-                and self._setup_prompt_needed(command)):
-            from .commands import SETUP_PROMPT  # pylint: disable=import-outside-toplevel
-            # Other commands retain the local-only setup handoff.
-            return SETUP_PROMPT
+        access_reply = self._access_reply(command, args, invocation)
+        if access_reply is not None:
+            return access_reply
         if command in PRIVATE_LOCAL_COMMANDS:
             return self._slash_private_ranking(command, args, invocation, gateway_command)
         if invocation is not None:
@@ -2089,16 +2088,23 @@ class CommandRuntime:  # pylint: disable=too-many-instance-attributes
 
         return resolve()
 
-    def _setup_prompt_needed(self, command: str) -> bool:
-        """Check local enrollment only; no credentials, request or review state."""
-        from .commands import setup_prompt_needed  # pylint: disable=import-outside-toplevel
-
+    def _access_reply(self, command, args, invocation):
+        """Explain Portal access before starting private work."""
         try:
             service = self._service()
         except WisdomError:
-            return False
+            return _UNAVAILABLE
         try:
-            return setup_prompt_needed(command, service)
+            state = command_access(command, service)
+            if (state == 'signed_out' and invocation is not None and command == 'share'
+                    and len(args) == 1):
+                candidate = service.share_candidate(args[0])
+                if candidate and candidate.get('content_hash'):
+                    return _native_review_reply(self.native.begin_connect(
+                        invocation, args[0], candidate['content_hash'], local_owner(service)))
+            return access_message(state) or None
+        except (WisdomError, PermissionError):
+            return _UNAVAILABLE
         finally:
             self._close_service(service)
 
@@ -2171,15 +2177,16 @@ class CommandRuntime:  # pylint: disable=too-many-instance-attributes
             if command in CONTRIBUTION_COMMANDS:
                 return run_slash(parsed, object())
             service = self._service()
-            if command in {"help", "setup", "install", "installed", "uninstall"}:
+            if command in {"help", "setup", "status", "install", "installed", "uninstall"}:
                 return run_slash(parsed, service)
             binding = service.binding()
             task = asyncio.create_task(
                 asyncio.to_thread(self._run_worker, parsed, binding, cancel)
             )
             result = await asyncio.shield(task)
-            service.check_owner()
-            return result
+            return result if service.binding() == binding else _UNAVAILABLE
+        except WisdomAuthError as exc:
+            return access_message(exc.code)
         except WisdomUnavailable:
             return read_unavailable(parsed) or str(WisdomUnavailable())
         except Exception:  # pylint: disable=broad-exception-caught

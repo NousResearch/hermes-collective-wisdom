@@ -10,6 +10,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from .access import offer_owner
 from .auto_suggest import AutoSuggest, SuggestionStore, self_learning_interval
 from .card_delivery import CardPoster
 from .errors import WisdomError
@@ -80,13 +81,15 @@ def _install_pool(runtime: Any,
     return install_pool
 
 
-def _install_current(runtime: Any) -> Callable[[str, int], bool]:
+def _install_current(runtime: Any) -> Callable[..., bool]:
     """Reread one recommended row by Gateway skill id, owner-checked on both sides: still
     active, recommended at exactly ``version``, and ``not_installed`` here."""
-    def install_current(skill_id: str, version: int) -> bool:
+    def install_current(skill_id: str, version: int, expected=None) -> bool:
         service = runtime._service()  # pylint: disable=protected-access
         try:
             owner = service.binding()
+            if expected is not None and owner != expected:
+                return False
             detail = service.skill_detail(skill_id)
             if service.binding() != owner:
                 return False
@@ -117,9 +120,9 @@ def build(ctx: Any, runtime: Any, profile: tuple[str, Path],  # pylint: disable=
             return None
         service = runtime._service()  # pylint: disable=protected-access
         try:
-            owner = service.binding()
+            owner = offer_owner(service)
             found = service.share_candidate(name)
-            if service.binding() != owner:
+            if offer_owner(service) != owner:
                 return None
             return {**found, "owner": owner} if found is not None else None
         finally:

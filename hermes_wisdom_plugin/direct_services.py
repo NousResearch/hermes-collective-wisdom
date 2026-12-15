@@ -839,7 +839,7 @@ class EnrollmentService:
         status = self.status()
         if status["configured"] is not True:
             raise WisdomConflict(
-                "Collective Wisdom is not set up for this profile; run setup first",
+                "No active installation for this account",
                 code=str(status.get("reason") or "setup_required"),
             )
 

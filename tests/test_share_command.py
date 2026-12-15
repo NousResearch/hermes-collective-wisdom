@@ -30,6 +30,9 @@ class ShareCli:
     def binding(self):
         return dict(self.owner)
 
+    def access(self):
+        return {"state": "ready"}
+
     def share_status(self, skill):
         return self.publication.share_status(skill)
 

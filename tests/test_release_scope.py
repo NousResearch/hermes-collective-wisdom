@@ -357,6 +357,9 @@ def test_admitted_private_share_still_opens_the_owner_review(tmp_path, monkeypat
 
 
 class _DesktopService:
+    def access(self):
+        return {"state": "ready", "can_install": True}
+
     def status(self, include_operations=False):
         del include_operations
         return {"configured": True, "pending_operations": []}

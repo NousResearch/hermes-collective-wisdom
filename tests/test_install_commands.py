@@ -15,6 +15,9 @@ from hermes_wisdom_plugin.commands import build_parser, parse_slash, run_cli, ru
 class Service:
     """Minimal effect-recording command boundary."""
 
+    def access(self):
+        return {"state": "ready"}
+
     def __init__(self):
         self.calls = []
 

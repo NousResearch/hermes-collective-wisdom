@@ -31,17 +31,20 @@ class _NotEnrolled(WarningService):
             raise WisdomValidationError("Setup needed", code="setup_required")
         return owner()
 
-    def setup(self, *, accept_disclosure, may_apply):
-        assert accept_disclosure and may_apply()
+    def access(self):
+        return {'state': 'ready', 'can_publish': True}
+
+    def share_candidate(self, _):
+        return {'content_hash': 'sha-1'}
+
+    def suggest(self, name):
         self.enrolled = True
-        self.registrations += 1
-        assert may_apply()
-        return {"configured": True}
+        return super().suggest(name)
 
 
 @pytest.mark.parametrize("surface", [SlackHarness, TelegramHarness])
 @pytest.mark.parametrize("entry", ["suggestion", "slash"])
-def test_native_share_enrolls_in_place_then_keeps_exact_warning_review(tmp_path, surface, entry):
+def test_native_first_share_goes_directly_to_exact_warning_review(tmp_path, surface, entry):
     async def scenario():
         service = _NotEnrolled()
         ui = surface(tmp_path, service)
@@ -51,13 +54,9 @@ def test_native_share_enrolls_in_place_then_keeps_exact_warning_review(tmp_path,
             await ui.flush()
         else:
             await ui.click(identity, SHARE)
-        assert ui.record(identity)["operation"] == "enrollment"
-        assert "data" in ui.view(identity).to_text().lower()
-        assert _rendered_labels(ui, ui.edits[-1] if entry == "suggestion" else ui.posts[-1]) == [
-            "Accept and continue", "Cancel"]
+        assert 'Cancel' in _rendered_labels(
+            ui, ui.edits[-1] if entry == "suggestion" else ui.posts[-1])
         assert service.registrations == 0 and not service.applied
-        await ui.click(identity, "enrollment.accept.v1")
-        assert service.registrations == 1 and not service.applied
         assert ui.record(identity)["operation"] == "suggest"
         assert ui.view(identity).title == "⚠️ Review warnings"
         await ui.click(identity, "cancel")
@@ -72,9 +71,7 @@ def test_native_enrollment_cancel_does_not_create_identity(tmp_path, surface):
         service = _NotEnrolled()
         ui = surface(tmp_path, service)
         identity = await _card(ui)
-        await ui.click(identity, SHARE)
-        assert ui.record(identity)["operation"] == "enrollment"
-        await ui.click(identity, "cancel")
+        await ui.click(identity, DISMISS)
         assert not service.enrolled and not service.applied
         ui.runtime.close()
     asyncio.run(scenario())
@@ -115,7 +112,6 @@ def test_twin_retirement_write_failure_still_restores_disclosure(tmp_path, monke
         service = _NotEnrolled()
         ui = surface(tmp_path, service)
         identity = await _card(ui)
-        await ui.click(identity, SHARE)
         disclosure = ui.record(identity)
         suggest = service.suggest
         store = ui.runtime.reviews.state
@@ -136,7 +132,7 @@ def test_twin_retirement_write_failure_still_restores_disclosure(tmp_path, monke
         monkeypatch.setattr(service, "suggest", prepare)
         monkeypatch.setattr(store, "compare_replace", faulty)
         edits = len(ui.edits)
-        await ui.click(identity, "enrollment.accept.v1")
+        await ui.click(identity, SHARE)
         assert len(failed) == 1
         assert ui.record(identity) == disclosure
         assert len(ui.edits) == edits and not service.applied
@@ -152,7 +148,6 @@ def test_enrollment_continuation_rechecks_authority_after_preparation(tmp_path, 
         service = _NotEnrolled()
         ui = surface(tmp_path, service)
         identity = await _card(ui)
-        await ui.click(identity, SHARE)
         original = service.suggest
         authority = [True]
 
@@ -166,9 +161,9 @@ def test_enrollment_continuation_rechecks_authority_after_preparation(tmp_path, 
         caller = replace(ui.caller, message_id=before["message_id"])
         try:
             with pytest.raises(WisdomAuthError):
-                ui.runtime.reviews.act(identity, "enrollment.accept.v1", service, caller,
+                ui.runtime.reviews.act(identity, SHARE, service, caller,
                                        authority=lambda: authority[0])
-            assert service.registrations == 1 and not service.applied
+            assert service.registrations == 0 and not service.applied
             assert ui.record(identity) == before, "the disclosure card is restored as it was"
             assert not ui.runtime.reviews.state.pending(service.native_owner()), (
                 "the prepared twin is retired, not left pending")

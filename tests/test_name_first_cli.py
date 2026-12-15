@@ -19,6 +19,9 @@ def args(*words):
 
 
 class NamedService:
+    def access(self):
+        return {"state": "ready"}
+
     def __init__(self):
         self.calls = []
 

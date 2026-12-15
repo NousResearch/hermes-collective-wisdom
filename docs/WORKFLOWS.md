@@ -3,25 +3,24 @@
 Start with the [README](../README.md). This reference describes current plugin-only
 behavior. Local tests do not prove deployed-service or live connector acceptance.
 
-## Enrollment and ownership
+## Sign-in and ownership
 
-`hermes wisdom setup` accepts the current disclosure and creates an owner-bound
-installation through the Gateway. The plugin stores only the returned identity and
-small local domain records in the host-provided PluginState namespace. Every protected
-operation rechecks profile, account, organization, installation, route, and
-entitlement. Switching any owner component invalidates pending authority.
+Wisdom uses the current Hermes profile's Nous account. `setup` is a read-only alias
+for `status`. No command changes host grants. A valid account without `wisdom:read`
+gets **Your team does not have Collective Wisdom enabled.** No sign-in prompt or
+team request follows. Unusable credentials are a separate availability problem.
 
-Local share suggestions need a current team account with read entitlement, not an
-enrolled installation. They follow the attended-session review cadence and existing
-capability grants. Local inspection and the model verdict create no installation
-identity and upload no skill bytes.
+Personal share suggestions follow the attended-session cadence with the existing
+host grants, even while signed out. Choosing Share then opens **Connect with Nous**.
+Use the Hermes Accounts screen or, as the operator in an authorized private chat,
+`/login`. Return to the same Desktop conversation or use **Back from sign-in** on the
+original message. The review requires an unexpired offer and unchanged source.
+Warning acknowledgements and final Share remain explicit. Cancel closes the offer.
 
-Share on a suggestion in Desktop or a private Slack/Telegram chat opens the current
-versioned enrollment disclosure in place when needed. Cancel leaves the skill
-unshared. Acceptance enrolls the bound profile, then resumes the exact-package
-review. Warning acknowledgements and final Share remain explicit. An uncertain
-enrollment retains its installation identity for an explicit retry. The Wisdom
-page and `hermes wisdom setup` also support enrolling before sharing.
+Discovery and suggestions create no device. Preparing a share reserves a local draft
+owner. An install review registers the device with the Gateway. An uncertain request
+retains the same ID for deliberate retry. Changing account, team or profile never
+transfers old cards, private drafts, installed records or pending operations.
 
 ## Catalog, installation, and updates
 
@@ -131,7 +130,7 @@ consent. Package scripts are not executed during preparation or review.
 
 ## Installed-skill setup
 
-Installed setup is separate from enrollment and file installation:
+Installed setup is separate from sign-in and file installation:
 
 ```bash
 hermes wisdom installed-setup inspect <skill-id> --version 1 --json

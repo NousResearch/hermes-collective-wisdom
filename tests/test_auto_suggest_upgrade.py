@@ -135,6 +135,17 @@ def test_a_pending_row_from_an_older_writer_settles_after_the_send(  # pylint: d
             tmp_path, surface=route, present=ui.runtime.present_auto_suggest, api=False,
         )
         row = _write(writer, host, controller, ui, route, NOW)
+        if writer != 'current':
+            # A legacy row has no account proof. Never send or adopt it.
+            with pytest.raises(PermissionError):
+                controller.tool({'skill': 'incident'}, session_id='s1')
+            assert not ui.posts and not cards.posted and not _rows(host)
+            assert host.store.snapshot()['day'] == {'date': _day_of(NOW), 'shown': 0,
+                                                    'blocked': True}
+            assert not host.store.seen('incident', 'sha-i')
+            controller.close()
+            ui.runtime.close()
+            return
         if not delivered:
             _fail_sends(monkeypatch, ui, surface)
         reply = json.loads(controller.tool({"skill": "incident"}, session_id="s1"))
@@ -187,7 +198,11 @@ def test_a_row_counted_yesterday_does_not_refund_today(tmp_path, monkeypatch, ca
         host.clock.now = today  # The tool call arrives after midnight, inside the pending TTL.
         assert host.store.reserve_today(LIMIT) == _day_of(today), "another suggestion today"
         _fail_sends(monkeypatch, ui, surface)
-        controller.tool({"skill": "incident"}, session_id="s1")
+        if writer == 'current':
+            controller.tool({"skill": "incident"}, session_id="s1")
+        else:
+            with pytest.raises(PermissionError):
+                controller.tool({'skill': 'incident'}, session_id='s1')
         await ui.flush()
         snapshot = host.store.snapshot()
         assert not ui.posts and not cards.posted and not _rows(host)

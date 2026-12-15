@@ -45,7 +45,7 @@ from .top_command import refusal as _private_refusal
 from .top_command import run_top
 from .portal_urls import portal_version_url as _version_url
 from .portal_urls import safe_portal_url as _safe_url
-from .direct_services import WISDOM_DISCLOSURE
+from .access import APPROVAL, message as access_message, status as access_status
 from .install_review import confirmed_file_install as _confirmed_file_install
 from .terminal_ui import (
     edit_prepared as _edit_prepared,
@@ -77,15 +77,7 @@ PRIVATE_LOCAL_COMMANDS = PRIVATE_RANKING_COMMANDS | frozenset({"suggestions"})
 CONTRIBUTION_COMMANDS = frozenset({
     "candidate", "suggest", "share", "prepared", "publish", "publication",
 })
-# Commands that answer correctly on a profile that was never set up: setup
-# itself, help, status (it reports "Setup: required"), and the owner-local
-# usage rankings, which read only this profile's Hermes skill usage.
-SETUP_EXEMPT_COMMANDS = frozenset({"setup", "help", "status"}) | PRIVATE_RANKING_COMMANDS
-SETUP_PROMPT = (
-    "Collective Wisdom isn't set up for this profile yet.\n\n"
-    "Run `hermes wisdom setup` in your terminal. It shows what data leaves this machine "
-    "and, after you accept, enrolls this profile with your team. Nothing has been changed."
-)
+
 _CHECK_LABELS = (
     ("security_check", "Security check"),
     ("professionalism_check", "Professionalism check"),
@@ -99,14 +91,7 @@ _CHECK_STATES = {
     "running": "Pending",
     "unavailable": "Unavailable",
 }
-_PUBLIC_STATUS_STATES = {
-    "active": "ready",
-    "configured": "ready",
-    "ready": "ready",
-    "not_configured": "not configured",
-    "degraded": "attention required",
-    "unavailable": "unavailable",
-}
+
 
 
 class _SlashUsageError(ValueError):
@@ -127,22 +112,11 @@ def parse_slash(raw_args: str) -> tuple[str, list[str]] | None:
     return ("help", []) if command in {"--help", "-h"} else (command, parts[1:])
 
 
-def setup_prompt_needed(command: str | None, service: object) -> bool:
-    """Return whether ``command`` should answer with the setup step instead.
-
-    Only a profile that has never been set up qualifies, judged from local state
-    without credentials or a request. Any doubt falls through to the command's
-    own checks, which still refuse every effect on an unenrolled profile.
-    """
-    if command is None or command in SETUP_EXEMPT_COMMANDS:
-        return False
-    pending = getattr(service, "setup_pending", None)
-    if not callable(pending):
-        return False
-    try:
-        return pending() is True
-    except Exception:  # pylint: disable=broad-exception-caught
-        return False
+def command_access(command, service):
+    """Route account operations before dispatch. Local controls stay usable offline."""
+    if command in {None, "help", "setup", "status"} or command in PRIVATE_LOCAL_COMMANDS:
+        return "ready"
+    return service.access()["state"]
 
 
 def _file_identity(value: os.stat_result) -> tuple[int, ...]:
@@ -168,11 +142,11 @@ def build_parser(  # pylint: disable=too-many-statements,too-many-locals
         )
         return command
 
-    setup = add("setup", "Validate entitlement and initialize this profile")
+    setup = add("setup", "Alias for status")
     setup.add_argument(
         "--accept-disclosure",
         action="store_true",
-        help="Accept the local telemetry and owner-private draft disclosure",
+        help=argparse.SUPPRESS,
     )
     add("status", "Show local and Gateway Wisdom status")
     if scope.allows_cli("settings"):
@@ -383,14 +357,12 @@ def run_cli(  # pylint: disable=too-many-branches,too-many-return-statements,too
 
     command = getattr(args, "wisdom_command", None)
     as_json = bool(getattr(args, "json", False))
-    if setup_prompt_needed(command, service):
-        if as_json:
-            _emit({"ok": False, "error": SETUP_PROMPT, "code": "setup_required",
-                   "category": 6}, as_json=True, error=True)
-        else:
-            print(SETUP_PROMPT, file=sys.stderr)
-        return 6
     try:
+        state = command_access(command, service)
+        if state != "ready":
+            _emit({"ok": False, "error": access_message(state), "code": state,
+                   "category": 6}, as_json=as_json, error=True)
+            return 6
         if command in {"share", "suggest"}:
             return _contribution_cli(args, service)
         if command in {"top", "share-suggest"}:
@@ -399,19 +371,8 @@ def run_cli(  # pylint: disable=too-many-branches,too-many-return-statements,too
             from .auto_suggest import run_suggestions_cli  # pylint: disable=import-outside-toplevel
             return run_suggestions_cli(args, service)
         if command == "setup":
-            accepted = bool(args.accept_disclosure)
-            if not accepted:
-                if as_json or not sys.stdin.isatty():
-                    raise PackagePolicyError(
-                        "noninteractive setup requires --accept-disclosure"
-                    )
-                print(WISDOM_DISCLOSURE)
-                answer = input("Enable Collective Wisdom for this profile? [y/N] ")
-                if answer.strip().lower() not in {"y", "yes"}:
-                    return 7
-                accepted = True
-            result = _with_injection(service.setup(accept_disclosure=accepted), service, True)
-        elif command in {
+            command = "status"
+        if command in {
             "status", "settings", "notifications", "mute", "inbox",
             "maintenance", "list", "browse", "show", "versions",
             "publication", "installed", "check", "installed-setup",
@@ -531,7 +492,7 @@ def _run_noninteractive_cli(  # pylint: disable=too-many-return-statements,too-m
 ) -> Any:
     """Dispatch commands that never own a prompt or cancellation exit."""
     if command == "status":
-        return service.status(include_operations=True)
+        return access_status(service, operations=True)
     if command == "settings":
         service.require_setup()
         if args.notification_mode != "status":
@@ -553,7 +514,6 @@ def _run_noninteractive_cli(  # pylint: disable=too-many-return-statements,too-m
             apply_automatic=bool(args.apply_automatic),
         )
     if command in {"list", "browse", "show", "versions"}:
-        service.require_setup()
         if command == "list":
             return service.list_skills()
         if command == "browse":
@@ -607,11 +567,7 @@ def run_slash(  # pylint: disable=too-many-branches,too-many-return-statements
                 "no private state was opened."
             )
         if command == "setup":
-            return (
-                "Set up Collective Wisdom\n\n"
-                "Run `hermes wisdom setup` in your terminal to review the disclosure "
-                "and configure this profile."
-            )
+            return _render_status(access_status(service))
         if command in {"settings", "mute"}:
             return (
                 "Use an admitted private control or the terminal for notification settings.\n\n"
@@ -624,21 +580,18 @@ def run_slash(  # pylint: disable=too-many-branches,too-many-return-statements
         if command == "status":
             if args:
                 raise _SlashUsageError("Usage: /wisdom status")
-            return _render_status(service.status())
+            return _render_status(access_status(service))
         if command == "browse":
             query, page = _paged_arguments(
                 args, "Usage: /wisdom browse [query] [--page N]"
             )
-            service.require_setup()
             return _render_browse(service.search_skills(query or None), query, page)
         if command == "show":
             if len(args) != 1:
                 raise _SlashUsageError("Usage: /wisdom show <skill>")
-            service.require_setup()
             return _render_show(service.resolve_skill(args[0]))
         if command == "versions":
             reference, page = _version_arguments(args)
-            service.require_setup()
             return _render_versions(service.resolve_skill(reference), page)
     except _SlashUsageError as exc:
         return str(exc)
@@ -1309,7 +1262,7 @@ def _slash_help() -> str:
             "Collective Wisdom commands",
             "",
             "Read: /wisdom browse [query] | /wisdom show <skill>",
-            "      /wisdom versions <skill> | /wisdom status | /wisdom setup",
+            "      /wisdom versions <skill> | /wisdom status",
             *(("Private: " if index == 0 else "         ") + row
               for index, row in enumerate(rows)),
             "Terminal: /wisdom install | /wisdom installed | /wisdom check",
@@ -1381,21 +1334,8 @@ def _page_number(value: str, usage: str) -> int:
 
 def _render_status(value: object) -> str:
     data = value if isinstance(value, dict) else {}
-    configured = data.get("configured") is True
-    state = _PUBLIC_STATUS_STATES.get(
-        str(data.get("state") or "").casefold(),
-        "ready" if configured else "not configured",
-    )
-    if not configured and state == "ready":
-        state = "not configured"
-    return "\n".join(
-        (
-            "Collective Wisdom status",
-            "",
-            f"Setup: {'ready' if configured else 'required'}",
-            f"State: {state}",
-        )
-    )
+    detail = access_message(data.get("state")) or "ready"
+    return f"Collective Wisdom status\n\nState: {detail}\nApproval: {APPROVAL}"
 
 
 _BROWSE_COLUMNS = ("#", "Skill", *_CATALOG_COLUMNS[1:])
@@ -1648,7 +1588,7 @@ def _safe_service_error(exc: Exception) -> str:
     if isinstance(exc, WisdomNotFound):
         return "That Collective Wisdom item was not found."
     if isinstance(exc, WisdomAuthError):
-        return "Sign in again or ask your team administrator for Collective Wisdom access."
+        return access_message(exc.code)
     if isinstance(exc, WisdomConflict):
         return "The Collective Wisdom item changed. Open it again to see its current state."
     return "The Collective Wisdom request was invalid."

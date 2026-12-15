@@ -21,7 +21,7 @@ from typing import Any, Callable
 from .catalog_table import COLUMNS as CATALOG_COLUMNS
 from .catalog_table import installed_cell, one_line, page_bounds, version_cell
 from .catalog_table import PAGE_SIZE as CATALOG_PAGE_SIZE
-from .enrollment_review import DISCLOSURE_VERSION, record_owner, review_owner
+from .enrollment_review import pin_login, record_owner
 from .errors import (
     ShareCopyError, SharePackagingError, StaleControlError, WisdomAuthError, WisdomConflict,
     WisdomNotFound, WisdomValidationError, describe_exception, redacted_message,
@@ -1776,6 +1776,7 @@ class NativeReviewController:
         identity = secrets.token_urlsafe(12)
         record = {
             "id": identity, "owner": copy.deepcopy(owner), "route": self._route(invocation),
+            **pin_login(service, owner),
             "owner_session": invocation.session_key, "actor_id": invocation.actor_id,
             "message_id": "",
             "platform": invocation.platform, "profile": invocation.profile,
@@ -1806,9 +1807,11 @@ class NativeReviewController:
         self, service: Any, invocation: NativeInvocation, reference: str, *,
         update_mode: str | None = None, explanation: str = "",
         plan: dict[str, Any] | None = None, publisher_fact: dict[str, Any] | None = None,
+        may_apply: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
-        review_plan: dict[str, Any] = (service.install_plan(reference, update_mode=update_mode)
-                                       if plan is None else plan)
+        guard = {"may_apply": may_apply} if may_apply is not None else {}
+        review_plan = (service.install_plan(reference, update_mode=update_mode, **guard)
+                       if plan is None else plan)
         if review_plan.get("operation") != "install":
             raise WisdomValidationError("native install review is invalid")
         return self._insert(service, invocation, "install", {
@@ -1946,10 +1949,7 @@ class NativeReviewController:
 
     def request_share(self, service: Any, invocation: NativeInvocation,
                       skill_name: str) -> dict[str, Any]:
-        """Share intent opens disclosure first when this account is not enrolled."""
-        if "installation_id" not in review_owner(service):
-            return self._insert(service, invocation, "enrollment", {
-                "skill_name": skill_name, "disclosure_version": DISCLOSURE_VERSION})
+        """Only a deliberate request can reserve a private draft."""
         return self.request_suggest(service, invocation, skill_name)
 
     def request_suggest(
@@ -2131,7 +2131,7 @@ class NativeReviewController:
             return False
 
     def _select_catalog(
-        self, action: str, record: dict[str, Any],
+        self, action: str, record: dict[str, Any], service, current,
     ) -> dict[str, Any]:
         try:
             index = int(action.rsplit(".", 1)[-1])
@@ -2142,6 +2142,11 @@ class NativeReviewController:
         version = row.get("version", row.get("latest_version"))
         if not skill_id:
             raise WisdomValidationError("Catalog selection is no longer available")
+        owner = record['owner']
+        if 'installation_id' not in owner:
+            owner = service.ensure_installation(may_apply=current)
+            if not current():
+                raise WisdomAuthError('Catalog selection changed')
         plan = {
             "operation": "install", "skill_id": skill_id, "version": version,
             "slug": row.get("slug") or row.get("name") or row.get("skill_name"),
@@ -2149,6 +2154,7 @@ class NativeReviewController:
         }
         result = {
             **record, "operation": "install", "plan": copy.deepcopy(plan),
+            'owner': owner, **pin_login(service, owner),
             "updated_at": self.clock(), "display_ready": False,
         }
         if not self.state.compare_replace(record, result):
@@ -2802,7 +2808,9 @@ class NativeReviewController:
         if operation == "suggest" and action.startswith("suggest."):
             return self._act_suggest(action, record, service)
         if operation == "catalog" and action.startswith("catalog.install."):
-            selected = self._select_catalog(action, record)
+            selected = self._select_catalog(action, record, service, lambda: (
+                self.clock() < record['expires_at'] and self.display_current(
+                    record, service, invocation, authority)))
             return self._one_click_package(
                 selected, "install", service, invocation, authority, progress=progress,
             )

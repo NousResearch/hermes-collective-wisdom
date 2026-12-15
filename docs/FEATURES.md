@@ -55,17 +55,14 @@ resolves by name again, and with several archived copies of one slug the restore
 it finds, so the folder to take is the one the review named.
 Setup approval remains independent of installation.
 
-Re-enrolling a profile for another account or team, then returning to the original account,
-or rotating an installation ID after an identity conflict can leave records owned by the prior
-enrollment. Those skills show **Installation status unavailable**, with no catalog actions,
-regardless of whether their files remain on disk. The current enrollment cannot install, update
-or uninstall them, and its installed listing excludes them. Existing files are not removed and
-may still load as local skills. Adoption or reconciliation of prior-enrollment records is not
-supported.
+Each account and team keeps its own installation identity. Returning to the original
+account restores its own records. A foreign record shows **Installation status unavailable**
+with no catalog actions, even if its files are still on disk. The plugin does not adopt
+those records or rotate a device automatically after a conflict or revocation.
 
 ## Supported workflows
 
-- Enroll, inspect entitlement, and accept the explicit data-use disclosure.
+- Use the Hermes Nous account and inspect access. `setup` is an alias for `status`.
 - Browse and inspect the organization catalog.
 - Install a checked exact version with one explicit Install action; inspect details
   optionally, choose whether to run separately disclosed setup commands when present,
@@ -148,7 +145,7 @@ recommended version not yet judged, and not declared for another platform in the
 recorded manifest (a hint; the install review gates). Most recently recommended first,
 then most installed. Each check carries at most eight of them to the fork, after the
 entries this session already judged are removed, so a skill ranked past the cap is
-reached on a later check. Empty before enrollment and on any Wisdom failure.
+reached on a later check. Empty without team read access or on any Wisdom failure.
 
 The pool reaches the fork as one prompt section (slug, recommended version, clipped
 description; never ids, hashes or session content) and the fork may call
@@ -199,11 +196,11 @@ after reading local skill facts, then again after the model verdict. It creates 
 installation identity and uploads no skill bytes. Existing capability grants,
 attended-session cadence, daily limit, opt-outs and Never suppression still apply.
 
-Share on an unenrolled suggestion opens the versioned enrollment disclosure in the
-same Desktop card or private Slack/Telegram chat. Accepting enrolls the profile and
-resumes the exact-package share review. Cancel leaves the skill unshared. Scanner
-acknowledgements and publication remain separate explicit approvals. A retry of an
-uncertain enrollment uses the retained installation identity, not a new identity.
+Signed-out suggestions consider only personal skills. Share opens **Connect with Nous**.
+Returning after Hermes sign-in opens the original card's exact-package review if the
+skill, session and authority are still current. Cancel leaves the skill unshared.
+Scanner acknowledgements and publication remain separate explicit approvals. A valid
+account without team access receives no suggestions or login prompts.
 
 `hermes_wisdom_plugin/auto_suggest.py` and `auto_suggest_card.py`. Registered only
 when the release scope has `auto_suggest` and the host offers `ctx.fork_session`
@@ -233,9 +230,9 @@ Which path runs is decided per turn, from the grants:
 When the host refuses a fork (`fork_session` returns None or raises), the same turn asks by side
 question when `llm.side_question` is granted, with the same token. A refused fork may already
 have spent that token: no answer then leaves the skill pending, not declined. The process uses
-the side question from then on; a restart tries the fork again. The isolated plugin host
-(`plugins.isolation: host`) does not load the plugin at all: `register_platform_handler` and
-`register_telegram_handler` raise there, before any suggestion hook is registered.
+the side question from then on. A restart tries the fork again. The isolated plugin host
+(`plugins.isolation: host`) cannot provide native messaging or session forks. The plugin
+skips unavailable native registrations so supported surfaces can still load.
 
 Cadence:
 
@@ -358,7 +355,7 @@ choice) is recorded with a timestamp in the plugin state key `wisdom-auto-sugges
 The plugin uses the host-injected PluginState namespace. Each retained domain owns a
 small JSON record:
 
-- direct enrollment/setup/publication records;
+- device, setup and publication records;
 - qualification counters and candidates;
 - notice cursor and bounded offer markers;
 - explicit native review records;

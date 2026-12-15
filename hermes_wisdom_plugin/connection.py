@@ -1,0 +1,103 @@
+"""One-way transition from a signed-out local offer to an exact login.
+
+A GET can pin the first observed login, but never prepares a draft. Only the
+original Share choice can arm a continuation. A stale continuation is terminal.
+"""
+from .access import APPROVAL, local_owner, message
+from .errors import WisdomAuthError, WisdomConflict
+
+
+def view_owner(service):
+    """Use a non-authorizing view to render access problems and local cards."""
+    state = service.access()['state']
+    if state == 'ready':
+        owner = service.binding()
+        if not isinstance(owner, dict) or not owner:
+            raise WisdomAuthError('Collective Wisdom account changed')
+        return owner
+    return {**local_owner(service), 'access_only': state}
+
+
+def exact_source(service, name, digest):
+    """Re-resolve the eligible personal package, including supporting files."""
+    if not suggestions_allowed(service):
+        return False
+    facts = service.share_candidate(name)
+    return bool(digest and facts and not facts.get('shared')
+                and facts.get('content_hash') == digest)
+
+
+def suggestions_allowed(service, kind='auto_suggest'):
+    """Recheck explicit stops, not today's already-spent reservation."""
+    read = getattr(service, '_get_config', None) or getattr(service, 'config', {}).get
+    return (read('auto_suggest', True) is not False and read(kind, True) is not False
+            and int(read(kind + '_daily_limit', 1)) > 0)
+
+
+def _replace(store, row, state, **updates):
+    with store.change() as data:
+        if data['pending'].get(row['id']) != row:
+            raise WisdomConflict('This suggestion has changed.')
+        new = {**row, **updates, 'state': state}
+        data['pending'][row['id']] = new
+        return new
+
+
+def bind_offer(service, store, row, owner):
+    """Never promote a missing, previously account-bound or expired owner."""
+    if row.get('owner') == owner and 'access_only' not in owner:
+        return row
+    if (row.get('owner') != local_owner(service) or row.get('kind') == 'install'
+            or row.get('state') not in {'presented', 'connecting', 'dismissed', 'never', 'closed'}):
+        raise WisdomAuthError('Collective Wisdom suggestion owner changed')
+    state = owner.get('access_only')
+    if state == 'signed_out' or row['state'] not in {'presented', 'connecting'}:
+        return row
+    if state:
+        return _replace(store, row, 'closed', problem=state)
+    return _replace(store, row, row['state'], owner=owner)
+
+
+def live(store, row):
+    """A declined or expired prompt cannot start or finish preparation."""
+    return row.get('expires_at', 0) > store.clock() and not store.suppressed(row['skill'])
+
+
+def connection_card(service, store, row):
+    """A local suggestion never shows an unsolicited sign-in prompt."""
+    if row.get('problem'):
+        return {'state': row['problem'], 'title': message(row['problem']), 'actions': []}
+    if row['state'] != 'connecting':
+        return None
+    if not live(store, row) or not exact_source(service, row['skill'], row['content_hash']):
+        _replace(store, row, 'closed')
+        return {'state': 'settled', 'title': 'This suggestion is no longer current.',
+                'summary': 'Nothing was shared.', 'actions': []}
+    if 'local_home' not in row['owner'] and not service.access().get('can_publish'):
+        _replace(store, row, 'closed')
+        return {'state': 'settled', 'title': 'This account cannot share team skills.',
+                'actions': []}
+    return {'state': 'connect' if 'local_home' in row['owner'] else 'resume_ready',
+            'title': 'Connect with Nous', 'summary': APPROVAL, 'actions': []}
+
+
+def choose(service, store, row, choice):
+    """Only a pinned first login can redeem a retained Share, and only once."""
+    local = 'local_home' in row['owner']
+    if choice == 'continue' or row['state'] == 'connecting':
+        if (row['state'] != 'connecting' or not live(store, row)
+                or choice not in {'dismiss', 'never', 'continue'}
+                or (choice == 'continue' and local)):
+            raise WisdomConflict('This connection is no longer pending.')
+        choice = 'share' if choice == 'continue' else choice
+    if choice == 'share':
+        if (row['state'] not in {'presented', 'connecting'} or not live(store, row)
+                or not exact_source(service, row['skill'], row['content_hash'])):
+            raise WisdomConflict('This skill changed. Open a new share review.')
+        if local:
+            return _replace(store, row, 'connecting'), None
+        if not service.access().get('can_publish'):
+            raise WisdomAuthError('This account cannot share team skills.')
+    if row['state'] == 'connecting':
+        row = _replace(store, row, 'presented')
+    return row, choice

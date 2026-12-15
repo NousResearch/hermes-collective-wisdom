@@ -681,6 +681,9 @@ def test_cli_inspect_save_roundtrip_applies_complete_file_set_changes(
     class PreparedService:
         """Bind the real reviewer to the narrow prepared CLI adapter."""
 
+        def access(self):
+            return {"state": "ready"}
+
         prepared_inspect = staticmethod(value.inspect_prepared)
         prepared_save = staticmethod(value.save_prepared)
 
@@ -736,6 +739,9 @@ def test_maximum_supported_escaped_inspect_output_can_be_saved(  # pylint: disab
 
     class PreparedService:
         """Bind the real reviewer to the narrow prepared CLI adapter."""
+
+        def access(self):
+            return {"state": "ready"}
 
         prepared_inspect = staticmethod(value.inspect_prepared)
         prepared_save = staticmethod(value.save_prepared)

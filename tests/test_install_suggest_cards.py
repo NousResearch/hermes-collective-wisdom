@@ -192,6 +192,9 @@ def test_the_install_day_limit_is_reserved_at_delivery(tmp_path):
 # The Desktop card -------------------------------------------------------------------------------
 
 class _Service:
+    def access(self):
+        return {'state': 'ready', 'can_install': True}
+
     def __init__(self, root, *, current=True):
         self._state = JsonState(root)
         self.root = root
@@ -251,6 +254,36 @@ def _card(http, sid="inst-0001", session=SESSION):
 
 def _choose(http, choice, sid="inst-0001", session=SESSION):
     return _share_choose(http, choice, sid=sid, session=session)
+
+
+@pytest.mark.parametrize('change', ['cancel', 'stopped', 'withdrawn', 'expired', 'ready'])
+def test_install_review_only_registers_for_a_current_card(tmp_path, monkeypatch, change):
+    service = _Service(tmp_path)
+    calls = []
+
+    def plan(reference, **options):
+        assert options['may_apply']()
+        calls.append(reference)
+        return {'receipt': 'exact-receipt'}
+
+    monkeypatch.setattr(service, 'install_plan', plan, raising=False)
+    store = _pending(service)
+    http = _app(service)
+    assert _choose(http, 'install').json()['state'] == 'confirmed'
+    view = http.post('/views').json()['view_id']
+    read = http.get('/suggestions/inst-0001', params={'view_id': view, 'session_id': SESSION})
+    assert read.json()['state'] == 'confirmed'
+    if change == 'cancel':
+        _choose(http, 'cancel')
+    if change == 'stopped':
+        monkeypatch.setattr(service, '_get_config', {'install_suggest': False}.get, raising=False)
+    if change == 'withdrawn':
+        service.current = False
+    if change == 'expired':
+        store.transition('inst-0001', 'confirmed', 'confirmed', expires_at=1)
+    result = http.post('/install/review', json={'view_id': view, 'reference': 'skill-1@v2'})
+    assert result.status_code == (200 if change == 'ready' else 409)
+    assert calls == (['skill-1@v2'] if change == 'ready' else [])
 
 
 def test_pending_install_card_carries_the_messaging_card_copy(tmp_path):

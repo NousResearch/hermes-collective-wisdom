@@ -24,12 +24,16 @@ def test_desktop_install_confirm_writes_reviewed_files_once(  # pylint: disable=
 
         profile = ("default", executor.host.profile_home)
 
-        def native_owner(self):
+        def access(self):
+            return {"state": "ready"}
+
+        def binding(self):
             return executor._owner()
 
         def install_plan(
-            self, reference, *, update_mode=None, accept_warnings=False
+            self, reference, *, update_mode=None, accept_warnings=False, may_apply=None
         ):
+            assert may_apply()
             return executor.reviewer.plan(
                 reference,
                 update_mode=update_mode,

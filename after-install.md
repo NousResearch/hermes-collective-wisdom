@@ -1,40 +1,24 @@
 # Collective Wisdom
 
-Share the Hermes skills that work for your team, and install the ones your teammates share.
+Open **Wisdom** to browse the skills your team shares. Hermes uses the Nous account for this profile.
+Nothing is shared with your team or installed without your approval.
 
-**Start a normal private Hermes conversation.** Automatic share suggestions are on by default when
-the host capabilities are granted and the signed-in account belongs to a team with Collective
-Wisdom enabled. Suggestions follow Hermes's attended-session skill-review cadence, not a timer, so a
-short conversation may not produce one.
+- **Signed out?** Choose **Connect with Nous** and sign in under Settings → Providers → Accounts.
+  Return to your original chat to continue a share review. If you manage this profile, you can also
+  send `/login` in an authorized private Slack or Telegram chat and choose **Back from sign-in**
+  on the original card. Never paste a login code into chat.
+- **Your team does not have Collective Wisdom enabled.** Check which team you belong to or ask
+  your administrator about access. Signing in again doesn't enable it.
+- **Ready to share or install?** Check the exact files and warnings in the card before confirming.
+  A skill's setup commands need separate approval.
 
-Choosing **Share** on a suggestion opens the data-use disclosure if this profile is not enrolled.
-Accepting enrolls this profile and resumes the exact-package review in the same card. Expand the
-files and check results, complete any required acknowledgement, then choose **Share** to publish.
-The card ends with **Shared** and a link to the team catalog. Cancel leaves the skill unshared.
+Share and install suggestions are on by default with the relevant Hermes permissions. The session
+model can use your conversation, memory, personal skill names, descriptions and usage counts. This
+uses model tokens. While signed out, only personal skills are eligible. With team access, Wisdom
+reads your team's catalog in the background and can include recommended skill descriptions.
+Preparing a share can send `SKILL.md` to your model to propose missing or unsuitable copy.
+The service registers this installation when needed and records managed installs.
 
-Installing or enabling the plugin uploads nothing and enrolls nothing. Enrollment does not publish a
-skill, and publication always needs its own explicit Share.
-
-On a host with install-dialog capability approval, **Install** has already granted the capabilities
-listed in the confirmation. On a host without that integration, including Hermes v1.0.0, a fresh
-Desktop install grants none. Approve them in a terminal before expecting suggestions:
-
-```bash
-hermes plugins enable collective-wisdom
-```
-
-On a host with the plugin Skills API and Desktop source integration, open **Capabilities → Skills**
-to browse Team skills after enrollment. Otherwise use the **Wisdom** page. Older hosts ignore the
-unknown `skills.catalog` capability with a warning and keep those Wisdom views.
-
-The terminal remains available, and you can enroll first from there:
-
-```bash
-hermes wisdom setup
-hermes wisdom browse
-```
-
-Catalog and installation commands require enrollment. Other commands (except `status`, `help`, `top`
-and `share-suggest`) retain the setup handoff, apart from private-chat `share`/`suggest` and
-suggestion-card controls. Check the backend profile's team sign-in with `hermes auth status nous`.
-Personal accounts and teams without Collective Wisdom enabled do not have access.
+Use **Not now** to skip this version or stop suggestions for a skill on its card. The plugin
+settings `auto_suggest` and `install_suggest` control the background check and its team suggestions.
+See the README for privacy details and the optional model setting.

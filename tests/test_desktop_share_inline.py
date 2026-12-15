@@ -16,6 +16,12 @@ from hermes_wisdom_plugin.errors import WisdomUnavailable
 class DesktopKernel(AdvisoryKernel):
     """Real domain services, replacing only host identity and remote Gateway IO."""
 
+    def access(self):
+        return {'state': 'ready', 'can_publish': True}
+
+    def share_candidate(self, _):
+        return {'content_hash': 'sha-1'}
+
     def __init__(self, root):
         super().__init__(root)
         self.root = root

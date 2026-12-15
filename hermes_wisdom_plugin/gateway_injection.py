@@ -1,12 +1,6 @@
-"""Let this plugin start Hermes turns in the owner's chat, unless the operator chose.
+"""Report operator permission for starting chat turns, separate from direct cards.
 
-``/wisdom share-suggest`` and automatic share suggestions start a turn through
-``PluginContext.inject_message``. Outside the classic CLI chat Hermes allows
-that only with ``plugins.entries.<plugin_id>.allow_gateway_injection: true``,
-which names this plugin alone. ``hermes wisdom setup`` sets it with
-``hermes config set`` when the key is absent. Any value the operator already
-wrote, ``false`` included, is theirs and stays as it is: ``false`` is the
-opt-out. ``hermes wisdom status`` reports the state and the command to change it.
+Released commands never change this permission, even on a fresh profile.
 """
 
 from __future__ import annotations
@@ -95,12 +89,9 @@ def injection_text(status: Mapping[str, Any], profile: str = "default") -> str:
     key = str(status.get("key") or config_key("collective-wisdom"))
     command = f"{hermes_command(profile)} config set {key}"
     if status.get("enabled"):
-        lead = ("Chat suggestions: on (setup allowed Collective Wisdom to start turns in "
-                "your chats)." if status.get("changed") else "Chat suggestions: on.")
-        return f"{lead}\nTo turn them off: {command} false"
+        return f"Starting chat turns: on.\nTo turn them off: {command} false"
     if status.get("configured"):
-        return f"Chat suggestions: off (set by an operator).\nTo turn them on: {command} true"
+        return f"Starting chat turns: off (set by an operator).\nTo turn them on: {command} true"
     if status.get("write_failed"):
-        return ("Chat suggestions: off. Setup couldn't change the Hermes config.\n"
-                f"To turn them on: {command} true")
-    return f"Chat suggestions: off until setup turns them on.\nTo turn them on: {command} true"
+        return f"Hermes couldn't change chat permissions.\nTo turn them on: {command} true"
+    return f"Starting chat turns: off. Direct cards are separate.\nTo turn them on: {command} true"

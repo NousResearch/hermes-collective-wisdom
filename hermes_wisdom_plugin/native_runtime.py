@@ -14,6 +14,8 @@ import threading
 import time
 from typing import Any, Callable
 
+from .access import offer_owner
+from .enrollment_review import login
 from .errors import (
     CALLBACK_FAILED_MESSAGE, STALE_CONTROL_MESSAGE, StaleControlError, WisdomUnavailable,
     WisdomValidationError, describe_exception,
@@ -84,7 +86,7 @@ def _already_installed_view(
 
 
 def _require_direct_install_owner(service, invocation):
-    if service.native_owner().get("profile_name") != invocation.profile:
+    if login(service).get("profile_name") != invocation.profile:
         raise PermissionError("Collective Wisdom installation owner changed")
 
 
@@ -487,7 +489,8 @@ class NativeSurfaceRuntime:  # pylint: disable=too-many-instance-attributes,too-
         try:
             _require_direct_install_owner(service, invocation)
             try:
-                plan = service.install_plan(reference)
+                guard = {'may_apply': current} if hasattr(service, 'ensure_installation') else {}
+                plan = service.install_plan(reference, **guard)
             except PackagePolicyError as exc:
                 return _already_installed_view(service, reference, exc, current)
             blocked = _direct_install_blocked(plan, reference)
@@ -915,10 +918,14 @@ class NativeSurfaceRuntime:  # pylint: disable=too-many-instance-attributes,too-
         elif not acknowledged:
             await query.answer()
 
-    def _post_owner_current(self, expected_owner: dict[str, str]) -> bool:
+    def _post_owner_current(self, expected_owner: dict[str, str], expected_login=None) -> bool:
         try:
             service = self.service_factory()
             try:
+                if expected_login and login(service) != expected_login:
+                    return False
+                if 'local_home' in expected_owner:
+                    return offer_owner(service) == expected_owner
                 if "installation_id" not in expected_owner:
                     return service.binding() == expected_owner
                 return service.native_owner() == expected_owner
@@ -965,7 +972,7 @@ class NativeSurfaceRuntime:  # pylint: disable=too-many-instance-attributes,too-
         route_authority: Callable[[], bool] | None = None,
     ) -> bool:
         if ((route_authority is not None and route_authority() is not True)
-                or not await asyncio.to_thread(self._post_owner_current, record["owner"])):
+                or not await asyncio.to_thread(self._post_owner_current, record["owner"], record.get('login'))):
             return False
         if route_authority is not None and route_authority() is not True:
             return False
@@ -988,7 +995,7 @@ class NativeSurfaceRuntime:  # pylint: disable=too-many-instance-attributes,too-
                 invocation.adapter._bot, view, record["id"],  # pylint: disable=protected-access
                 chat_id=invocation.chat_id, thread_id=invocation.thread_id,
             )
-        if not self._post_owner_current(record["owner"]):
+        if not self._post_owner_current(record["owner"], record.get('login')):
             await self._discard_stale_post(invocation, native, response, record)
             return False
         message_id = posted_message_id(
@@ -1092,6 +1099,13 @@ class NativeSurfaceRuntime:  # pylint: disable=too-many-instance-attributes,too-
 
     def begin_publication(self, invocation: NativeInvocation, draft_id: str):
         return self._begin(invocation, lambda service: self.reviews.request_publication(service, invocation, draft_id))
+
+    def begin_connect(self, invocation, name, digest, owner):
+        """Keep a deliberate private slash request on its originating message."""
+        plan = {'operation': 'connect', 'skill_name': name, 'content_hash': digest,
+                'allowed': False, 'manual': True}
+        return self._begin(invocation, lambda service: self.reviews.request_card(
+            service, invocation, 'connect', plan), expected_owner=owner)
 
     def begin_suggest(self, invocation: NativeInvocation, skill_name: str):
         return self._begin(

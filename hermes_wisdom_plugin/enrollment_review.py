@@ -1,49 +1,42 @@
-"""Versioned enrollment disclosure and owner binding for pre-enrollment share cards."""
-from typing import Any
-
-from .errors import WisdomAuthError, WisdomConflict, WisdomValidationError
-from .setup_lock import managed_operation_guard
+"""Native ownership changes once: a profile-local offer can acquire its first login."""
+from .access import local_owner, offer_owner
+from .errors import WisdomAuthError
 
 
-def accept_enrollment(service: Any, root: Any, *, may_apply: Any) -> dict[str, Any]:
-    """One explicit card acceptance at a time; retries retain the enrollment intent."""
-    with managed_operation_guard(root, "enrollment-card"):
-        return service.setup(accept_disclosure=True, may_apply=may_apply)
-
-DISCLOSURE_VERSION = "wisdom-desktop-v1"
-PRE_ENROLLMENT_CODES = frozenset({"setup_required", "not_configured", "registration_incomplete"})
+def login(service):
+    """Adapters without separate account reads must supply the stronger device owner."""
+    binding = getattr(service, 'binding', None)
+    return binding() if callable(binding) else service.native_owner()
 
 
-def review_owner(service: Any, *, before_enrollment: bool = False) -> dict[str, str]:
-    """Use account binding only for explicitly pre-enrollment controls."""
-    if before_enrollment:
-        return service.binding()
-    try:
+def record_owner(service, record):
+    """Resolve against the captured authority, never downgrade an existing device."""
+    operation = record['operation']
+    captured = record.get('owner', {})
+    if operation == 'enrollment':
+        raise WisdomAuthError('Obsolete control. Open a new review.')
+    if record.get('login') and record['login'] != login(service):
+        raise WisdomAuthError('The Nous login changed.')
+    if 'installation_id' in captured:
         return service.native_owner()
-    except (WisdomConflict, WisdomValidationError) as exc:
-        if exc.code not in PRE_ENROLLMENT_CODES:
-            raise
-        return service.binding()
-
-
-def record_owner(service: Any, record: dict[str, Any]) -> dict[str, str]:
-    """Ordinary mutations retain the installation owner; local offers do not need one.
-
-    A suggestion offer keeps the account binding it was captured with, so enrolling
-    from one card does not strand the others; an offer captured with an installation
-    identity keeps that ownership.
-    """
-    if record.get("operation") == "enrollment":
-        return review_owner(service, before_enrollment=True)
-    if record.get("operation") == "auto_suggest":
-        captured = record.get("owner")
-        try:
-            return review_owner(service, before_enrollment=(
-                isinstance(captured, dict) and "installation_id" not in captured))
-        except WisdomAuthError:
-            if captured is not None:
-                raise
-            # A new informational offer needs read authority, not mutation scope.
-            # Never change an existing record's captured ownership shape.
-            return service.binding()
+    if operation in {'auto_suggest', 'connect'}:
+        if 'local_home' in captured:
+            # This authorizes only the local card. The next step pins the login
+            # before reading anything from an account or preparing a draft.
+            return local_owner(service)
+        if not captured and callable(getattr(service, 'access', None)):
+            return offer_owner(service)
+        return login(service)
+    if operation in {'install_suggest', 'catalog'}:
+        return login(service)
     return service.native_owner()
+
+
+def pin_login(service, owner):
+    """Retain the login stamp separately from a durable device receipt."""
+    if 'installation_id' in owner and callable(getattr(service, 'binding', None)):
+        binding = login(service)
+        if any(binding.get(k) != v for k, v in owner.items() if k != 'installation_id'):
+            raise WisdomAuthError('Collective Wisdom review owner changed')
+        return {'login': binding}
+    return {}

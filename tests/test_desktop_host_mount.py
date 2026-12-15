@@ -61,13 +61,17 @@ def test_stock_host_mount_auth_and_profile_isolation(tmp_path):
         assert http.get(prefix + "/bootstrap").status_code == 401
         headers = {"X-Hermes-Session-Token": web_server._SESSION_TOKEN}
         disclosure = http.get(prefix + "/enrollment/disclosure", headers=headers)
-        assert disclosure.status_code == 200, disclosure.text
+        assert disclosure.status_code == 404, disclosure.text
 
         class RecordingService:
             def __init__(self, root, profile, **kwargs):
                 self.root, self.profile = root, profile
             def status(self, **kwargs):
                 return {"configured": False, "profile": self.profile[0], "root": str(self.root)}
+            def access(self):
+                return {"state": "ready", "profile": self.profile[0], "root": str(self.root)}
+            def binding(self):
+                return {"profile_name": self.profile[0], "profile_home": str(self.root)}
             def notification_config(self):
                 return {"notifications": {"delivery_mode": "agent"}}
             def native_owner(self):
@@ -83,33 +87,38 @@ def test_stock_host_mount_auth_and_profile_isolation(tmp_path):
             def close(self):
                 pass
 
-        backend.InvocationService = RecordingService
-        roots = {}
+        # Stock Hermes runs secondary plugins in their own host. Exercise those
+        # real, signed-out profiles rather than expecting the launch double there.
+        profiles = []
         for profile in ("alpha", "beta", "alpha"):
             result = http.get(prefix + "/bootstrap", params={"profile": profile}, headers=headers)
             assert result.status_code == 200, result.text
-            status = result.json()["status"]
-            assert status["profile"] == profile, status
-            roots[profile] = status["root"]
-        assert roots["alpha"] != roots["beta"]
-        view = http.post(prefix + "/views?profile=alpha", headers=headers).json()["view_id"]
-        plan = http.post(prefix + "/install/review?profile=alpha", headers=headers,
+            assert result.json()["status"]["state"] == "signed_out"
+            scoped = http.post(prefix + '/views', params={'profile': profile}, headers=headers)
+            assert scoped.json()['profile'] == profile
+            profiles.append(scoped.json()['profile'])
+        assert profiles == ['alpha', 'beta', 'alpha']
+        backend.InvocationService = RecordingService
+        launch = http.get(prefix + '/bootstrap', headers=headers).json()['status']
+        assert launch['profile'] == 'default'
+        view = http.post(prefix + "/views", headers=headers).json()["view_id"]
+        plan = http.post(prefix + "/install/review", headers=headers,
                          json={"view_id": view, "reference": "skill@v1"}).json()
         confirmation = {"view_id": view, "receipt": plan["receipt"]}
         assert http.post(prefix + "/install/confirm?profile=beta", headers=headers,
                          json=confirmation).status_code == 401
-        applied = http.post(prefix + "/install/confirm?profile=alpha", headers=headers,
+        applied = http.post(prefix + "/install/confirm", headers=headers,
                             json=confirmation)
         assert applied.status_code == 200, applied.text
-        assert (Path(roots["alpha"]) / "applied.json").is_file()
-        assert not (Path(roots["beta"]) / "applied.json").exists()
-        assert http.delete(prefix + "/views/" + view + "?profile=alpha",
+        assert (Path(launch["root"]) / "applied.json").is_file()
+        root = Path(__import__("os").environ["HERMES_HOME"])
+        assert not list((root / 'profiles').rglob('applied.json'))
+        assert http.delete(prefix + "/views/" + view,
                            headers=headers).status_code == 200
-        assert http.post(prefix + "/install/confirm?profile=alpha", headers=headers,
+        assert http.post(prefix + "/install/confirm", headers=headers,
                          json=confirmation).status_code == 401
         missing = http.get(prefix + "/bootstrap?profile=missing", headers=headers)
         assert missing.status_code == 404, missing.text
-        root = Path(__import__("os").environ["HERMES_HOME"])
         (root / "profiles" / "beta" / "config.yaml").write_text(
             "plugins:\\n  disabled: [collective-wisdom]\\n")
         disabled = http.get(prefix + "/bootstrap?profile=beta", headers=headers)

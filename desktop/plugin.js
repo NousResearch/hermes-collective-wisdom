@@ -1426,7 +1426,8 @@ function useSuggestionCard({ attrs, client, kind, sessionId, streaming }) {
   const gateway = useValue(host.state.gateway) || 'unknown'
   const tracker = useRef({ generation: 0, gateway: null, manualGeneration: -1, mounted: true, signature: null }).current
   tracker.mounted = true
-  const lifecycle = { ...lifecycleFor({ connectionId, profile }, gateway, 0, tracker), mounted: () => tracker.mounted }
+  const epoch = useSyncExternalStore(client.listen, client.epoch, client.epoch)
+  const lifecycle = { ...lifecycleFor({ connectionId, profile }, gateway, epoch, tracker), mounted: () => tracker.mounted && epoch === client.epoch() }
   useEffect(() => () => { tracker.mounted = false }, [tracker])
   const queryClient = useQueryClient()
   const [answered, setAnswered] = useState(null)
@@ -1438,22 +1439,37 @@ function useSuggestionCard({ attrs, client, kind, sessionId, streaming }) {
     ? host.state.focusedStoredSessionId?.get?.() || host.state.focusedSessionId?.get?.()
     : sessionId
   const session = typeof owner === 'string' && owner ? owner : null
+  lifecycle.key = JSON.stringify([lifecycle.key, epoch, session, id])
+  const currentKey = useRef(null)
+  currentKey.current = lifecycle.key
   const ready = !streaming && Boolean(id && session && connectionId) && gateway === 'open' && client.active()
   const key = [kind, lifecycle.key, session, id]
   // A fresh owner-bound view for each read and each answer: the card can sit in the transcript
   // longer than a view lives.
-  const freshView = async () => (await client.rest('/views', { method: 'POST' })).view_id
-  const card = useQuery(queryOptions(key, async () => client.rest(
-    `/suggestions/${encodeURIComponent(id)}?view_id=${encodeURIComponent(await freshView())}&session_id=${encodeURIComponent(session)}`
-  ), ready))
+  const freshView = async () => {
+    const view = await client.rest('/views', { method: 'POST' })
+    if (!lifecycle.mounted() || currentKey.current !== lifecycle.key) throw Object.assign(new Error(STALE_CONTROL_MESSAGE), { stale: true })
+    return view.view_id
+  }
+  // Carry the login-bound view into the review. Opening another one at that
+  // boundary could register an installation under a different account.
+  const card = useQuery(queryOptions(key, async () => {
+    const view = await freshView()
+    const value = await client.rest(`/suggestions/${encodeURIComponent(id)}?view_id=${encodeURIComponent(view)}&session_id=${encodeURIComponent(session)}`)
+    return { ...value, reviewView: view }
+  }, ready))
   const [failed, setFailed] = useState(false)
-  const choose = useCurrentMutation(client, lifecycle, async choice => client.rest(`/suggestions/${encodeURIComponent(id)}/choice`, {
-    method: 'POST', body: requestBody(await freshView(), { session_id: session, choice })
-  }), value => {
+  const choose = useCurrentMutation(client, lifecycle, async choice => {
+    const view = await freshView()
+    const value = await client.rest(`/suggestions/${encodeURIComponent(id)}/choice`, {
+      method: 'POST', body: requestBody(view, { session_id: session, choice })
+    })
+    return { ...value, reviewView: view }
+  }, value => {
     setFailed(false)
-    queryClient.setQueryData(key, value)
+    queryClient.setQueryData([...ROOT_KEY, ...key], value)
     setAnswered({ key: lifecycle.key, value })
-  }, CHOICE_FAILED, () => { setFailed(true); card.refetch() })
+  }, CHOICE_FAILED, error => { if (!error?.stale && lifecycle.mounted()) { setFailed(true); card.refetch() } })
   // After an action, or a failed one, the server's card says how it ended (reloads see the same).
   // Keep the current in-card state mounted until refetch resolves so it never flashes back to pending.
   const reread = async () => {
@@ -1465,12 +1481,28 @@ function useSuggestionCard({ attrs, client, kind, sessionId, streaming }) {
   const loaded = (answered?.key === lifecycle.key ? answered.value : null) || card.data
   // A failed answer says so in the card, which stays answerable.
   const shown = loaded ? (failed ? { ...loaded, notice: CHOICE_FAILED } : loaded) : null
-  return { card, choose, connectionId, freshView, id, lifecycle, profile, ready, reread, session, shown }
+  return { card, choose, connectionId, freshView: () => shown.reviewView, id, lifecycle, profile, ready, reread, session, shown }
 }
 
 function ShareSuggestionCard({ attrs, client, sessionId, streaming }) {
   const { card, choose, connectionId, freshView, id, lifecycle, profile, ready, reread, session, shown } =
     useSuggestionCard({ attrs, client, kind: 'share-card', sessionId, streaming })
+  const focused = useValue(host.state.focusedSessionId)
+  const stored = useValue(host.state.focusedStoredSessionId)
+  const resumed = useRef(null)
+  const here = ready && (session === focused || session === stored)
+  const intent = JSON.stringify([connectionId, profile, session, id])
+  const stale = client.intents.has(intent) && client.intents.get(intent) !== client.epoch()
+  useEffect(() => {
+    if (shown?.state === 'connect' && lifecycle.mounted() && !stale) client.intents.set(intent, client.epoch())
+  }, [client, intent, lifecycle, shown, stale])
+  useAccountReturn(here && shown?.state === 'connect', reread)
+  useEffect(() => {
+    if (!here || stale || !lifecycle.mounted() || card.error || shown?.state !== 'resume_ready' ||
+        choose.isPending || resumed.current === lifecycle.key || inSettings()) return
+    resumed.current = lifecycle.key
+    choose.mutate('continue')
+  }, [here, stale, lifecycle, card.error, shown, choose])
   const openReview = value => {
     shareHandoff.offer({ connectionId, profile, draft_id: value.draft_id, name: text(value.skill) })
     host.navigate(WISDOM_ROUTE)
@@ -1479,9 +1511,12 @@ function ShareSuggestionCard({ attrs, client, sessionId, streaming }) {
   // Unknown here, another chat's or no longer current: the messaging cards' stale-control line.
   if (card.error) return jsx('p', { className: 'text-xs text-(--ui-text-secondary)', children: isUnavailable(card.error) ? UNAVAILABLE_MESSAGE : STALE_CONTROL_MESSAGE })
   if (!shown) return null
-  if (shown.state === 'enrollment_required') {
-    return jsx(Enrollment, { client, lifecycle, viewId: shown.view_id,
-      onEnrolled: () => choose.mutate('share'), onCancel: () => choose.mutate('dismiss') }, lifecycle.key)
+  if (stale && ['connect', 'resume_ready'].includes(shown.state)) return jsx('p', { children: STALE_CONTROL_MESSAGE })
+  if (shown.state === 'connect') {
+    return jsx(AccountAccess, { client, lifecycle, state: 'signed_out', onCancel: () => choose.mutate('dismiss') }, lifecycle.key)
+  }
+  if (shown.state === 'resume_ready') {
+    return jsx('p', { children: shown.notice || 'Checking the original skill for review…' })
   }
   if (['confirmed', 'review_required'].includes(shown.state) && shown.draft_id) {
     return jsx(InCardShare, { busy: choose.isPending, card: shown, client, freshView, lifecycle, onFindings: () => openReview(shown), onKeep: () => choose.mutate('keep'), onDone: reread }, `${lifecycle.key}:${session}:${id}:${shown.state}`)
@@ -1582,31 +1617,38 @@ function InCardInstall({ busy, card, client, freshView, lifecycle, onCancel, onI
   ] }) })
 }
 
-function Enrollment({ client, lifecycle, viewId, onEnrolled, onCancel }) {
-  const queryClient = useQueryClient()
-  const [accepted, setAccepted] = useState(false)
-  const disclosure = useQuery(queryOptions(['disclosure', lifecycle.key], () => client.rest('/enrollment/disclosure')))
-  const enroll = useCurrentMutation(client, lifecycle, () => client.rest('/enrollment/confirm', {
-    method: 'POST', body: requestBody(viewId, { accepted, disclosure_version: disclosure.data.version })
-  }), async (_result, token, isCurrent) => {
-    await queryClient.invalidateQueries({ exact: true, queryKey: [...ROOT_KEY, 'bootstrap', lifecycle.key] })
-    if (isCurrent(token)) {
-      host.notify({ kind: 'success', message: 'Collective Wisdom enrolled for this profile' })
-      onEnrolled?.()
+function inSettings() {
+  return globalThis.window?.location?.hash?.startsWith('#/settings')
+}
+
+function useAccountReturn(waiting, refresh) {
+  useEffect(() => {
+    if (!waiting || !globalThis.window) return
+    const back = () => { if (!inSettings()) refresh() }
+    window.addEventListener('hashchange', back)
+    window.addEventListener('focus', back)
+    return () => {
+      window.removeEventListener('hashchange', back)
+      window.removeEventListener('focus', back)
     }
-  }, 'Enrollment was not completed')
-  if (disclosure.error && isUnavailable(disclosure.error)) return jsx(ReadFailure, { error: disclosure.error, title: 'Disclosure unavailable', onRetry: () => disclosure.refetch() })
-  return jsx(Section, { title: 'Enroll this profile', description: disclosure.data?.text || 'Loading disclosure…', children:
-    jsxs('div', { className: 'space-y-3', children: [
-      disclosure.error ? jsx('p', { className: 'text-xs text-(--ui-text-secondary)', children: `Disclosure unavailable: ${text(disclosure.error?.message || disclosure.error)}` }) : null,
-      jsxs('label', { className: 'flex items-start gap-2 text-xs', children: [
-        jsx(Checkbox, { 'aria-label': 'Accept enrollment disclosure', checked: accepted, onCheckedChange: value => setAccepted(value === true) }),
-        'I reviewed and accept this disclosure for the currently connected profile.'
-      ] }),
-      onCancel ? jsx(Button, { disabled: enroll.isPending, onClick: onCancel, type: 'button', variant: 'secondary', children: 'Cancel' }) : null,
-      jsx(Button, { disabled: !accepted || !disclosure.data, loading: enroll.isPending, onClick: () => enroll.mutate(), type: 'button', children: 'Enroll profile' })
-    ] })
-  })
+  }, [waiting, refresh])
+}
+
+function AccountAccess({ client, lifecycle, state, onCancel }) {
+  if (state !== 'signed_out') return jsx(EmptyState, { title: state === 'team_disabled'
+    ? 'Your team does not have Collective Wisdom enabled.' : 'Collective Wisdom is temporarily unavailable.' })
+  const connect = () => {
+    if (client.active() && lifecycle.mounted() && host.state.connectionId.get() === lifecycle.connectionId &&
+        host.state.profile.get() === lifecycle.profile && host.state.gateway.get() === 'open') {
+      host.navigate('/settings?tab=providers&pview=accounts')
+    }
+  }
+  return jsx(Section, { title: 'Sign in to Nous in Accounts, then return here.',
+    description: 'Nothing is shared with your team or installed without your approval.',
+    children: jsxs('div', { className: 'flex gap-2', children: [
+      onCancel ? jsx(Button, { onClick: onCancel, type: 'button', variant: 'secondary', children: 'Cancel' }) : null,
+      jsx(Button, { onClick: connect, type: 'button', children: 'Connect with Nous' })
+    ] }) })
 }
 
 function WisdomDialogCatalog({ client, request }) {
@@ -1634,6 +1676,7 @@ function WisdomDialogCatalog({ client, request }) {
     rest: (...args) => client.rest(...args)
   }
   const view = useQuery(queryOptions(['dialog-view', lifecycle.key], () => boundClient.rest('/views', { method: 'POST' }), current))
+  useAccountReturn(current && view.data?.access === 'signed_out', view.refetch)
 
   useEffect(() => () => { tracker.mounted = false }, [tracker])
   useEffect(() => {
@@ -1646,6 +1689,7 @@ function WisdomDialogCatalog({ client, request }) {
   if (!current) return null
   if (view.error) return jsx(ReadFailure, { error: view.error, onRetry: () => { if (current) view.refetch() }, title: 'Shared skills unavailable' })
   if (!view.data) return jsx('p', { className: 'text-sm text-(--ui-text-tertiary)', children: 'Loading Shared skills…' })
+  if (view.data.access && view.data.access !== 'ready') return jsx(AccountAccess, { client: boundClient, lifecycle, state: view.data.access })
   return jsx(Catalog, {
     client: boundClient,
     dialog: true,
@@ -1697,6 +1741,7 @@ function WisdomPage({ client }) {
   const available = client.active() && Boolean(connectionId) && gateway === 'open'
   const view = useQuery(queryOptions(['view', lifecycle.key], () => client.rest('/views', { method: 'POST' }), available))
   const bootstrap = useQuery(queryOptions(['bootstrap', lifecycle.key], () => client.rest('/bootstrap'), available))
+  useAccountReturn(available && bootstrap.data?.status?.state === 'signed_out', () => setManualGeneration(value => value + 1))
   const surfaces = bootstrap.data?.surfaces || {}
   useEffect(() => () => { tracker.mounted = false; tracker.generation += 1 }, [tracker])
 
@@ -1718,7 +1763,9 @@ function WisdomPage({ client }) {
   } else if (!bootstrap.data || !view.data) {
     content = jsx('p', { className: 'p-5 text-sm text-(--ui-text-tertiary)', children: 'Loading owner-bound Wisdom data…' })
   } else if (bootstrap.data.status?.configured !== true) {
-    content = jsx(Enrollment, { client, lifecycle, viewId: view.data.view_id })
+    content = jsx(AccountAccess, { client, lifecycle, state: bootstrap.data.status?.state })
+  } else if (tab === 'installed' && bootstrap.data.inventory_unavailable) {
+    content = jsx(EmptyState, { title: 'Installation status unavailable' })
   } else if (tab === 'installed') {
     content = jsx(Installed, { bootstrap: bootstrap.data, client, lifecycle, viewId: view.data.view_id })
   } else if (tab === 'settings' && surfaces.notification_settings === true) {
@@ -1814,7 +1861,14 @@ export default {
       // draft on the current Desktop host. Opening is idempotent and starts no turn.
       return null
     }
-    ctx.onDispose(() => { active = false; slashDialog.close() })
+    let epoch = 0
+    client.intents = new Map()
+    const listeners = new Set()
+    client.epoch = () => epoch
+    client.listen = listener => { listeners.add(listener); return () => listeners.delete(listener) }
+    const invalidate = () => { epoch += 1; listeners.forEach(listener => listener()) }
+    const stop = [host.state.profile, host.state.connectionId, host.state.gateway].map(atom => atom.listen(invalidate))
+    ctx.onDispose(() => { active = false; epoch += 1; stop.forEach(dispose => dispose()); slashDialog.close() })
     const contributions = [
       { id: 'page', area: ROUTES_AREA, data: { path: WISDOM_ROUTE }, render: () => jsx(WisdomPage, { client }) },
       { id: 'nav', area: SIDEBAR_NAV_AREA, order: 60, data: { codicon: 'library', label: 'Wisdom', path: WISDOM_ROUTE } },

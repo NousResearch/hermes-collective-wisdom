@@ -29,7 +29,7 @@ back to counting tool calls against ``skills.creation_nudge_interval``.
 
 Off unless every condition holds: the host has one of the two methods and the
 user granted its capability; self-learning is on; the plugin setting
-``auto_suggest`` is not false; the profile is set up; the turn is the owner's
+``auto_suggest`` is not false; the turn is the owner's
 CLI, TUI or Desktop session or a private Slack or Telegram chat. At most
 ``auto_suggest_daily_limit`` (default 1) suggestions are shown per profile per
 day, a skill revision is asked about once, and a skill the owner chose
@@ -74,6 +74,7 @@ from .install_suggest import (
     install_chat_card_line, install_desktop_directive, install_lines, install_local_card,
     installs_enabled, split_install_target, suggestion_tool_parameters,
 )
+from .errors import WisdomError
 from .session_fork import REFUSED, ForkRunner
 from .setup_lock import managed_operation_guard
 from .share_suggest import _inject, hermes_command
@@ -595,7 +596,7 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
         plugin_id: str = "collective-wisdom", cards: CardPoster | None = None,
         install_pool: Callable[[], list[dict[str, Any]]] | None = None,
         install_store: SuggestionStore | None = None,
-        install_current: Callable[[str, int], bool] | None = None,
+        install_current: Callable[..., bool] | None = None,
         present_install: Callable[[dict[str, Any], str, dict[str, Any]], dict[str, Any]] | None
         = None,
     ) -> None:
@@ -1026,7 +1027,9 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
         if self.install_current is None or not self.profile_current():
             return False
         try:
-            return self.install_current(str(chosen["skill_id"]), int(chosen["version"])) is True
+            captured = (chosen['owner'],) if chosen.get('owner') else ()
+            return self.install_current(
+                str(chosen["skill_id"]), int(chosen["version"]), *captured) is True
         except Exception:  # pylint: disable=broad-exception-caught
             logger.info("Collective Wisdom: the recommended row could not be reread",
                         exc_info=True)
@@ -1324,6 +1327,27 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
         return False
 
     # Model tool ----------------------------------------------------------------------------
+    def _check_pending(self, row, store):
+        """The injected model turn may arrive after an owner, skill or policy change."""
+        try:
+            install = row.get('kind') == INSTALL_KIND
+            key = row['skill_id'] if install else row['skill']
+            if (row.get('owner') and self.setting(SETTING, True) is not False
+                    and not store.suppressed(key)):
+                if (install and installs_enabled(self.setting)
+                        and self._install_still_recommended(row)):
+                    return
+                if not install and self._candidate_current({**row, 'name': key}):
+                    return
+        except Exception:  # pylint: disable=broad-exception-caught
+            pass
+        store.unreserve(row['id'], _counted_day(row))
+        if row.get('kind') != INSTALL_KIND:
+            store.forget_seen(row['skill'], row['content_hash'])
+        store.block_today()
+        store.record('not_shown', row['skill'], why='stale')
+        raise PermissionError('This suggestion is no longer current.')
+
     def tool(self, args: dict[str, Any], **kwargs: Any) -> str:
         """In this plugin's fork, suggest one offered skill; live, show its pending card."""
         skill = _name(args.get("skill"))
@@ -1342,6 +1366,7 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
             raise PermissionError(
                 "No Collective Wisdom suggestion is waiting for that skill in this conversation."
             )
+        self._check_pending(suggestion, self.store)
         route = suggestion["route"]
         if route.get("kind") == "messaging":
             delivery = self.present(route, suggestion["session_id"], suggestion)
@@ -1443,6 +1468,7 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
             raise PermissionError(
                 "No Collective Wisdom install suggestion is waiting for that skill in this "
                 "conversation.")
+        self._check_pending(suggestion, self.install_store)
         route = suggestion["route"]
         if route.get("kind") == "messaging":
             delivery = self._present_install(suggestion, route)
@@ -1663,16 +1689,44 @@ def _service_install_skill_id(service: Any) -> Callable[[str], str | None]:
     return resolve
 
 
+class _TeamLog(SuggestionStore):
+    """Project only this login's team names. Never filter the backing store on write."""
+
+    def __init__(self, service, binding):
+        super().__init__(getattr(service, '_state'), service.root, key=INSTALL_STATE_KEY)
+        self.binding = binding
+
+    def latest(self, skill):
+        row = super().latest(skill)
+        return row if row and row.get('owner') == self.binding else None
+
+    def snapshot(self):
+        data = super().snapshot()
+        visible = {(row['skill_id'], row['skill']) for row in data['pending'].values()
+                   if row.get('owner') == self.binding}
+        data['decisions'] = [row for row in data['decisions']
+                             if (row.get('skill_id'), row.get('skill')) in visible]
+        data['suppressed'] = {key: data['suppressed'][key] for key, _ in visible
+                              if key in data['suppressed']}
+        return data
+
+
 def _service_run(service: Any, action: str, skill: str, source: str) -> str:
     profile = getattr(service, "profile", ("default", None))[0]
-    return run_suggestions(
+    try:
+        binding = service.binding() if hasattr(service, 'binding') else None
+    except WisdomError:
+        binding = None
+    result = run_suggestions(
         action, skill, suggestion_store(service), current_hash=_service_hash(service),
         profile=profile, plugin_id=getattr(service, "plugin_id", "collective-wisdom"),
         source=source,
-        install_store=SuggestionStore(getattr(service, "_state"), Path(getattr(service, "root")),
-                                      key=INSTALL_STATE_KEY),
+        install_store=_TeamLog(service, binding) if binding else None,
         install_skill_id=_service_install_skill_id(service),
     )
+    if binding and service.binding() != binding:
+        raise PermissionError('The Nous account changed.')
+    return result
 
 
 def slash_suggestions(args: list[str], service: Any) -> str:

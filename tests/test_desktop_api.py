@@ -20,7 +20,7 @@ from hermes_wisdom_plugin.errors import (
     WisdomUnavailable,
     WisdomValidationError,
 )
-from hermes_wisdom_plugin.direct_services import WISDOM_DISCLOSURE
+
 
 
 def _request(app, method, path, **kwargs):
@@ -59,7 +59,11 @@ class Service:  # pylint: disable=too-many-public-methods
     def native_owner(self):
         return {**self.binding(), "installation_id": "installation-1"}
 
-    def install_plan(self, reference, *, update_mode=None, accept_warnings=False):
+    def access(self):
+        return {"state": "ready", "can_install": True, "can_publish": True}
+
+    def install_plan(self, reference, *, update_mode=None, accept_warnings=False, may_apply=None):
+        assert may_apply is None or may_apply()
         self.calls.append(("install_plan", reference, update_mode, accept_warnings))
         return {
             "operation": "install",
@@ -936,7 +940,7 @@ def test_enrollment_displays_existing_shared_disclosure():
     app = FastAPI()
     app.include_router(build_router(lambda: None))
     response = _request(app, "GET", "/enrollment/disclosure")
-    assert WISDOM_DISCLOSURE in response.json()["text"]
+    assert response.status_code == 404
 
 
 @pytest.mark.parametrize("version", ["wisdom-desktop-v0", "", "WISDOM-DESKTOP-V1"])
@@ -956,13 +960,12 @@ def test_enrollment_confirm_refuses_an_obsolete_disclosure_at_the_http_boundary(
     view_id = _request(app, "POST", "/views").json()["view_id"]
     response = _request(app, "POST", "/enrollment/confirm", json={
         "view_id": view_id, "accepted": True, "disclosure_version": version})
-    assert response.status_code == 409
-    assert response.json()["detail"] == "Disclosure changed; review it again"
+    assert response.status_code == 404
     assert not [call for call in service.calls if call[0] == "setup"]
     current = _request(app, "POST", "/enrollment/confirm", json={
         "view_id": view_id, "accepted": True, "disclosure_version": "wisdom-desktop-v1"})
-    assert current.status_code == 200 and current.json()["configured"] is True
-    assert [call[:2] for call in service.calls if call[0] == "setup"] == [("setup", True)]
+    assert current.status_code == 404
+    assert not [call for call in service.calls if call[0] == "setup"]
 
 
 @pytest.mark.parametrize(
@@ -1000,16 +1003,17 @@ def test_enrollment_identity_creation_does_not_turn_success_into_stale_error(
     view_id = workflow.open_view(service)["view_id"]
     assert workflow.current(service, old_view_id) is False
     with pytest.raises(WisdomAuthError):
-        workflow.enroll(service, old_view_id, accepted=True)
-    assert workflow.enroll(service, view_id, accepted=True)["configured"] is True
+        workflow.install_review(service, old_view_id, "one")
+    assert workflow.current(service, view_id)
+    service.enrolled = True
     assert workflow.current(service, old_view_id) is False
-    # Enrollment does not silently upgrade old controls to the new identity.
-    assert workflow.current(service, view_id) is False
+    # Creating a device must not invalidate the same login's read view.
+    assert workflow.current(service, view_id)
 
 
 def test_open_view_does_not_fallback_on_native_auth_failure(tmp_path):
     class ExpiredService(Service):
-        def native_owner(self):
+        def binding(self):
             raise WisdomAuthError("install credentials expired")
 
     with pytest.raises(WisdomAuthError, match="credentials expired"):
@@ -1020,10 +1024,10 @@ def test_enrolled_view_becomes_noncurrent_on_native_auth_failure(tmp_path):
     class ExpiringService(Service):
         expired = False
 
-        def native_owner(self):
+        def binding(self):
             if self.expired:
                 raise WisdomAuthError("install credentials expired")
-            return super().native_owner()
+            return super().binding()
 
     service = ExpiringService(tmp_path)
     workflow = DesktopWorkflowApi()
@@ -1043,7 +1047,7 @@ def test_enrolled_view_becomes_noncurrent_on_native_auth_failure(tmp_path):
 )
 def test_open_view_fails_closed_for_non_setup_native_owner_failures(tmp_path, failure):
     class FailingService(Service):
-        def native_owner(self):
+        def binding(self):
             raise failure
 
     with pytest.raises(type(failure), match=str(failure)):
@@ -1127,7 +1131,7 @@ def test_router_covers_management_settings_enrolment_and_publication(  # pylint:
     assert asyncio.run(request(
         "POST", "/wisdom/enrollment/confirm",
         json={"view_id": view_id, "accepted": True, "disclosure_version": "wisdom-desktop-v1"},
-    )).json()["configured"] is True
+    )).status_code == 404
 
     draft = asyncio.run(request(
         "POST", "/wisdom/drafts/prepare",

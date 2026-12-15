@@ -29,6 +29,9 @@ def record(value):
             stream.write(value + "\n")
 
 class Service:
+    def access(self):
+        return {"state": "ready"}
+
     def suggest(self, skill, *, allow_model_review=False):
         result = {
             "state": "prepared",

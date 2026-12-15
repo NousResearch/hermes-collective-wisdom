@@ -22,7 +22,7 @@ into plugin state. Ownership and entitlement are rechecked at effect boundaries.
 
 Domain owners use the **injected public PluginState namespace**:
 
-- `DirectState`: enrollment, setup reviews/progress and publication records.
+- `DirectState`: per-owner devices, setup reviews/progress and publication records.
 - `InstalledState`: installed versions and shared install/update operations.
 - `QualificationState`: local snapshots, usage/refinement and candidates.
 - `ReviewState`: exact explicit native review records.
@@ -41,6 +41,14 @@ observed policy to one review. Remote effects recheck current authority, includi
 after slow head reads. Unknown outcomes remain explicit and reconcile against
 owner-private remote state rather than silently submitting a second draft.
 Those business-operation records are not advisory delivery queues.
+
+The host owns sign-in, token refresh and capability grants. `access()` distinguishes
+signed out, team disabled, ready and unavailable without treating a device as proof
+of access. Discovery needs `wisdom:read`. A signed-out personal offer binds to the
+profile and conversation. Only a deliberate Share can resume into a review under
+the first current login. Account-bound controls cannot make that transition.
+The plugin stores no sign-in codes. Device records retain historical disclosure
+evidence but the plugin never infers acceptance from a grant or sign-in.
 
 ## Optional skill-catalog adapter
 

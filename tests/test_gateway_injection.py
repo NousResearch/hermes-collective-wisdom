@@ -100,12 +100,12 @@ def test_non_boolean_operator_value_counts_as_set_and_off():
 def test_status_text_names_state_and_profile_scoped_command():
     on = injection_text({"key": KEY, "configured": True, "enabled": True, "changed": True})
     assert on.splitlines() == [
-        "Chat suggestions: on (setup allowed Collective Wisdom to start turns in your chats).",
+        "Starting chat turns: on.",
         f"To turn them off: hermes config set {KEY} false",
     ]
     off = injection_text({"key": KEY, "configured": True, "enabled": False}, "work")
     assert off.splitlines() == [
-        "Chat suggestions: off (set by an operator).",
+        "Starting chat turns: off (set by an operator).",
         f"To turn them on: hermes -p work config set {KEY} true",
     ]
 
@@ -122,6 +122,9 @@ class _Service:
     def setup_pending(self):
         return False
 
+    def access(self):
+        return {"state": "ready"}
+
     def setup(self, *, accept_disclosure):
         self.calls.append(("setup", accept_disclosure))
         return {"configured": True, "state": "ready"}
@@ -135,10 +138,10 @@ class _Service:
         return {"key": KEY, "configured": True, "enabled": True, "changed": apply_default}
 
 
-def test_cli_setup_applies_the_default_and_prints_the_opt_out(capsys):
+def test_cli_setup_never_grants_injection_and_prints_the_opt_out(capsys):
     service = _Service()
     assert run_cli(_args("setup", "--accept-disclosure"), service) == 0
-    assert service.calls == [("setup", True), ("gateway_injection", True)]
+    assert service.calls == [("gateway_injection", False)]
     out = capsys.readouterr().out
     assert f"To turn them off: hermes -p work config set {KEY} false" in out
     assert run_cli(_args("status", "--json"), service) == 0

@@ -381,7 +381,7 @@ def test_slash_worker_receives_parsed_command_and_captured_profile(tmp_path, mon
 
 @pytest.mark.parametrize("error, expected", [
     (WisdomUnavailable(), "Run /wisdom browse 'incident handoff' again to retry."),
-    (WisdomAuthError("owner changed"), "Complete setup in your terminal."),
+    (WisdomAuthError("owner changed"), "Check your Nous account in Hermes."),
 ])
 def test_slash_runtime_preserves_transient_vs_owner_errors(tmp_path, monkeypatch, error, expected):
     runtime = CommandRuntime(

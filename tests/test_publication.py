@@ -200,6 +200,9 @@ def publication(tmp_path: Path, *, mode: str = "open", scan_allowed: bool = True
 class PublicationCli:
     """Expose the real publication service through the public CLI contract."""
 
+    def access(self):
+        return {"state": "ready"}
+
     def __init__(self, service):
         self.service = service
 

@@ -180,7 +180,7 @@ class _InstallHost(_Host):
     def __init__(self, tmp_path):
         super().__init__(tmp_path)
         self.settings[INSTALL_SETTING] = True
-        self.pool = [_pool([_row()])[0]]
+        self.pool = [{**_pool([_row()])[0], 'owner': {'account_id': 'a'}}]
         self.pool_reads = 0
         self.pool_error: Exception | None = None
         self.install_script: list[dict] = [{"skill": "incident-handoff",
@@ -197,7 +197,8 @@ class _InstallHost(_Host):
             raise self.pool_error
         return list(self.pool)
 
-    def install_current(self, skill_id, version):
+    def install_current(self, skill_id, version, expected=None):
+        assert expected in (None, {'account_id': 'a'})
         self.current_checks.append((skill_id, version))
         return self.current
 

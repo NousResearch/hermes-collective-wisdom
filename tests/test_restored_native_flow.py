@@ -99,6 +99,9 @@ class Service:
     def __init__(self):
         self.applied = []
 
+    def share_candidate(self, _name):
+        return {"content_hash": "sha-1"}
+
     def native_owner(self):
         return owner()
 

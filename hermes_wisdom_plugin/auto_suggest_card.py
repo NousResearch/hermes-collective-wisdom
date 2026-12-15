@@ -14,8 +14,9 @@ import copy
 from typing import Any
 
 from .auto_suggest import SuggestionStore
-from .enrollment_review import DISCLOSURE_VERSION, accept_enrollment, record_owner
-from .direct_services import WISDOM_DISCLOSURE
+from .access import APPROVAL, CONNECT, message as access_message
+from .connection import exact_source
+from .enrollment_review import record_owner
 from .errors import ShareCopyError, WisdomAuthError, WisdomConflict, WisdomValidationError
 from .native_review import (
     _SHARE_HANDLING, OPERATION_CARDS, NativeAction, NativeItem, NativeView, OperationCard,
@@ -125,19 +126,24 @@ def claim_record(controller: Any, record: dict[str, Any], action: str) -> dict[s
 
 
 def adopt_review(controller: Any, record: dict[str, Any], claimed: dict[str, Any],
-                 request: Any, *, key: str) -> dict[str, Any]:
+                 request: Any, *, current: Any) -> dict[str, Any]:
     """Request the review; it takes over this card and its unposted twin is retired. A refused
     request puts the pending record back."""
     try:
+        if not current():
+            raise WisdomAuthError('This suggestion has changed.')
         review = request()
+        controller.state.compare_replace(review, {**review, "state": "cancelled"})
+        if not current():
+            raise WisdomAuthError('This suggestion has changed.')
     except Exception:
         controller.state.compare_replace(claimed, record)
         raise
     merged = {**review, "id": record["id"], "message_id": record["message_id"],
               "created_at": record["created_at"], "display_ready": False,
-              key: copy.deepcopy(record["plan"])}
+              ('install_suggest' if record['operation'] == 'install_suggest' else OPERATION):
+                  copy.deepcopy(record["plan"])}
     replaced = controller.state.compare_replace(claimed, merged)
-    controller.state.compare_replace(review, {**review, "state": "cancelled"})
     if not replaced:
         raise WisdomConflict("Collective Wisdom review changed; open it again")
     return merged
@@ -151,7 +157,7 @@ def act_auto_suggest(  # pylint: disable=too-many-arguments,too-many-positional-
     choice = owner_choice(action, authority, dismiss=DISMISS, never=NEVER, confirm=SHARE)
     if choice != "confirm":
         return _decline(controller, record, choice, invocation.platform)
-    return _confirm(controller, record, service, invocation)
+    return _confirm(controller, record, service, invocation, authority)
 
 
 def _decline(controller: Any, record: dict[str, Any], choice: str, source: str) -> dict[str, Any]:
@@ -164,75 +170,75 @@ def _decline(controller: Any, record: dict[str, Any], choice: str, source: str) 
     return copy.deepcopy(done)
 
 
+def _unchanged(controller, plan, service):
+    store = _store(controller)
+    name, digest = plan['skill_name'], plan['content_hash']
+    if plan.get('manual') is True:
+        return (service.share_candidate(name) or {}).get('content_hash') == digest
+    seen = store.snapshot()['seen'].get(name, {}).get(digest, {})
+    return (not store.suppressed(name) and seen.get('outcome') != 'dismissed'
+            and exact_source(service, name, digest))
+
+
 def _confirm(controller: Any, record: dict[str, Any], service: Any,
-             invocation: Any) -> dict[str, Any]:
+             invocation: Any, authority: Any) -> dict[str, Any]:
     """Turn this card into the normal share review, in place."""
     plan = record["plan"]
+    if 'local_home' in record['owner']:
+        record = _connect(controller, record, service, authority)
+        if 'local_home' in record['owner']:
+            return record
     claimed = claim_record(controller, record, SHARE)
-    merged = adopt_review(controller, record, claimed, lambda: controller.request_share(
-        service, invocation, plan["skill_name"]), key="auto_suggest")
-    _store(controller).record("choice", plan["skill_name"], choice="share",
-                              source=invocation.platform)
+
+    def current():
+        return (authority() is True and controller.clock() < record['expires_at']
+                and controller.load(record['id']) == claimed
+                and _unchanged(controller, plan, service)
+                and record_owner(service, record) == record['owner'] and authority() is True)
+
+    merged = adopt_review(controller, record, claimed, lambda: controller.request_suggest(
+        service, invocation, plan["skill_name"], may_apply=current),
+        current=current)
+    if not plan.get('manual'):
+        _store(controller).record("choice", plan["skill_name"], choice="share",
+                                  source=invocation.platform)
     return copy.deepcopy(merged)
 
 
 OPERATION_CARDS[OPERATION] = OperationCard(auto_suggest_view, act_auto_suggest)
 
 
-def _enrollment_view(record: dict[str, Any]) -> NativeView:
-    if record.get("state") != "pending":
-        return NativeView("Not shared", "Enrollment cancelled. Nothing was shared.")
-    return NativeView("Enroll this profile", WISDOM_DISCLOSURE,
-                      actions=[NativeAction("Accept and continue", "enrollment.accept.v1",
-                                            primary=True), NativeAction("Cancel", "cancel")],
-                      notice="Enrolling does not upload skill files. "
-                             "Sharing needs another approval.")
+def _connect(controller, record, service, authority):
+    state = service.access()['state']
+    updated = {**record, 'operation': 'connect', 'display_ready': False}
+    if state in {'ready', 'signed_out'} and not _unchanged(controller, record['plan'], service):
+        updated.update(state='completed')
+    elif state == 'ready':
+        updated = {**record, 'owner': service.binding()}
+    elif state != 'signed_out':
+        updated.update(state='completed', problem=state)
+    if not authority() or not controller.state.compare_replace(record, updated):
+        raise WisdomConflict('This suggestion has changed.')
+    return updated
 
 
-def _restore_enrollment(controller, claimed, record, review):
-    """Restore the visible disclosure even if retiring its unposted twin fails."""
-    try:
-        if review is not None:
-            controller.state.compare_replace(review, {**review, "state": "cancelled"})
-    finally:
-        controller.state.compare_replace(claimed, record)
+def _connect_view(record):
+    if record.get('problem'):
+        return NativeView('Not shared', access_message(record['problem']), dismissed=True)
+    if record['state'] != 'pending':
+        return NativeView('Suggestion closed', 'Nothing was shared.', dismissed=True)
+    return NativeView('Connect with Nous', CONNECT, notice=APPROVAL,
+                      actions=[NativeAction('Back from sign-in', 'connect.return', primary=True),
+                               NativeAction('Cancel', 'cancel')])
 
 
-def _enrollment_act(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-        controller, record, action, service, invocation, authority):
-    if (action, record["plan"].get("disclosure_version")) != (
-            "enrollment.accept.v1", DISCLOSURE_VERSION):
-        raise WisdomValidationError("Disclosure changed; review it again")
-    claimed = {**record, "state": "preparing", "display_ready": False}
-    if not controller.state.compare_replace(record, claimed):
-        raise WisdomConflict("Collective Wisdom review changed")
-
-    def current():
-        return (authority() is True and controller.load(record["id"]) == claimed
-                and record_owner(service, record) == record["owner"])
-
-    review = None
-    try:
-        accept_enrollment(service, controller.state.root, may_apply=current)
-        if not current():
-            raise WisdomAuthError("Collective Wisdom enrollment owner changed")
-        review = controller.request_suggest(
-            service, invocation, record["plan"]["skill_name"], may_apply=current)
-        if not current():
-            raise WisdomAuthError("Collective Wisdom enrollment owner changed")
-    except Exception:
-        _restore_enrollment(controller, claimed, record, review)
-        raise
-    merged = {**review, "id": record["id"], "message_id": record["message_id"],
-              "created_at": record["created_at"], "display_ready": False,
-              **({"auto_suggest": record["auto_suggest"]} if "auto_suggest" in record else {})}
-    controller.state.compare_replace(review, {**review, "state": "cancelled"})
-    if not controller.state.compare_replace(claimed, merged):
-        raise WisdomConflict("Collective Wisdom review changed")
-    return merged
+def _return(controller, record, action, service, invocation, authority):  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    if action != 'connect.return' or not authority():
+        raise WisdomAuthError('This suggestion has changed.')
+    return _confirm(controller, record, service, invocation, authority)
 
 
-OPERATION_CARDS["enrollment"] = OperationCard(_enrollment_view, _enrollment_act)
+OPERATION_CARDS['connect'] = OperationCard(_connect_view, _return)
 
 
 # The same card in the Desktop chat (the plugin's ``::wisdom-share{id="..."}`` directive).

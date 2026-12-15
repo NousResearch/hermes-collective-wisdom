@@ -102,7 +102,7 @@ def act_install_suggest(  # pylint: disable=too-many-arguments,too-many-position
     choice = owner_choice(action, authority, dismiss=DISMISS, never=NEVER, confirm=INSTALL)
     if choice != "confirm":
         return _decline(controller, record, choice, invocation.platform)
-    return _install(controller, record, service, invocation)
+    return _install(controller, record, service, invocation, authority)
 
 
 def _decline(controller: Any, record: dict[str, Any], choice: str, source: str) -> dict[str, Any]:
@@ -120,7 +120,7 @@ def _decline(controller: Any, record: dict[str, Any], choice: str, source: str) 
 
 
 def _install(controller: Any, record: dict[str, Any], service: Any,
-             invocation: Any) -> dict[str, Any]:
+             invocation: Any, authority: Any) -> dict[str, Any]:
     """Turn this card into the normal install review, in place, after the reread."""
     plan = record["plan"]
     claimed = claim_record(controller, record, INSTALL)
@@ -134,8 +134,13 @@ def _install(controller: Any, record: dict[str, Any], service: Any,
         store.record("not_installed", plan["skill_name"], skill_id=plan["skill_id"],
                      version=plan["version"], why="not_recommended", source=invocation.platform)
         return copy.deepcopy(done)
+    def current():
+        return (controller.clock() < record['expires_at'] and not store.suppressed(plan['skill_id'])
+                and controller.display_current(claimed, service, invocation, authority))
+
     merged = adopt_review(controller, record, claimed, lambda: controller.request_install(
-        service, invocation, install_reference(plan)), key="install_suggest")
+        service, invocation, install_reference(plan), may_apply=current),
+        current=current)
     store.transition(plan["suggestion_id"], "presented", "confirmed")
     store.record("choice", plan["skill_name"], choice="install", skill_id=plan["skill_id"],
                  version=plan["version"], source=invocation.platform)
