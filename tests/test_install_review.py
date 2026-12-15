@@ -81,8 +81,8 @@ class Client:
         self.calls = []
         self.after_skill = None
 
-    def list_skills(self, *, cursor=None):
-        assert cursor is None
+    def list_skills(self, *, cursor=None, limit=None, q=None):
+        assert cursor is None and limit == 100 and isinstance(q, str) and q
         item = SimpleNamespace(model_dump=lambda *, mode: {
             "id": self.skill_value["id"], "slug": self.skill_value["slug"]})
         return SimpleNamespace(skills=[item], next_cursor=None)
@@ -196,8 +196,8 @@ def test_install_plan_resolves_exact_catalog_slug_to_id(tmp_path: Path):
                 raise WisdomNotFound("Collective Wisdom item not found")
             return super().skill(skill_id)
 
-        def list_skills(self, *, cursor=None):
-            assert cursor is None
+        def list_skills(self, *, cursor=None, limit=None, q=None):
+            assert cursor is None and limit == 100
             item = SimpleNamespace(model_dump=lambda *, mode: {
                 "id": "skill-1", "slug": "managed-skill",
             })
@@ -223,8 +223,8 @@ def test_install_plan_rejects_ambiguous_slug_before_receipt(tmp_path: Path):
             del skill_id
             raise WisdomNotFound("Collective Wisdom item not found")
 
-        def list_skills(self, *, cursor=None):
-            assert cursor is None
+        def list_skills(self, *, cursor=None, limit=None, q=None):
+            assert cursor is None and limit == 100
             items = [
                 SimpleNamespace(model_dump=lambda *, mode, id=skill_id: {
                     "id": id, "slug": "managed-skill",
@@ -247,8 +247,8 @@ def test_install_name_wins_over_another_skills_matching_id(tmp_path: Path):
                                        versions=self.version_values)
             return super().skill(skill_id)
 
-        def list_skills(self, *, cursor=None):
-            assert cursor is None
+        def list_skills(self, *, cursor=None, limit=None, q=None):
+            assert cursor is None and limit == 100
             rows = [{"id": "skill-1", "slug": "managed-skill"},
                     {"id": "managed-skill", "slug": "another-skill"}]
             return SimpleNamespace(skills=[SimpleNamespace(

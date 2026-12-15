@@ -509,7 +509,7 @@ def test_catalog_deadline_stops_discovery_paging(monkeypatch):
     del monkeypatch
     calls = []
 
-    def list_skills(cursor=None):
+    def list_skills(cursor=None, **_page_options):
         calls.append(cursor)
         time.sleep(0.08)
         return SimpleNamespace(skills=[], next_cursor=f'page-{len(calls)}')

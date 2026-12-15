@@ -7,6 +7,16 @@ import importlib
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _isolated_listing_cache():
+    """The listing cache is per process; no test inherits another test's walk."""
+    from hermes_wisdom_plugin import listing_cache  # pylint: disable=import-outside-toplevel
+
+    listing_cache.invalidate()
+    yield
+    listing_cache.invalidate()
+
+
 @pytest.fixture
 def full_release_scope(monkeypatch):
     """Register every built surface, for tests of code the release keeps dormant.

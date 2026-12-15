@@ -39,6 +39,22 @@ def _require_current(may_apply: Callable[[], bool] | None) -> None:
 
 SLASH_BUDGET_SECONDS = 25.0
 NATIVE_INSPECTION_CHARS = 500
+# Unfiltered catalog walks are shared per owner binding for this long; every Gateway
+# write made by this process drops them earlier (listing_cache module docstring).
+LISTING_CACHE_TTL_SECONDS = 60.0
+_LISTING_CACHE_BINDING_FIELDS = (
+    "base_url", "organization_id", "account_id", "installation_id", "profile_name", "profile_home",
+)
+
+
+def _listing_cache_key(owner: dict[str, Any], profile: tuple[str, Path]) -> tuple[object, ...]:
+    """Gateway binding + organization + account + enrollment + captured profile."""
+    return (
+        "listing",
+        *(str(owner.get(field)) for field in _LISTING_CACHE_BINDING_FIELDS),
+        profile[0], str(profile[1]),
+    )
+
 _UNAVAILABLE = "Collective Wisdom is unavailable. Complete setup in your terminal."
 _REVIEW_UNAVAILABLE = "Couldn't open Collective Wisdom right now. Please try again."
 _INSTALL_UNCERTAIN = (
@@ -1774,6 +1790,7 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
             CatalogInstallationStatus,
         )
         from .discovery import Discovery  # pylint: disable=import-outside-toplevel
+        from .listing_cache import SHARED  # pylint: disable=import-outside-toplevel
 
         self.require_setup()
         owner = self._installation_owner()
@@ -1784,6 +1801,9 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
             organization_id=self.account.organization_id,
             installation_status=local_status.for_skill,
             org_slug=getattr(self.account, "organization_slug", None),
+            listing_cache=SHARED,
+            listing_cache_key=_listing_cache_key(owner, self.profile),
+            listing_cache_ttl=LISTING_CACHE_TTL_SECONDS,
         )
 
     def probe_discovery(self):

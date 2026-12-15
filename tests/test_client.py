@@ -329,6 +329,20 @@ def test_detail_and_version_paths_are_quoted_and_read_only():
     assert all(call[2]["params"] is None for call in value.session.calls)
 
 
+def test_browse_forwards_the_search_query_to_the_gateway():
+    """A search is one Gateway-side ILIKE filter, not a local walk."""
+
+    value = client(Response(200, {"skills": [_summary()], "next_cursor": None}))
+
+    value.list_skills(cursor="cursor-1", limit=100, q="incident")
+
+    assert value.session.calls[0][2]["params"] == {
+        "cursor": "cursor-1",
+        "limit": "100",
+        "q": "incident",
+    }
+
+
 @pytest.mark.parametrize(
     ("operation", "args", "kwargs"),
     [
@@ -342,6 +356,11 @@ def test_detail_and_version_paths_are_quoted_and_read_only():
         ("list_skills", (), {"limit": 0}),
         ("list_skills", (), {"limit": True}),
         ("list_skills", (), {"limit": 101}),
+        ("list_skills", (), {"q": ""}),
+        ("list_skills", (), {"q": "   "}),
+        ("list_skills", (), {"q": "q" * 257}),
+        ("list_skills", (), {"q": "bad\x00query"}),
+        ("list_skills", (), {"q": 7}),
     ],
 )
 def test_invalid_discovery_requests_fail_before_credentials_and_http(

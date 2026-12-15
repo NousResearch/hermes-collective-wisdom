@@ -83,8 +83,8 @@ class PublicationClient(RecordingPublicationClient):  # pylint: disable=too-many
             } for version, (files, commit, publisher) in sorted(self.revisions.items())],
         )
 
-    def list_skills(self, *, cursor=None, limit=None):
-        assert cursor is None and limit is None
+    def list_skills(self, *, cursor=None, limit=None, **_page_options):
+        assert cursor is None and limit in (None, 100)
         return SimpleNamespace(
             skills=[SimpleNamespace(model_dump=lambda **_kwargs: {
                 "id": "published-skill-1", "slug": "reviewed-skill", "state": "active",
