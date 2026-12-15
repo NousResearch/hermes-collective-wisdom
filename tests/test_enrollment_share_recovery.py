@@ -8,7 +8,7 @@ from typing import cast
 import pytest
 from installed_test_support import JsonState
 from test_account import NOW, Reader, snapshot
-from test_auto_suggest_card import SHARE, _suggestion
+from test_auto_suggest_card import SHARE, _presented, _suggestion
 from test_install_suggest_cards import INSTALL, _InstallService, _native_card
 from test_direct_services import Client, Identity
 
@@ -48,6 +48,7 @@ def _service(tmp_path, monkeypatch, profile_name="work"):
 def _offer(ui, skill='incident'):
     route, suggestion = _suggestion(ui)
     suggestion['skill'] = skill
+    _presented(ui, route, suggestion)
     return ui.runtime.present_auto_suggest(route, 'session-1', suggestion)['review_id']
 
 
@@ -556,6 +557,7 @@ def test_same_owner_enrollment_keeps_other_offers_answerable(tmp_path, monkeypat
             route, suggestion = _suggestion(ui)
             suggestion.update(id="s-" + index, skill="skill-" + index, content_hash="sha-" + index,
                               owner=service.binding())
+            _presented(ui, route, suggestion, 'session-' + index)
             cards.append(ui.runtime.present_auto_suggest(
                 route, "session-" + index, suggestion)["review_id"])
         await ui.flush()

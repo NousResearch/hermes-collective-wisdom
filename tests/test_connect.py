@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 from restoration_support import SlackHarness, TelegramHarness
-from test_auto_suggest_card import _NotEnrolled, _rendered_labels, _suggestion, _store
+from test_auto_suggest_card import _NotEnrolled, _presented, _rendered_labels, _suggestion, _store
 from test_desktop_share_card import SESSION, _UnenrolledService, _app, _card, _choose, _pending
 from test_setup_prompt import _runtime
 
@@ -134,6 +134,7 @@ def test_native_return_to_same_message(tmp_path, surface, change):
         service.profile = (ui.caller.profile, tmp_path)
         route, suggestion = _suggestion(ui)
         suggestion['owner'] = {'profile_name': ui.caller.profile, 'local_home': str(tmp_path)}
+        _presented(ui, route, suggestion)
         identity = ui.runtime.present_auto_suggest(route, 'session-1', suggestion)['review_id']
         await ui.flush()
         message = ui.record(identity)['message_id']

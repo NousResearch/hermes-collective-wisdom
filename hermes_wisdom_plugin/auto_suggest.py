@@ -311,6 +311,8 @@ class SuggestionStore:  # pylint: disable=too-many-public-methods
         """Remember that this exact revision was asked about or dismissed."""
         with self.change() as value:
             revisions = dict(value["seen"].get(skill) or {})
+            if revisions.get(content_hash, {}).get('outcome') == 'dismissed':
+                return
             revisions[content_hash] = {"at": _now_iso(self.clock), "outcome": outcome}
             value["seen"][skill] = dict(list(revisions.items())[-20:])
 
@@ -330,7 +332,10 @@ class SuggestionStore:  # pylint: disable=too-many-public-methods
             revisions[content_hash] = {"at": _now_iso(self.clock), "outcome": "dismissed"}
             value["seen"][skill] = dict(list(revisions.items())[-20:])
             for row in value["pending"].values():
-                if row.get("skill") == skill and row.get("content_hash") == content_hash:
+                if (row.get('skill_id', row.get('skill')) == skill
+                        and str(row.get('version', row.get('content_hash'))) == content_hash
+                        and row.get('state') in {
+                            'pending', 'presented', 'preparing', 'connecting'}):
                     row["state"] = "dismissed"
             self._log(value, "choice", label or skill, choice="dismiss", source=source,
                       skill_id=skill if label else None, version=content_hash if label else None)
@@ -414,12 +419,13 @@ class SuggestionStore:  # pylint: disable=too-many-public-methods
         return copy.deepcopy(row) if isinstance(row, dict) else None
 
     def transition(self, suggestion_id: str, expected: str, state: str,
-                   **fields: Any) -> dict[str, Any] | None:
+                   *, expected_row=None, **fields: Any) -> dict[str, Any] | None:
         """Move one suggestion from ``expected`` to ``state`` atomically; None when it was not
         in ``expected`` (already answered, or answered elsewhere)."""
         with self.change() as value:
             row = value["pending"].get(suggestion_id)
-            if not isinstance(row, dict) or row.get("state") != expected:
+            if (not isinstance(row, dict) or row.get("state") != expected
+                    or (expected_row is not None and row != expected_row)):
                 return None
             row.update(fields, state=state)
             return copy.deepcopy(row)
@@ -439,7 +445,8 @@ class SuggestionStore:  # pylint: disable=too-many-public-methods
     def latest(self, skill: str) -> dict[str, Any] | None:
         """The newest pending or shown suggestion for ``skill``."""
         rows = [row for row in self._load()["pending"].values()
-                if row.get("skill") == skill and row.get("state") in {"pending", "presented"}]
+                if row.get("skill") == skill and row.get("state") in {
+                    "pending", "presented", "preparing", "connecting"}]
         return copy.deepcopy(max(rows, key=lambda row: row.get("created_at", 0))) if rows else None
 
 

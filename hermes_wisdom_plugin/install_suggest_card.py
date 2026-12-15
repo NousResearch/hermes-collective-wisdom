@@ -19,7 +19,7 @@ from typing import Any, Callable
 from .auto_suggest import SuggestionStore
 from .auto_suggest_card import (
     adopt_review, claim_record, closed_view, complete_record, owner_choice, pending_detail,
-    record_parts,
+    confirm_offer, native_offer, record_parts,
 )
 from .errors import WisdomConflict, WisdomError, WisdomValidationError
 from .install_suggest import (
@@ -123,8 +123,10 @@ def _install(controller: Any, record: dict[str, Any], service: Any,
              invocation: Any, authority: Any) -> dict[str, Any]:
     """Turn this card into the normal install review, in place, after the reread."""
     plan = record["plan"]
-    claimed = claim_record(controller, record, INSTALL)
     store = install_store(controller)
+    if not native_offer(store, record, service):
+        raise WisdomConflict('This suggestion has changed.')
+    claimed = claim_record(controller, record, INSTALL)
     if not install_still_recommended(service, plan["skill_id"], plan["version"]):
         done = {**claimed, "state": "completed", "result": {"choice": "stale"},
                 "display_ready": False}
@@ -135,13 +137,13 @@ def _install(controller: Any, record: dict[str, Any], service: Any,
                      version=plan["version"], why="not_recommended", source=invocation.platform)
         return copy.deepcopy(done)
     def current():
-        return (controller.clock() < record['expires_at'] and not store.suppressed(plan['skill_id'])
-                and controller.display_current(claimed, service, invocation, authority))
+        return (controller.clock() < record['expires_at']
+                and controller.display_current(claimed, service, invocation, authority)
+                and native_offer(store, record, service, state='preparing') is not None)
 
     merged = adopt_review(controller, record, claimed, lambda: controller.request_install(
         service, invocation, install_reference(plan), may_apply=current),
-        current=current)
-    store.transition(plan["suggestion_id"], "presented", "confirmed")
+        current=current, store=store)
     store.record("choice", plan["skill_name"], choice="install", skill_id=plan["skill_id"],
                  version=plan["version"], source=invocation.platform)
     return copy.deepcopy(merged)
@@ -261,7 +263,7 @@ def desktop_install_answer(store: SuggestionStore, row: dict[str, Any], choice: 
         store.record("not_installed", name, skill_id=skill_id, version=version,
                      why="not_recommended", source=DESKTOP_SOURCE)
     else:
-        store.transition(suggestion_id, "preparing", "confirmed")
+        confirm_offer(store, row)
         store.record("choice", name, choice="install", skill_id=skill_id, version=version,
                      source=DESKTOP_SOURCE)
     return desktop_install_card(store, store.get(suggestion_id) or row)

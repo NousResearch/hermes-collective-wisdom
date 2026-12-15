@@ -1,6 +1,7 @@
 """The three-choice suggestion card on rendered Slack and Telegram output."""
 # pylint: disable=missing-function-docstring,protected-access
 import asyncio
+import time
 from dataclasses import replace
 
 from typing import Any
@@ -207,8 +208,19 @@ def _suggestion(ui) -> tuple[dict[str, Any], dict[str, Any]]:
                    "reason": "Teams handle incidents often.", "content_hash": "sha-1"}
 
 
+def _presented(ui, route, suggestion, session='session-1', *, store=None):
+    """The real presenter receives a reservation from the delivery controller."""
+    state = ui.runtime.reviews.state
+    service = ui.runtime.service_factory()
+    owner_stamp = suggestion.get('owner') or getattr(service, 'binding', service.native_owner)()
+    (store or SuggestionStore(state.state, state.root)).add_pending(dict(
+        suggestion, owner=owner_stamp, route=route, session_id=session, state='presented',
+        created_at=time.time(), expires_at=time.time() + 600))
+
+
 async def _card(ui):
     route, suggestion = _suggestion(ui)
+    _presented(ui, route, suggestion)
     queued = ui.runtime.present_auto_suggest(route, "session-1", suggestion)
     assert queued["state"] == "queued"
     await ui.flush()

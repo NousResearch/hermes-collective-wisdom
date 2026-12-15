@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 from installed_test_support import JsonState
 from restoration_support import SlackHarness, TelegramHarness
 from test_auto_suggest import DUE, SLACK_DM
-from test_auto_suggest_card import _rendered_labels, _suggestion as _share_suggestion
+from test_auto_suggest_card import _presented, _rendered_labels, _suggestion as _share_suggestion
 from test_auto_suggest_cards import _build as _share_build
 from test_auto_suggest_fork import _turn
 from test_desktop_share_card import _card as _share_card, _choose as _share_choose
@@ -604,6 +604,7 @@ def _suggestion(ui):
 
 async def _native_card(ui):
     route, suggestion = _suggestion(ui)
+    _presented(ui, route, suggestion, store=_install_store(ui))
     queued = ui.runtime.present_install_suggest(route, "session-1", suggestion)
     assert queued["state"] == "queued"
     await ui.flush()
@@ -637,10 +638,7 @@ def test_native_install_rereads_then_becomes_the_install_review_in_place(tmp_pat
         ui = surface(tmp_path, service)
         identity = await _native_card(ui)
         store = _install_store(ui)
-        store.add_pending({"id": "i-1", "kind": "install", "skill": "incident",
-                           "skill_id": "skill-1", "version": 2, "state": "presented",
-                           "created_at": 0, "expires_at": time.time() + 600,
-                           "route": {"kind": "messaging"}, "session_id": "session-1"})
+        assert store.get('i-1')['state'] == 'presented'
         await ui.click(identity, INSTALL)
         assert service.detail_reads == ["skill-1"], "reread on Install"
         record = ui.record(identity)

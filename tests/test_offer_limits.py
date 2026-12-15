@@ -40,7 +40,8 @@ def test_reserved_card_can_be_chosen_once(tmp_path, kind, limit):
     http = api._app(service)
     args = row['id'], row['session_id']
     assert api._card(http, *args).json()['state'] == 'pending'
-    assert api._choose(http, 'install' if is_install else 'share', *args).json()['state'] == 'confirmed'
+    choice = 'install' if is_install else 'share'
+    assert api._choose(http, choice, *args).json()['state'] == 'confirmed'
     assert store.snapshot()['day']['shown'] == 1
 
 

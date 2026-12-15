@@ -760,7 +760,8 @@ def _install_current(service: Any, skill_id: str, version: int) -> bool:
     """Reread one recommended row before Install opens the review (owner-checked read)."""
     try:
         return (connection.suggestions_allowed(service, 'install_suggest') and
-                install_recommended(service.skill_detail(skill_id), skill_id, int(version)))
+                install_recommended(service.skill_detail(skill_id), skill_id, int(version))
+                and connection.suggestions_allowed(service, 'install_suggest'))
     except WisdomAuthError:
         raise
     except WisdomError:
