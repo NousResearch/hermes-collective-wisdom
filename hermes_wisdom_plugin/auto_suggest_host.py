@@ -57,17 +57,14 @@ def _install_pool(runtime: Any,
 
     The Gateway rows come through the shared listing cache with this reader's quarter-hour
     bound (``INSTALL_LISTING_TTL_SECONDS``); the local installation status is read every
-    time. Empty before enrollment (``search_skills`` requires setup) and on any Wisdom or
+    time. Empty without current read authority and on any Wisdom or
     network failure: a missing pool is never an error for the turn.
     """
     def install_pool() -> list[dict[str, Any]]:
         service = runtime._service()  # pylint: disable=protected-access
         try:
             owner = service.binding()
-            try:
-                rows = service.search_skills(listing_ttl=INSTALL_LISTING_TTL_SECONDS)
-            except WisdomError:
-                return []
+            rows = service.search_skills(listing_ttl=INSTALL_LISTING_TTL_SECONDS)
             if service.binding() != owner:
                 return []
             # The owner rides on each entry so the card can refuse another account later. The
@@ -76,6 +73,8 @@ def _install_pool(runtime: Any,
             return [{**item, "owner": owner} for item in install_candidates(
                 rows, suppressed=install_store.suppressed, seen=install_store.seen,
                 local_os=local_os(), limit=len(rows) if isinstance(rows, list) else 0)]
+        except WisdomError:
+            return []
         finally:
             runtime._close_service(service)  # pylint: disable=protected-access
     return install_pool

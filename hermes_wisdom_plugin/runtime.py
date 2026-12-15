@@ -204,6 +204,26 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
             raise PermissionError("Notification mode change was not confirmed.")
         return {"delivery_mode": mode}
 
+    def access(self) -> dict[str, Any]:
+        """Live Portal hint only; never registers or contacts the Wisdom Gateway.
+
+        Only signed_out can offer login. Unavailable includes transient host errors,
+        malformed tokens and a changed binding. Effects must still check credentials.
+        """
+        result = {"state": "unavailable", "can_install": False, "can_publish": False}
+        try:
+            self.check_owner()
+            claims = self.account.entitlement_claims()
+            if claims is not None and "wisdom:read" in claims.scopes:
+                result.update(state="ready", can_install="wisdom:install" in claims.scopes,
+                              can_publish="wisdom:publish" in claims.scopes)
+        except WisdomAuthError as exc:
+            if exc.code in ("signed_out", "team_disabled"):
+                result["state"] = exc.code
+        except Exception:  # pylint: disable=broad-exception-caught
+            pass
+        return result
+
     def check_owner(self):
         """Fence profile/account changes before and after every operation."""
         if self._closed:
@@ -212,12 +232,17 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
             raise WisdomAuthError("Hermes profile changed; reload the plugin")
         if self.account is None:
             self.account = HermesAccountAdapter.current()
+        if isinstance(self.account, HermesAccountAdapter) and (
+                self.account.profile_name, Path(self.account.profile_home)) != self.profile:
+            raise WisdomAuthError("Hermes profile changed; reload the plugin")
         return self.account.credentials()
 
     def binding(self) -> dict[str, str]:
         """Return a non-secret binding for the short-lived slash worker."""
         self.check_owner()
+        session = getattr(self.account, "session_key", None)
         return {
+            **({"session_key": session} if session else {}),
             "profile_name": self.account.profile_name,
             "profile_home": self.account.profile_home,
             "account_id": self.account.account_id,
@@ -425,7 +450,9 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
             return {"configured": False, "state": "not_configured", "reason": "not_configured"}
         result = self._open().status()
         if include_operations and result.get("configured"):
-            owner = {**self.binding(), "installation_id": result.get("installation_id")}
+            owner = self.discovery_owner()
+            if owner.get("installation_id") != result.get("installation_id"):
+                raise WisdomAuthError("Collective Wisdom device changed")
             managed = [
                 {"operation_id": operation["id"], "kind": operation["kind"],
                  "stage": operation["stage"], "skill_id": operation["skill_id"]}
@@ -435,6 +462,8 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
             assert self._direct_state is not None
             local = self._direct_state.pending_direct_operations(owner)
             result["pending_operations"] = managed + local
+            if owner != self.discovery_owner():
+                raise WisdomAuthError("Collective Wisdom device changed")
         self.check_owner()
         return result
 
@@ -972,6 +1001,8 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
 
     def prepared_drafts(self):
         """List current owner's saved local drafts without exposing package bytes."""
+        if self._open().record() is None:
+            return []
         self._installation_owner()
         result = self._contribution_reviewer().prepared_drafts()
         self.check_owner()
@@ -1662,6 +1693,9 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
 
     def list_installations(self):
         """Inspect private installation state only through the terminal entry."""
+        self.check_owner()
+        if self.inventory_owner() is None:
+            return []
         return self._installation_services()[1].installed()
 
     def _ownership_inputs(self):
@@ -1785,6 +1819,15 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
             raise WisdomError("Collective Wisdom plugin is unloaded")
         return self._local_identity() is None
 
+    def discovery_owner(self):
+        """Read authority only. Never supply an unregistered ID to managed operations."""
+        record = self._open().record()
+        binding = self.binding()
+        binding.pop("session_key", None)
+        if record and record["state"] == "active" and record["owner"] == binding:
+            return {**binding, "installation_id": record["installation_id"]}
+        return binding
+
     def _discovery(self, *, listing_ttl: float | None = None):
         from .catalog_status import (  # pylint: disable=import-outside-toplevel
             CatalogInstallationStatus,
@@ -1792,17 +1835,21 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         from .discovery import Discovery  # pylint: disable=import-outside-toplevel
         from .listing_cache import SHARED  # pylint: disable=import-outside-toplevel
 
-        self.require_setup()
-        owner = self._installation_owner()
+        owner = self.discovery_owner()
+        def recheck():
+            if self.discovery_owner() != owner:
+                raise WisdomAuthError("Collective Wisdom discovery owner changed")
+
         local_status = CatalogInstallationStatus(self.installed, owner, self.profile[1])
         return Discovery(
-            self.client, self.check_owner,
+            self.client, recheck,
             portal_base_url=self.account.portal_base_url,
             organization_id=self.account.organization_id,
             installation_status=local_status.for_skill,
             org_slug=getattr(self.account, "organization_slug", None),
             listing_cache=SHARED,
-            listing_cache_key=_listing_cache_key(owner, self.profile),
+            listing_cache_key=(*_listing_cache_key(owner, self.profile),
+                               getattr(self.account, "session_key", None)),
             listing_cache_ttl=LISTING_CACHE_TTL_SECONDS if listing_ttl is None else listing_ttl,
         )
 

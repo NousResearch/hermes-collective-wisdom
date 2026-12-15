@@ -102,6 +102,8 @@ class Discovery:  # pylint: disable=too-many-instance-attributes
             self._enrich(item, latest_version=item.get("latest_version"))
             for item in result.get("skills", []) if isinstance(item, dict)
         ]
+        if self._installation_status is not None:
+            self._check_owner()
         return result
 
     def search_skills(self, query: str | None = None) -> list[dict[str, Any]]:
@@ -127,9 +129,12 @@ class Discovery:  # pylint: disable=too-many-instance-attributes
             rows = self._walk(None)
         else:
             rows = self._cached_walk()
-        return newest_first([
+        results = newest_first([
             self._enrich(value, latest_version=value.get("latest_version")) for value in rows
         ])
+        if self._installation_status is not None:
+            self._check_owner()
+        return results
 
     def _cached_walk(self) -> list[dict[str, Any]]:
         cache = cast(ListingCache, self._listing_cache)
@@ -237,6 +242,8 @@ class Discovery:  # pylint: disable=too-many-instance-attributes
             self._installation_status(skill.get("id"), skill.get("slug"), latest)
             if self._installation_status is not None and isinstance(skill, dict) else None
         )
+        if self._installation_status is not None:
+            self._check_owner()
         return [
             {**item, "installation_status": status} if status is not None else item
             for item in detail.versions

@@ -75,7 +75,7 @@ def test_catalog_browse_renders_owner_local_managed_install_status(tmp_path, mon
         version=lambda _skill_id, _version: None,
     )
     monkeypatch.setattr(service, "require_setup", lambda: None)
-    monkeypatch.setattr(service, "_installation_owner", lambda: owner)
+    monkeypatch.setattr(service, "discovery_owner", lambda: owner)
     monkeypatch.setattr(service, "check_owner", lambda: owner)
     monkeypatch.setattr("hermes_wisdom_plugin.runtime.current_profile", lambda: profile)
 
@@ -112,7 +112,7 @@ def _browse_service(tmp_path, monkeypatch, calls, *, profile_name="fixture",  # 
         version=lambda _skill_id, _version: None,
     )
     monkeypatch.setattr(service, "require_setup", lambda: None)
-    monkeypatch.setattr(service, "_installation_owner", lambda: owner)
+    monkeypatch.setattr(service, "discovery_owner", lambda: owner)
     monkeypatch.setattr(service, "check_owner", lambda: owner)
     monkeypatch.setattr("hermes_wisdom_plugin.runtime.current_profile", lambda: profile)
     return service
@@ -215,7 +215,7 @@ def test_probe_and_exact_detail_read_the_gateway_without_status_scans(tmp_path, 
         ),
     )
     monkeypatch.setattr(service, "require_setup", lambda: None)
-    monkeypatch.setattr(service, "_installation_owner", lambda: owner)
+    monkeypatch.setattr(service, "discovery_owner", lambda: owner)
     monkeypatch.setattr(service, "check_owner", lambda: owner)
     monkeypatch.setattr("hermes_wisdom_plugin.runtime.current_profile", lambda: profile)
     scans = []

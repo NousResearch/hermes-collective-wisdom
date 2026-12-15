@@ -769,7 +769,7 @@ class _RealHost:
                                        version=lambda _skill_id, _version: None,
                                        close=lambda: None)
         self.monkeypatch.setattr(value, "require_setup", lambda: None)
-        self.monkeypatch.setattr(value, "_installation_owner", lambda: self.owner)
+        self.monkeypatch.setattr(value, "discovery_owner", lambda: self.owner)
         self.monkeypatch.setattr(value, "check_owner", lambda: self.owner)
         self.monkeypatch.setattr(value, "binding", self._binding)
         self.services.append(value)

@@ -169,10 +169,12 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
 
 
     @contextmanager
-    def opened(self, *, inventory=False):
+    def opened(self, *, inventory=False, discovery=False):
         """Recheck the exact owner, including proven pre-enrollment absence."""
         with self.services() as service:
             def resolve():
+                if discovery:
+                    return getattr(service, "discovery_owner", service.native_owner)()
                 return (getattr(service, "inventory_owner", service.native_owner)()
                         if inventory else service.native_owner())
 
@@ -185,7 +187,7 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
     def availability(self, _request):
         """Known ineligibility is hidden; failure is never a flag-off inference."""
         try:
-            with self.opened() as (service, _owner):
+            with self.opened(discovery=True) as (service, _owner):
                 service.probe_discovery()
                 return {"state": "ready", "message": ""}
         except WisdomAuthError:
@@ -249,7 +251,7 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
     @endpoint("query", "limit", "cursor")
     def search(self, request):
         """Browse/search the same authoritative paginated library as native Wisdom."""
-        with self.opened() as (service, owner):
+        with self.opened(discovery=True) as (service, owner):
             scope = self._scope(request, owner, "search")
             if request.get("cursor") is not None:
                 return self._page(request, scope)

@@ -647,6 +647,16 @@ class EnrollmentService:
         self.account.credentials(scope="wisdom:install")
         return self._owner()
 
+    def record(self):
+        """Current account's device only. Never infer ownership from skill files."""
+        self.account.credentials(scope="wisdom:read")
+        record = self.state.identity()
+        if not record or record.get("owner") != self._owner():
+            return None
+        if not isinstance(record.get("installation_id"), str) or not record["installation_id"]:
+            raise WisdomConflict("Invalid Collective Wisdom device")
+        return record
+
     def _previous(self, owner: dict[str, str]) -> tuple[dict[str, Any] | None, bool]:
         previous = self.state.identity()
         same_owner = bool(previous and previous.get("owner") == owner)
@@ -746,6 +756,9 @@ class EnrollmentService:
         except Exception:  # pylint: disable=broad-exception-caught
             owner = None
         matches = owner == record.get("owner")
+        if not matches:
+            return {"configured": False, "state": "unavailable",
+                    "reason": "authentication_unavailable" if owner is None else "owner_changed"}
         configured = bool(matches and record.get("state") == "active")
         reason = None if configured else (
             "authentication_unavailable" if owner is None else
@@ -774,9 +787,9 @@ class EnrollmentService:
             )
 
     def owner(self) -> dict[str, str]:
-        self.require_setup()
-        record = self.state.identity()
-        assert record is not None
+        record = self.record()
+        if not record or record["state"] != "active":
+            raise WisdomConflict("Collective Wisdom device is unavailable")
         return {**record["owner"], "installation_id": str(record["installation_id"])}
 
 
