@@ -1,7 +1,7 @@
 [project]
 name = "hermes-collective-wisdom"
-version = "0.1.0rc1"
-description = "External Hermes Collective Wisdom plugin, under development."
+version = "0.2.0"
+description = "Share, discover and install team skills with Collective Wisdom for Hermes."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
