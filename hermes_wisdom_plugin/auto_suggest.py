@@ -63,7 +63,7 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, NamedTuple, Sequence
 
 from .card_delivery import REFUSED as CARD_REFUSED
 from .card_delivery import CardPoster
@@ -586,6 +586,15 @@ def self_learning_interval(load_config: Callable[[], Mapping[str, Any] | None]) 
     return interval if enabled and interval > 0 else 0
 
 
+class InstallPool(NamedTuple):
+    """Keep the listing and its cheap, live read-authority probe together."""
+    read: Callable[[], list[dict[str, Any]]]
+    binding: Callable[[], dict[str, Any]]
+
+    def __call__(self):
+        return self.read()
+
+
 class AutoSuggest:  # pylint: disable=too-many-instance-attributes
     """Count, choose, ask and deliver; every dependency is injected."""
 
@@ -602,7 +611,8 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
         clock: Callable[[], float] = time.time,
         fork_session: Callable[..., Any] | None = None, fork_task: str | None = None,
         plugin_id: str = "collective-wisdom", cards: CardPoster | None = None,
-        install_pool: Callable[[], list[dict[str, Any]]] | None = None,
+        install_pool: InstallPool | None = None,
+        share_binding: Callable[[], dict[str, Any]] | None = None,
         install_store: SuggestionStore | None = None,
         install_current: Callable[..., bool] | None = None,
         present_install: Callable[[dict[str, Any], str, dict[str, Any]], dict[str, Any]] | None
@@ -613,6 +623,7 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
         # and the reread of one recommended row (still recommended at that version, still
         # not installed) before anything is kept or shown.
         self.install_pool = install_pool
+        self.share_binding = share_binding
         self.install_current = install_current
         self.present_install = present_install  # The native install card (Slack/Telegram).
         self.install_store = install_store or SuggestionStore(
@@ -865,8 +876,11 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
         self.store.record("asked", name, content_hash=content_hash)
         try:
             ask = self.side_question
-            answer = ask(token, verdict_prompt(chosen),
-                         timeout=SIDE_QUESTION_TIMEOUT) if ask is not None else None
+            prompt = verdict_prompt(chosen) if self._share_input(chosen) else None
+            if not prompt or not self._share_input(chosen):
+                self.store.forget_seen(name, content_hash)
+                return
+            answer = ask(token, prompt, timeout=SIDE_QUESTION_TIMEOUT) if ask is not None else None
         except Exception:  # pylint: disable=broad-exception-caught
             answer = None
         if answer is None and keep_on_silence:
@@ -925,9 +939,7 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
             if not offered and not pool:
                 return
             offer = self._open_offer(session_id, route, offered, pool)
-            with self._lock:
-                self._offer = offer  # Before the fork starts: it may call the tool at once.
-            outcome = self._run_fork(token, offered, pool)
+            outcome = self._run_fork(token, offer)
             self._settle(offer, outcome)
             self._deliver_picks(offer, session_id, route)
             if outcome == REFUSED and self._side_question_ready() and not self._closed:
@@ -989,7 +1001,7 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
         session already judged, then the first ``INSTALL_POOL_LIMIT`` (so a skill ranked past
         the cap is offered once the ones ahead of it were judged), or nothing when off or
         unreadable."""
-        if not self._installs_on() or self.install_pool is None:
+        if not self._installs_on() or self.install_pool is None or not self._install_day_open():
             return []
         try:
             pool = self.install_pool()
@@ -1005,16 +1017,56 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
                 and (item["skill_id"], str(item.get("version"))) not in judged
                 ][:INSTALL_POOL_LIMIT]
 
-    def _run_fork(self, token: str, offered: list[dict[str, Any]],
-                  installs: list[dict[str, Any]] | None = None) -> str:
+    def _share_input(self, item):
+        if self._closed or not self.profile_current() or self.store.suppressed(item['name']):
+            return False
+        try:
+            current = (self.share_binding() == item.get('owner') if self.share_binding
+                       else self._candidate_current(item))
+            return current and self._daily_limit() > 0
+        except Exception:  # pylint: disable=broad-exception-caught
+            return False
+
+    def _team_input(self, rows):
+        """All candidates in one walk share a login. Never repeat the listing here."""
+        if self._closed or not rows or self.install_pool is None or not self.profile_current():
+            return False
+        try:
+            owner = self.install_pool.binding()
+            return bool(owner and all(item.get('owner') == owner for item in rows)
+                        and self._daily_limit(INSTALL_DAILY_LIMIT_SETTING) > 0)
+        except Exception:  # pylint: disable=broad-exception-caught
+            return False
+
+    def _trim_offer(self, offer):
+        offer['skills'] = {name: item for name, item in offer['skills'].items()
+                           if self._share_input(item)}
+        if not self._team_input(offer['installs'].values()):
+            offer['installs'] = {}
+        return len(offer['skills']) + len(offer['installs'])
+
+    def _run_fork(self, token: str, offer: dict[str, Any]) -> str:
         """Run the fork with only this plugin's tool(s); its outcome (``refused`` when none ran).
 
         The install tool is named, and the prompt carries the pool, only when there is a pool:
         an empty pool keeps the share fork byte for byte.
         """
+        # Narrow the tool allowlist and prompt together. Rebuild only on removal.
+        count = self._trim_offer(offer)
+        while count:
+            installs = list(offer['installs'].values())
+            prompt = fork_prompt(list(offer['skills'].values()), installs or None)
+            remaining = self._trim_offer(offer)
+            if remaining == count:
+                break
+            count = remaining
+        else:
+            return 'stale'
+        with self._lock:
+            self._offer = offer  # The host may call the tool synchronously.
         tools = (TOOL, INSTALL_TOOL) if installs else (TOOL,)
         return self._forks.run(
-            self.fork_session, token, fork_prompt(offered, installs or None),
+            self.fork_session, token, prompt,
             wait=FORK_TIMEOUT + 30.0, tools=tools,
             max_iterations=FORK_MAX_ITERATIONS_WITH_INSTALLS if installs else FORK_MAX_ITERATIONS,
             task=self.fork_task, timeout=FORK_TIMEOUT,
@@ -1083,7 +1135,7 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
             suggestion.update(state="presented", expires_at=self.clock() + (
                 CARD_TTL_SECONDS if route.get("platform") == "desktop" else PENDING_TTL_SECONDS))
         self.install_store.add_pending(suggestion)
-        if not self._fence.enter():
+        if not self._team_input([suggestion]) or not self._fence.enter():
             self.install_store.unreserve(suggestion["id"], reserved_day)
             self.install_store.record("not_shown", slug, why="unloaded")
             return False
@@ -1125,8 +1177,11 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
             return outcome
         if by_card:
             logger.info("Collective Wisdom: install card refused; asking with a suggestion turn")
-            self.install_store.transition(suggestion["id"], "presented", "pending",
-                                          expires_at=self.clock() + PENDING_TTL_SECONDS)
+            if not self._team_input([suggestion]) or not self.install_store.transition(
+                    suggestion['id'], 'presented', 'pending',
+                    expires_at=self.clock() + PENDING_TTL_SECONDS):
+                self.install_store.unreserve(suggestion['id'], _counted_day(suggestion))
+                return 'stale'
         try:
             accepted = callable(self.inject) and _inject(
                 self.inject, install_approval_prompt(suggestion["skill"]), route)
@@ -1210,7 +1265,7 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
             suggestion.update(state="presented", expires_at=self.clock() + (
                 CARD_TTL_SECONDS if route.get("platform") == "desktop" else PENDING_TTL_SECONDS))
         self.store.add_pending(suggestion)
-        if not self._fence.enter():  # Unloaded since the check above: undo the reservation.
+        if not self._share_input(chosen) or not self._fence.enter():
             self.store.unreserve(suggestion["id"], reserved_day)
             return self._unloaded(name, content_hash)
         try:
@@ -1246,8 +1301,11 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
             return outcome
         if by_card:  # Core wrote nothing: fall back to the turn the tool answers.
             logger.info("Collective Wisdom: card refused; asking with a suggestion turn")
-            self.store.transition(suggestion["id"], "presented", "pending",
-                                  expires_at=self.clock() + PENDING_TTL_SECONDS)
+            if not self._share_input({**suggestion, 'name': suggestion['skill']}) or not (
+                    self.store.transition(suggestion['id'], 'presented', 'pending',
+                                          expires_at=self.clock() + PENDING_TTL_SECONDS)):
+                self.store.unreserve(suggestion['id'], _counted_day(suggestion))
+                return 'stale'
         try:
             accepted = callable(self.inject) and _inject(
                 self.inject, approval_prompt(suggestion["skill"]), route)
@@ -1336,9 +1394,10 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
             key = row['skill_id'] if install else row['skill']
             limit = INSTALL_DAILY_LIMIT_SETTING if install else DAILY_LIMIT_SETTING
             if row.get('owner') and self._daily_limit(limit) and not store.suppressed(key):
-                if install and self._install_still_recommended(row):
-                    return
-                if not install and self._candidate_current({**row, 'name': key}):
+                current = (self._install_still_recommended(row) if install
+                           else self._candidate_current({**row, 'name': key}))
+                if (current and store.get(row['id']) == row and not store.suppressed(key)
+                        and self._daily_limit(limit)):
                     return
         except Exception:  # pylint: disable=broad-exception-caught
             pass

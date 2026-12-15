@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from .access import offer_owner
-from .auto_suggest import AutoSuggest, SuggestionStore, self_learning_interval
+from .auto_suggest import AutoSuggest, InstallPool, SuggestionStore, self_learning_interval
 from .card_delivery import CardPoster
 from .errors import WisdomError
 from .gateway_endpoint import host_config_loader
@@ -52,8 +52,16 @@ def _method(ctx: Any, name: str) -> Callable[..., Any] | None:
     return value if callable(value) else None
 
 
-def _install_pool(runtime: Any,
-                  install_store: SuggestionStore) -> Callable[[], list[dict[str, Any]]]:
+def _offer_binding(runtime, read):
+    """Use a fresh account reader without walking the catalog or ranking skills."""
+    service = runtime._service()  # pylint: disable=protected-access
+    try:
+        return read(service)
+    finally:
+        runtime._close_service(service)  # pylint: disable=protected-access
+
+
+def _install_pool(runtime: Any, install_store: SuggestionStore) -> InstallPool:
     """The org-recommended, not-installed pool from one owner-checked listing read.
 
     The Gateway rows come through the shared listing cache with this reader's quarter-hour
@@ -78,7 +86,8 @@ def _install_pool(runtime: Any,
             return []
         finally:
             runtime._close_service(service)  # pylint: disable=protected-access
-    return install_pool
+
+    return InstallPool(install_pool, lambda: _offer_binding(runtime, lambda svc: svc.binding()))
 
 
 def _install_current(runtime: Any) -> Callable[..., bool]:
@@ -141,6 +150,7 @@ def build(ctx: Any, runtime: Any, profile: tuple[str, Path],  # pylint: disable=
         cards=CardPoster(_method(ctx, "post_card"), ctx.has_capability),
         self_learning=lambda: self_learning_interval(lambda: _core_config(profile[1])),
         candidate=candidate, session=host_session,
+        share_binding=lambda: _offer_binding(runtime, offer_owner),
         native_available=runtime.native.auto_suggest_available,
         present=runtime.native.present_auto_suggest,
         present_install=getattr(runtime.native, "present_install_suggest", None),

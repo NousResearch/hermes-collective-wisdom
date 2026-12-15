@@ -20,7 +20,7 @@ from test_auto_suggest_fork import ORIGIN, _Host, _learn, _turn, approval_prompt
 from test_runtime_composition import Model
 
 from hermes_wisdom_plugin import auto_suggest_host, listing_cache
-from hermes_wisdom_plugin.auto_suggest import FORK_TASK, TOOL, SuggestionStore
+from hermes_wisdom_plugin.auto_suggest import FORK_TASK, TOOL, InstallPool, SuggestionStore
 from hermes_wisdom_plugin.client import SkillList, SkillSummary
 from hermes_wisdom_plugin.contract import org_directory_name
 from hermes_wisdom_plugin.errors import WisdomNotFound, WisdomValidationError
@@ -216,7 +216,8 @@ class _InstallHost(_Host):
         return handle
 
     def build(self, **changes):  # pylint: disable=arguments-differ
-        changes.setdefault("install_pool", self.install_pool)
+        changes.setdefault('install_pool', InstallPool(
+            self.install_pool, lambda: {'account_id': 'a'}))
         changes.setdefault("install_store", self.install_store)
         changes.setdefault("install_current", self.install_current)
         return super().build(**changes)
@@ -459,7 +460,7 @@ def test_one_session_never_re_asks_about_the_same_recommended_version(tmp_path):
     assert len(host.forks) == 1 and host.pool_reads == 1
     _turn(controller, signals=DUE)
     assert len(host.forks) == 1, "the pool holds nothing this session has not judged"
-    host.pool.append(_pool([_row("skill-2", "release-notes")])[0])
+    host.pool.append({**_pool([_row('skill-2', 'release-notes')])[0], 'owner': {'account_id': 'a'}})
     _turn(controller, signals=DUE)
     assert len(host.forks) == 2
     assert "- release-notes (v2)" in host.forks[1]["prompt"]
