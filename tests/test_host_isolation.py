@@ -93,6 +93,7 @@ def _drive_one_due_turn(controller, calls, home):
         "owner": {"profile_name": "default", "local_home": str(home)},
         "content_hash": "sha-1", "shared": False, "top": False}
     controller.session = lambda: {"source": "cli"}
+    controller.share_binding = lambda: {"profile_name": "default", "local_home": str(home)}
     controller.profile_current = lambda: True
     controller.start = lambda work: work()
     controller.inject = lambda content, role="user", **target: (
