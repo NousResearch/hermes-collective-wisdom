@@ -33,6 +33,8 @@ const WISDOM_ROUTE = '/collective-wisdom'
 const ROOT_KEY = ['collective-wisdom']
 // The model writes `::wisdom-share{id="..."}` when the backend knows this plugin renders it.
 const SHARE_DIRECTIVE = 'wisdom-share'
+// `::wisdom-install{id="..."}`: the install suggestion card (install_suggest_card.py), same routes.
+const INSTALL_DIRECTIVE = 'wisdom-install'
 const SUGGESTION_ID = /^[A-Za-z0-9_-]{8,64}$/
 const CHECK_IN_MS = 4 * 60 * 1000
 
@@ -55,6 +57,8 @@ const isUnavailable = error => error?.status === 503 || error?.statusCode === 50
 const UNAVAILABLE_MESSAGE = 'Collective Wisdom is temporarily unavailable.'
 // errors.STALE_CONTROL_MESSAGE, the line Slack and Telegram show for a control no longer offered.
 const STALE_CONTROL_MESSAGE = 'This control is no longer available. Run /wisdom share <skill> again.'
+// The install card's stale line: the suggestion is gone, the team skill is still in the catalog.
+const INSTALL_STALE_MESSAGE = 'This suggestion is no longer available. Team skills are in Wisdom.'
 const CHOICE_FAILED = "Couldn't complete that. Please try again."
 
 function ReadFailure({ error, onRetry, title }) {
@@ -1288,13 +1292,13 @@ function useShareHandoff(identity, onOffer) {
   }, [identity.connectionId, identity.profile])
 }
 
-function SuggestionCardView({ busy, card, children, onChoose }) {
+function SuggestionCardView({ busy, card, children, onChoose, testId = 'wisdom-share-card' }) {
   const items = Array.isArray(card?.items) ? card.items : []
   const actions = Array.isArray(card?.actions) ? card.actions : []
   const control = action => jsx(Button, { disabled: busy, onClick: () => onChoose(action.choice), size: action.link ? 'inline' : 'sm', type: 'button', variant: action.link ? 'link' : action.primary ? 'default' : 'secondary', children: text(action.label) }, action.choice)
   const buttons = actions.filter(action => !action.link)
   const links = actions.filter(action => action.link)
-  return jsxs('section', { 'data-testid': 'wisdom-share-card', className: 'my-2 max-w-xl space-y-2 rounded-[4px] border border-(--ui-stroke-secondary) p-3', children: [
+  return jsxs('section', { 'data-testid': testId, className: 'my-2 max-w-xl space-y-2 rounded-[4px] border border-(--ui-stroke-secondary) p-3', children: [
     jsx('h3', { className: 'text-sm font-semibold text-(--ui-text-primary)', children: text(card?.title) }),
     card?.summary ? jsx('p', { className: 'text-xs leading-5 text-(--ui-text-secondary)', children: text(card.summary) }) : null,
     ...items.map((item, index) => jsxs('div', { className: 'space-y-1', children: [
@@ -1414,7 +1418,9 @@ function assertSameShareReview(displayed, current, gateway) {
   }
 }
 
-function ShareSuggestionCard({ attrs, client, sessionId, streaming }) {
+// One suggestion card's wiring, shared by the share and install cards: the owning chat, the
+// owner-bound read, the choice route and the answered state that clears with the lifecycle.
+function useSuggestionCard({ attrs, client, kind, sessionId, streaming }) {
   const connectionId = useValue(host.state.connectionId) || ''
   const profile = useValue(host.state.profile) || 'default'
   const gateway = useValue(host.state.gateway) || 'unknown'
@@ -1433,17 +1439,13 @@ function ShareSuggestionCard({ attrs, client, sessionId, streaming }) {
     : sessionId
   const session = typeof owner === 'string' && owner ? owner : null
   const ready = !streaming && Boolean(id && session && connectionId) && gateway === 'open' && client.active()
-  const key = ['share-card', lifecycle.key, session, id]
+  const key = [kind, lifecycle.key, session, id]
   // A fresh owner-bound view for each read and each answer: the card can sit in the transcript
   // longer than a view lives.
   const freshView = async () => (await client.rest('/views', { method: 'POST' })).view_id
   const card = useQuery(queryOptions(key, async () => client.rest(
     `/suggestions/${encodeURIComponent(id)}?view_id=${encodeURIComponent(await freshView())}&session_id=${encodeURIComponent(session)}`
   ), ready))
-  const openReview = value => {
-    shareHandoff.offer({ connectionId, profile, draft_id: value.draft_id, name: text(value.skill) })
-    host.navigate(WISDOM_ROUTE)
-  }
   const [failed, setFailed] = useState(false)
   const choose = useCurrentMutation(client, lifecycle, async choice => client.rest(`/suggestions/${encodeURIComponent(id)}/choice`, {
     method: 'POST', body: requestBody(await freshView(), { session_id: session, choice })
@@ -1452,7 +1454,7 @@ function ShareSuggestionCard({ attrs, client, sessionId, streaming }) {
     queryClient.setQueryData(key, value)
     setAnswered({ key: lifecycle.key, value })
   }, CHOICE_FAILED, () => { setFailed(true); card.refetch() })
-  // After a share or a failed one, the server's card says how it ended (reloads see the same).
+  // After an action, or a failed one, the server's card says how it ended (reloads see the same).
   // Keep the current in-card state mounted until refetch resolves so it never flashes back to pending.
   const reread = async () => {
     const readKey = lifecycle.key
@@ -1460,13 +1462,23 @@ function ShareSuggestionCard({ attrs, client, sessionId, streaming }) {
     if (next?.data) setAnswered({ key: readKey, value: next.data })
     else setAnswered(null)
   }
+  const loaded = (answered?.key === lifecycle.key ? answered.value : null) || card.data
+  // A failed answer says so in the card, which stays answerable.
+  const shown = loaded ? (failed ? { ...loaded, notice: CHOICE_FAILED } : loaded) : null
+  return { card, choose, connectionId, freshView, id, lifecycle, profile, ready, reread, session, shown }
+}
+
+function ShareSuggestionCard({ attrs, client, sessionId, streaming }) {
+  const { card, choose, connectionId, freshView, id, lifecycle, profile, ready, reread, session, shown } =
+    useSuggestionCard({ attrs, client, kind: 'share-card', sessionId, streaming })
+  const openReview = value => {
+    shareHandoff.offer({ connectionId, profile, draft_id: value.draft_id, name: text(value.skill) })
+    host.navigate(WISDOM_ROUTE)
+  }
   if (!ready) return null
   // Unknown here, another chat's or no longer current: the messaging cards' stale-control line.
   if (card.error) return jsx('p', { className: 'text-xs text-(--ui-text-secondary)', children: isUnavailable(card.error) ? UNAVAILABLE_MESSAGE : STALE_CONTROL_MESSAGE })
-  const loaded = (answered?.key === lifecycle.key ? answered.value : null) || card.data
-  if (!loaded) return null
-  // A failed answer says so in the card, which stays answerable.
-  const shown = failed ? { ...loaded, notice: CHOICE_FAILED } : loaded
+  if (!shown) return null
   if (shown.state === 'enrollment_required') {
     return jsx(Enrollment, { client, lifecycle, viewId: shown.view_id,
       onEnrolled: () => choose.mutate('share'), onCancel: () => choose.mutate('dismiss') }, lifecycle.key)
@@ -1478,6 +1490,96 @@ function ShareSuggestionCard({ attrs, client, sessionId, streaming }) {
     busy: choose.isPending, card: shown,
     onChoose: choice => { if (['share', 'dismiss', 'never', 'resume'].includes(choice)) choose.mutate(choice) }
   })
+}
+
+// The install suggestion card. Install posts `install` (the backend rereads the recommended row;
+// a changed one settles the card as stale), and a `confirmed` row hosts the catalog's exact
+// install review in the card: `POST /install/review` against the row's reference, the same
+// acknowledgements, `POST /install/confirm` through the view that froze the receipt, then
+// `installed` settles the row. Setup commands stay a separate consent, also in the card.
+function InstallSuggestionCard({ attrs, client, sessionId, streaming }) {
+  const { card, choose, freshView, id, lifecycle, ready, session, shown } =
+    useSuggestionCard({ attrs, client, kind: 'install-card', sessionId, streaming })
+  const [setup, setSetup] = useState(null)
+  useEffect(() => () => setSetup(null), [lifecycle.key])
+  const runSetup = useCurrentMutation(client, lifecycle, pending => client.rest('/install/setup', {
+    method: 'POST', body: requestBody(pending.view_id, { receipt: pending.receipt })
+  }), () => setSetup(null), 'Could not confirm setup. Check its status before trying again.', () => {
+    setSetup(null) // A lost acknowledgement cannot authorize another click.
+  })
+  if (!ready) return null
+  if (card.error) return jsx('p', { className: 'text-xs text-(--ui-text-secondary)', children: isUnavailable(card.error) ? UNAVAILABLE_MESSAGE : INSTALL_STALE_MESSAGE })
+  if (!shown) return null
+  if (shown.state === 'confirmed' && text(shown.reference)) {
+    return jsx(InCardInstall, { busy: choose.isPending, card: shown, client, freshView, lifecycle,
+      onCancel: () => choose.mutate('cancel'),
+      onInstalled: pending => { setSetup(pending); choose.mutate('installed') } }, `${lifecycle.key}:${session}:${id}:${shown.state}`)
+  }
+  return jsx(SuggestionCardView, {
+    testId: 'wisdom-install-card', busy: choose.isPending, card: shown,
+    children: jsx(SetupPermission, { pending: setup, busy: runSetup.isPending, onDefer: () => setSetup(null), onRun: () => runSetup.mutate(setup) }),
+    onChoose: choice => { if (['install', 'dismiss', 'never'].includes(choice)) choose.mutate(choice) }
+  })
+}
+
+// Install on the suggestion card uses the catalog's exact review and confirm routes and panels, so
+// the facts shown, the acknowledgements and the refusals are the catalog's.
+function InCardInstall({ busy, card, client, freshView, lifecycle, onCancel, onInstalled }) {
+  const name = text(card.skill) || 'this skill'
+  const [acknowledgements, setAcknowledgements] = useState({ warnings: false, partial: false, sensitive: false })
+  const [bound, setBound] = useState(null)
+  const [outcome, setOutcome] = useState(null)
+  const review = useQuery(queryOptions(['install-card-review', lifecycle.key, card.reference], async () => {
+    const viewId = await freshView()
+    const value = await client.rest('/install/review', { method: 'POST', body: requestBody(viewId, { reference: card.reference, accept_warnings: false }) })
+    return { ...value, name: label(value) !== 'Name unavailable' ? label(value) : name, operation: 'install', view_id: viewId }
+  }))
+  const reReview = useCurrentMutation(client, lifecycle, async current => {
+    const next = await client.rest('/install/review', {
+      method: 'POST', body: requestBody(current.view_id, { reference: card.reference, accept_warnings: acknowledgements.warnings })
+    })
+    if (current.content_hash !== next.content_hash || current.manifest_hash !== next.manifest_hash || warningIdentity(current) !== warningIdentity(next)) {
+      throw new Error('The exact package or scanner findings changed. Start a fresh review and acknowledge the new facts.')
+    }
+    return { ...next, name: current.name, operation: 'install', view_id: current.view_id }
+  }, setBound, 'Could not bind the package acknowledgements', () => {
+    setBound(null)
+    setAcknowledgements({ warnings: false, partial: false, sensitive: false })
+  })
+  const confirm = useCurrentMutation(client, lifecycle, async current => ({
+    reviewed: current,
+    result: await client.rest('/install/confirm', {
+      method: 'POST', body: requestBody(current.view_id, { receipt: current.receipt, accept_partial: acknowledgements.partial })
+    })
+  }), async ({ reviewed, result }, token, isCurrent) => {
+    if (!completedFileChange('install', result)) {
+      setOutcome({ ...(result || { state: 'unknown' }), name: reviewed.name })
+      return
+    }
+    const pending = Array.isArray(reviewed.setup_commands) && reviewed.setup_commands.length
+      ? { receipt: reviewed.receipt, commands: reviewed.setup_commands, name: reviewed.name, operation: 'install', view_id: reviewed.view_id }
+      : null
+    onInstalled(pending)
+    if (!pending && isCurrent(token)) host.notify({ kind: 'success', message: `✅ ${reviewed.name} installed` })
+  }, 'The reviewed package action was not applied')
+  const value = bound || review.data
+  const working = busy || confirm.isPending || reReview.isPending || review.isFetching
+  const header = { title: `📥 Install ${name}`, summary: 'The exact package your team recommends. Nothing is installed until you confirm it.' }
+  if (review.isPending) return jsx(SuggestionCardView, { testId: 'wisdom-install-card', busy: true, card: { ...header, notice: 'Preparing the install review.' } })
+  if (review.error) {
+    return jsx(SuggestionCardView, { testId: 'wisdom-install-card', busy: working, card: header, children: jsxs('div', { className: 'space-y-2', children: [
+      jsx('p', { className: 'text-xs leading-5 text-(--ui-text-secondary)', children: isUnavailable(review.error) ? UNAVAILABLE_MESSAGE : "Couldn't prepare the install review." }),
+      jsxs('div', { className: 'flex justify-end gap-2 pt-1', children: [
+        jsx(Button, { disabled: working, onClick: onCancel, size: 'sm', type: 'button', variant: 'secondary', children: 'Cancel' }),
+        jsx(Button, { disabled: working, onClick: () => review.refetch(), size: 'sm', type: 'button', children: 'Try again' })
+      ] })
+    ] }) })
+  }
+  return jsx(SuggestionCardView, { testId: 'wisdom-install-card', busy: working, card: header, children: jsxs('div', { className: 'space-y-2', children: [
+    jsx(ReviewAcknowledgements, { busy: reReview.isPending, kind: 'install', onChange: setAcknowledgements, onReview: () => reReview.mutate(value), review: value, value: acknowledgements }),
+    jsx(ReviewPanel, { acknowledgements, busy: working, kind: 'install', onCancel, onConfirm: () => confirm.mutate(value), review: value }),
+    jsx(OperationOutcome, { kind: 'Install', result: outcome })
+  ] }) })
 }
 
 function Enrollment({ client, lifecycle, viewId, onEnrolled, onCancel }) {
@@ -1720,13 +1822,18 @@ export default {
       { id: 'slash-dialog', area: COMPOSER_AREAS.top, render: () => jsx(WisdomDialogHost, { client }) },
       { id: 'slash-middleware', area: COMPOSER_AREAS.middleware, order: 40, data: { handler: openDiscovery } }
     ]
-    // Hosts with transcript directives render the share suggestion card in the chat. The backend
-    // sends the directive only while this check-in is fresh; elsewhere it sends the text card.
+    // Hosts with transcript directives render the share and install suggestion cards in the chat.
+    // The backend sends a directive only while this check-in is fresh; elsewhere it sends the
+    // text card. One check-in covers both cards.
     const directiveArea = typeof pluginSdk.TRANSCRIPT_DIRECTIVE_AREA === 'string' ? pluginSdk.TRANSCRIPT_DIRECTIVE_AREA : null
     if (directiveArea) {
       contributions.push({ id: 'share-card', area: directiveArea, data: {
         name: SHARE_DIRECTIVE,
         render: props => jsx(ShareSuggestionCard, { attrs: props?.attrs, client, sessionId: props?.sessionId, streaming: props?.streaming === true })
+      } })
+      contributions.push({ id: 'install-card', area: directiveArea, data: {
+        name: INSTALL_DIRECTIVE,
+        render: props => jsx(InstallSuggestionCard, { attrs: props?.attrs, client, sessionId: props?.sessionId, streaming: props?.streaming === true })
       } })
       const timers = { handle: null }
       const checkIn = () => { if (active) client.rest('/suggestions/desktop-card', { method: 'POST' }).catch(() => undefined) }

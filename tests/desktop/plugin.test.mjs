@@ -2050,3 +2050,4 @@ test('v0 Desktop offers no Portal draft review path anywhere in the plugin', asy
 // The Desktop chat share card, on the same harness.
 globalThis.__wisdomHarness = { React, QueryClient, QueryClientProvider, createRoot, act, settle, click, loadPlugin, baseHandler }
 await import('./share-card.cases.mjs')
+await import('./install-card.cases.mjs')

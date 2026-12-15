@@ -21,6 +21,8 @@ provides_hooks:
   - on_skill_lifecycle
 provides_tools:
   - wisdom_share_suggestion
+  # Install suggestions from the org-recommended pool; registers only on a host that forks.
+  - wisdom_install_suggestion
 capabilities:
   - llm.session_fork
   - llm.side_question

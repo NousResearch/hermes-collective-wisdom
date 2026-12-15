@@ -18,8 +18,10 @@ from typing import Any, Callable
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .auto_suggest import suggestion_store
+from .auto_suggest import SuggestionStore, suggestion_store
 from .auto_suggest_card import desktop_answer, desktop_card
+from .install_suggest import INSTALL_KIND, INSTALL_STATE_KEY, install_recommended
+from .install_suggest_card import desktop_install_answer, desktop_install_card
 from .enrollment_review import accept_enrollment
 from .errors import (
     WisdomAuthError,
@@ -137,12 +139,14 @@ class PreparedReviewBody(ViewBody):
 
 
 class SuggestionBody(ViewBody):
-    """Answer one automatic share suggestion from its card in this Desktop chat.
+    """Answer one automatic share or install suggestion from its card in this Desktop chat.
 
-    ``keep`` is the in-card share review's Cancel: the private draft stays unshared."""
+    ``keep`` is the in-card share review's Cancel: the private draft stays unshared. On an
+    install card ``install`` rereads the row and hands over the install review, ``cancel`` is
+    that review's Cancel, and ``installed`` records that the review was confirmed and applied."""
 
     session_id: str = Field(min_length=1, max_length=256)
-    choice: str = Field(pattern=r"^(share|dismiss|never|keep|resume)$")
+    choice: str = Field(pattern=r"^(share|dismiss|never|keep|resume|install|cancel|installed)$")
 
 
 @dataclass(slots=True)
@@ -518,9 +522,11 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
 
     def suggestion(self, service: Any, view_id: str, suggestion_id: str,
                    session_id: str) -> dict[str, Any]:
-        """The card for one automatic share suggestion made in this Desktop chat."""
+        """The card for one automatic share or install suggestion made in this Desktop chat."""
         self._require_view(service, view_id)
         store, row = _suggestion(service, suggestion_id, session_id)
+        if row.get("kind") == INSTALL_KIND:
+            return desktop_install_card(store, row)
         publication = _row_publication(service, row)
         if isinstance(publication, dict) and publication.get("publication_state") == "published":
             skill_id = (publication.get("publication_result") or {}).get("skill_id")
@@ -542,9 +548,19 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
     def answer_suggestion(  # pylint: disable=too-many-arguments
         self, service: Any, view_id: str, suggestion_id: str, session_id: str, *, choice: str,
     ) -> dict[str, Any]:
-        """Confirm share, Don't share or Never, once; Confirm prepares the private draft."""
+        """Confirm share, Don't share or Never, once; Confirm prepares the private draft.
+
+        An install row takes Install (the recommended row is reread, then the card walks the
+        install review), Not now, Don't suggest again, cancel and installed.
+        """
         self._require_view(service, view_id)
         store, row = _suggestion(service, suggestion_id, session_id)
+        if row.get("kind") == INSTALL_KIND:
+            result = desktop_install_answer(
+                store, row, choice, lambda skill_id, version: _install_current(
+                    service, skill_id, version))
+            self._require_view(service, view_id)
+            return result
         if choice == "resume":
             if not row.get("kept") or not row.get("uploaded_private"):
                 raise WisdomConflict("Collective Wisdom review is not resumable")
@@ -752,10 +768,25 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
         return self._named_outcome(result, review.snapshot)
 
 
+def _install_current(service: Any, skill_id: str, version: int) -> bool:
+    """Reread one recommended row before Install opens the review (owner-checked read)."""
+    try:
+        return install_recommended(service.skill_detail(skill_id), skill_id, int(version))
+    except WisdomAuthError:
+        raise
+    except WisdomError:
+        return False
+
+
 def _suggestion(service: Any, suggestion_id: str, session_id: str):
-    """This profile's suggestion store and one row, only for the chat it was made in."""
+    """This profile's suggestion store and one row (share, else install), only for the chat it
+    was made in."""
     store = suggestion_store(service)
     row = store.get(str(suggestion_id))
+    if row is None:
+        store = SuggestionStore(getattr(service, "_state"), Path(getattr(service, "root")),
+                                key=INSTALL_STATE_KEY)
+        row = store.get(str(suggestion_id))
     route = (row or {}).get("route") or {}
     if (row is None or not session_id or route.get("platform") != "desktop"
             or session_id not in {row.get("session_id"), route.get("session_key")}):

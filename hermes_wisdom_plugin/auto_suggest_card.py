@@ -46,12 +46,30 @@ def card_plan(suggestion: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def auto_suggest_view(record: dict[str, Any]) -> NativeView:
-    """Pending: the three choices. Done: one line that says what happened."""
+def record_parts(record: dict[str, Any]) -> tuple[dict[str, Any], str, str | None]:
+    """A suggestion card record's plan, the safe skill name and the owner's choice, if any."""
     raw_plan, raw_result = record.get("plan"), record.get("result")
     plan: dict[str, Any] = raw_plan if isinstance(raw_plan, dict) else {}
-    name = _safe(plan.get("skill_name"))
     choice = raw_result.get("choice") if isinstance(raw_result, dict) else None
+    return plan, _safe(plan.get("skill_name")), choice
+
+
+def closed_view(name: str) -> NativeView:
+    """A suggestion card that is neither pending nor answered by the owner."""
+    return NativeView("Hermes Collective Wisdom", f"Suggestion for {name} closed.", dismissed=True)
+
+
+def pending_detail(plan: dict[str, Any]) -> str:
+    """The description and Hermes's reason, each on its own line when present."""
+    return "\n".join(line for line in (
+        plan.get("description") and _safe(plan.get("description")),
+        plan.get("reason") and "Hermes's reason: " + _safe(plan.get("reason")),
+    ) if line)
+
+
+def auto_suggest_view(record: dict[str, Any]) -> NativeView:
+    """Pending: the three choices. Done: one line that says what happened."""
+    plan, name, choice = record_parts(record)
     if record.get("state") == "completed" and choice == "dismiss":
         return NativeView("Not shared", f"Hermes won't suggest this version of {name} again.",
                           dismissed=True)
@@ -59,16 +77,11 @@ def auto_suggest_view(record: dict[str, Any]) -> NativeView:
         return NativeView("Not shared", f"Hermes won't suggest {name} again. To undo: "
                           f"/wisdom suggestions allow {name}", dismissed=True)
     if record.get("state") != "pending":
-        return NativeView("Hermes Collective Wisdom", f"Suggestion for {name} closed.",
-                          dismissed=True)
-    detail = [line for line in (
-        plan.get("description") and _safe(plan.get("description")),
-        plan.get("reason") and "Hermes's reason: " + _safe(plan.get("reason")),
-    ) if line]
+        return closed_view(name)
     return NativeView(
         "📤 Share this skill?",
         f"Hermes thinks {name} could help your team.",
-        [NativeItem(name, "\n".join(detail), literal_detail=True)],
+        [NativeItem(name, pending_detail(plan), literal_detail=True)],
         # Not now, then Share rightmost; Don't ask again is a quiet link below them.
         actions=[NativeAction(LABELS[DISMISS], DISMISS, align="right"),
                  NativeAction(LABELS[SHARE], SHARE, primary=True, align="right"),
@@ -81,27 +94,69 @@ def _store(controller: Any) -> SuggestionStore:
     return SuggestionStore(controller.state.state, controller.state.root, clock=controller.clock)
 
 
+def owner_choice(action: str, authority: Any, *, dismiss: str, never: str, confirm: str) -> str:
+    """One card control to ``dismiss``, ``never`` or ``confirm``; a changed route or an unknown
+    (old, forged) control is refused."""
+    if authority() is not True:
+        raise WisdomConflict("Collective Wisdom route changed")
+    if action in {dismiss, never}:
+        return "dismiss" if action == dismiss else "never"
+    if action != confirm:
+        raise WisdomValidationError("Collective Wisdom action was not recognized")
+    return "confirm"
+
+
+def complete_record(controller: Any, record: dict[str, Any], choice: str) -> dict[str, Any]:
+    """Settle a pending card record with the owner's choice, exactly once."""
+    done = {**record, "state": "completed", "result": {"choice": choice},
+            "display_ready": False, "updated_at": controller.clock()}
+    if not controller.state.compare_replace(record, done):
+        raise WisdomConflict("Collective Wisdom review changed; open it again")
+    return done
+
+
+def claim_record(controller: Any, record: dict[str, Any], action: str) -> dict[str, Any]:
+    """Mark a pending card record as preparing its review, exactly once."""
+    claimed = {**record, "state": "preparing", "effect_action": action,
+               "updated_at": controller.clock()}
+    if not controller.state.compare_replace(record, claimed):
+        raise WisdomConflict("Collective Wisdom review changed; open it again")
+    return claimed
+
+
+def adopt_review(controller: Any, record: dict[str, Any], claimed: dict[str, Any],
+                 request: Any, *, key: str) -> dict[str, Any]:
+    """Request the review; it takes over this card and its unposted twin is retired. A refused
+    request puts the pending record back."""
+    try:
+        review = request()
+    except Exception:
+        controller.state.compare_replace(claimed, record)
+        raise
+    merged = {**review, "id": record["id"], "message_id": record["message_id"],
+              "created_at": record["created_at"], "display_ready": False,
+              key: copy.deepcopy(record["plan"])}
+    replaced = controller.state.compare_replace(claimed, merged)
+    controller.state.compare_replace(review, {**review, "state": "cancelled"})
+    if not replaced:
+        raise WisdomConflict("Collective Wisdom review changed; open it again")
+    return merged
+
+
 def act_auto_suggest(  # pylint: disable=too-many-arguments,too-many-positional-arguments
     controller: Any, record: dict[str, Any], action: str, service: Any, invocation: Any,
     authority: Any,
 ) -> dict[str, Any]:
     """Apply one owner choice exactly once; the record is already owner-checked."""
-    if authority() is not True:
-        raise WisdomConflict("Collective Wisdom route changed")
-    if action in {DISMISS, NEVER}:
-        return _decline(controller, record, "dismiss" if action == DISMISS else "never",
-                        invocation.platform)
-    if action != SHARE:
-        raise WisdomValidationError("Collective Wisdom action was not recognized")
+    choice = owner_choice(action, authority, dismiss=DISMISS, never=NEVER, confirm=SHARE)
+    if choice != "confirm":
+        return _decline(controller, record, choice, invocation.platform)
     return _confirm(controller, record, service, invocation)
 
 
 def _decline(controller: Any, record: dict[str, Any], choice: str, source: str) -> dict[str, Any]:
     plan = record["plan"]
-    done = {**record, "state": "completed", "result": {"choice": choice},
-            "display_ready": False, "updated_at": controller.clock()}
-    if not controller.state.compare_replace(record, done):
-        raise WisdomConflict("Collective Wisdom review changed; open it again")
+    done = complete_record(controller, record, choice)
     if choice == "dismiss":
         _store(controller).dismiss(plan["skill_name"], plan["content_hash"], source=source)
     else:
@@ -113,23 +168,9 @@ def _confirm(controller: Any, record: dict[str, Any], service: Any,
              invocation: Any) -> dict[str, Any]:
     """Turn this card into the normal share review, in place."""
     plan = record["plan"]
-    claimed = {**record, "state": "preparing", "effect_action": SHARE,
-               "updated_at": controller.clock()}
-    if not controller.state.compare_replace(record, claimed):
-        raise WisdomConflict("Collective Wisdom review changed; open it again")
-    try:
-        review = controller.request_share(service, invocation, plan["skill_name"])
-    except Exception:
-        controller.state.compare_replace(claimed, record)
-        raise
-    # The share review takes over this card; its unposted twin is retired.
-    merged = {**review, "id": record["id"], "message_id": record["message_id"],
-              "created_at": record["created_at"], "display_ready": False,
-              "auto_suggest": copy.deepcopy(plan)}
-    replaced = controller.state.compare_replace(claimed, merged)
-    controller.state.compare_replace(review, {**review, "state": "cancelled"})
-    if not replaced:
-        raise WisdomConflict("Collective Wisdom review changed; open it again")
+    claimed = claim_record(controller, record, SHARE)
+    merged = adopt_review(controller, record, claimed, lambda: controller.request_share(
+        service, invocation, plan["skill_name"]), key="auto_suggest")
     _store(controller).record("choice", plan["skill_name"], choice="share",
                               source=invocation.platform)
     return copy.deepcopy(merged)

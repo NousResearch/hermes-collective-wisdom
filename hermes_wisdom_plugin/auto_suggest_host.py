@@ -12,7 +12,12 @@ from typing import Any, Callable, Mapping
 
 from .auto_suggest import AutoSuggest, SuggestionStore, self_learning_interval
 from .card_delivery import CardPoster
+from .errors import WisdomError
 from .gateway_endpoint import host_config_loader
+from .install_suggest import (
+    INSTALL_LISTING_TTL_SECONDS, INSTALL_STATE_KEY, install_candidates, install_recommended,
+    local_os,
+)
 from . import runtime as _runtime
 from .top_skills import _home_override, _profile_home, session_surface
 
@@ -46,12 +51,64 @@ def _method(ctx: Any, name: str) -> Callable[..., Any] | None:
     return value if callable(value) else None
 
 
-def build(ctx: Any, runtime: Any, profile: tuple[str, Path],
-          setting: Callable[[str, Any], Any], *, fork_task: str | None = None) -> AutoSuggest:
+def _install_pool(runtime: Any,
+                  install_store: SuggestionStore) -> Callable[[], list[dict[str, Any]]]:
+    """The org-recommended, not-installed pool from one owner-checked listing read.
+
+    The Gateway rows come through the shared listing cache with this reader's quarter-hour
+    bound (``INSTALL_LISTING_TTL_SECONDS``); the local installation status is read every
+    time. Empty before enrollment (``search_skills`` requires setup) and on any Wisdom or
+    network failure: a missing pool is never an error for the turn.
+    """
+    def install_pool() -> list[dict[str, Any]]:
+        service = runtime._service()  # pylint: disable=protected-access
+        try:
+            owner = service.binding()
+            try:
+                rows = service.search_skills(listing_ttl=INSTALL_LISTING_TTL_SECONDS)
+            except WisdomError:
+                return []
+            if service.binding() != owner:
+                return []
+            # The owner rides on each entry so the card can refuse another account later. The
+            # whole filtered list comes out: the controller caps it after removing what the
+            # session already judged, so a skill ranked past the cap is reached on a later turn.
+            return [{**item, "owner": owner} for item in install_candidates(
+                rows, suppressed=install_store.suppressed, seen=install_store.seen,
+                local_os=local_os(), limit=len(rows) if isinstance(rows, list) else 0)]
+        finally:
+            runtime._close_service(service)  # pylint: disable=protected-access
+    return install_pool
+
+
+def _install_current(runtime: Any) -> Callable[[str, int], bool]:
+    """Reread one recommended row by Gateway skill id, owner-checked on both sides: still
+    active, recommended at exactly ``version``, and ``not_installed`` here."""
+    def install_current(skill_id: str, version: int) -> bool:
+        service = runtime._service()  # pylint: disable=protected-access
+        try:
+            owner = service.binding()
+            try:
+                detail = service.skill_detail(skill_id)
+            except WisdomError:
+                return False
+            if service.binding() != owner:
+                return False
+            return install_recommended(detail, skill_id, version)
+        finally:
+            runtime._close_service(service)  # pylint: disable=protected-access
+    return install_current
+
+
+def build(ctx: Any, runtime: Any, profile: tuple[str, Path],  # pylint: disable=too-many-arguments
+          setting: Callable[[str, Any], Any], *, fork_task: str | None = None,
+          installs: bool = False) -> AutoSuggest:
     """Wire the controller to this plugin's host context and runtime.
 
     ``ctx.fork_session``, ``ctx.side_question`` and ``ctx.post_card`` are detected here, at
     register time; which one runs is decided per turn by the capability the user granted.
+    ``installs`` says the install tool is registered (``__init__``): only then is the pool
+    wired, so the fork never names a tool the session does not advertise.
     """
     store = SuggestionStore(ctx.state, runtime.root)
 
@@ -70,8 +127,12 @@ def build(ctx: Any, runtime: Any, profile: tuple[str, Path],
         finally:
             runtime._close_service(service)  # pylint: disable=protected-access
 
+    install_store = SuggestionStore(ctx.state, runtime.root, key=INSTALL_STATE_KEY)
     return AutoSuggest(
-        store=store,
+        store=store, install_store=install_store,
+        install_pool=_install_pool(runtime, install_store) if installs and fork_task is not None
+        else None,
+        install_current=_install_current(runtime),
         side_question=_method(ctx, "side_question"), has_capability=ctx.has_capability,
         fork_session=_method(ctx, "fork_session"), fork_task=fork_task,
         plugin_id=str(getattr(runtime, "plugin_id", "") or "collective-wisdom"),
@@ -81,5 +142,6 @@ def build(ctx: Any, runtime: Any, profile: tuple[str, Path],
         candidate=candidate, session=host_session,
         native_available=runtime.native.auto_suggest_available,
         present=runtime.native.present_auto_suggest,
+        present_install=getattr(runtime.native, "present_install_suggest", None),
         profile=profile[0], profile_current=lambda: _runtime.current_profile() == profile,
     )
