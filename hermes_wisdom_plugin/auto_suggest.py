@@ -1060,6 +1060,9 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
         else:
             offer['installs'] = {slug: item for slug, item in offer['installs'].items()
                                  if self.install_store.allows(item)}
+        # A local dismissal can land while the team binding is being refreshed.
+        offer['skills'] = {name: item for name, item in offer['skills'].items()
+                           if self.store.allows(item)}
         return len(offer['skills']) + len(offer['installs'])
 
     def _run_fork(self, token: str, offer: dict[str, Any]) -> str:

@@ -137,6 +137,37 @@ def _interrupt_at(store, ctl, when, stop):
         ctl.cards.post = refuse
 
 
+@pytest.mark.parametrize('action', ['never', 'dismiss', None])
+def test_local_stop_during_final_team_check(background, library, monkeypatch, action):
+    host, cards, ctl = background
+    _learn(ctl)
+    service = SimpleNamespace(binding=library.service.binding, root=host.store.root,
+                              _state=host.store.state,
+                              share_candidate=lambda _: host.facts['incident'])
+    pool, prompt = ctl.install_pool, auto_suggest.fork_prompt
+    composed, replies = [], []
+
+    def compose(*args):
+        composed.append(prompt(*args))
+        return composed[-1]
+
+    def binding():
+        if action and composed and not replies:
+            replies.append(auto_suggest.slash_suggestions([action, 'incident'], service))
+        return pool.binding()
+
+    monkeypatch.setattr(auto_suggest, 'fork_prompt', compose)
+    ctl.install_pool = type(pool)(pool, binding)
+    _turn(ctl, signals=DUE, platform='desktop')
+    if action:
+        assert len(replies) == 1 and "won't suggest" in replies[0]
+    assert 'Review incident notes.' in composed[0]
+    assert len(host.forks) == len(cards.posted) == 1 and not host.injected
+    sent = host.forks[0]['prompt']
+    assert 'Team description sentinel' in sent
+    assert ('Review incident notes.' in sent) is (action is None)
+
+
 def test_stopped_team_version_does_not_remove_sibling(tmp_path, monkeypatch):
     host, cards, ctl = install._build(tmp_path)
     sibling = {**host.pool[0], 'slug': 'weekly-report', 'skill_id': 'skill-2'}
