@@ -86,10 +86,11 @@ def test_the_isolated_host_keeps_http_catalog_and_skips_only_native_handlers(
         _unload(module_name)
 
 
-def _drive_one_due_turn(controller, calls):
+def _drive_one_due_turn(controller, calls, home):
     """A created skill, then a due attended CLI turn (dependencies outside the host faked)."""
     controller.candidate = lambda name: {
         "name": name, "description": "Review incident notes.", "uses": 4, "edits": 1,
+        "owner": {"profile_name": "default", "local_home": str(home)},
         "content_hash": "sha-1", "shared": False, "top": False}
     controller.session = lambda: {"source": "cli"}
     controller.profile_current = lambda: True
@@ -115,7 +116,7 @@ def test_a_fork_session_that_raises_degrades_to_the_side_question(tmp_path, monk
         plugin.register(context)
         controller = calls["handlers"][0].__self__
         assert controller.mode() == "fork"
-        _drive_one_due_turn(controller, calls)
+        _drive_one_due_turn(controller, calls, tmp_path)
         assert len(calls["forks"]) == 1
         assert [token for token, _prompt, _timeout in calls["asked"]] == ["tok"]
         assert len(calls["injected"]) == 1 and "incident" in calls["injected"][0][0]
