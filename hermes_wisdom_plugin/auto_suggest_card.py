@@ -363,6 +363,16 @@ def _confirmed_card(row: dict[str, Any], publication: dict[str, Any] | None) -> 
                                     f"{name}: you chose {LABELS[SHARE]}."))}
 
 
+def recovery_card(row, publication):
+    """Show the original operation, never a draft for the new offer's bytes."""
+    if row['operation_id'] != publication.get('operation_id'):
+        raise WisdomConflict('The earlier share changed. Check publication status.')
+    title, detail = publication_copy(publication)
+    return {'state': 'settled', 'operation_id': row['operation_id'],
+            **_view_json(NativeView('Earlier share', _safe(row['skill']),
+                                    [NativeItem(title, detail)]))}
+
+
 def desktop_card(store: SuggestionStore, row: dict[str, Any],
                  publication: dict[str, Any] | None = None) -> dict[str, Any]:
     """The card the Desktop chat shows for one suggestion row, in the messaging card's words.

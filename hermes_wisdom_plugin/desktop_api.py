@@ -19,7 +19,7 @@ from typing import Any, Callable
 from pydantic import BaseModel, ConfigDict, Field
 
 from .auto_suggest import SuggestionStore, suggestion_store
-from .auto_suggest_card import desktop_answer, desktop_card
+from .auto_suggest_card import desktop_answer, desktop_card, recovery_card
 from .install_suggest import INSTALL_KIND, INSTALL_STATE_KEY, install_recommended
 from .install_suggest_card import desktop_install_answer, desktop_install_card
 from . import connection
@@ -496,6 +496,10 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
             self._require_view(service, view_id, offer=(suggestion_id, session_id))
             return waiting
         publication = _row_publication(service, row)
+        if row.get('state') == 'recovery':
+            result = recovery_card(row, service.publication_status(row['operation_id']))
+            self._require_view(service, view_id)
+            return result
         if isinstance(publication, dict) and publication.get("publication_state") == "published":
             skill_id = (publication.get("publication_result") or {}).get("skill_id")
             if skill_id:
@@ -540,21 +544,30 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
         self._require_view(service, view_id, offer=(suggestion_id, session_id))
         if selected is None:
             return connection.connection_card(service, store, row)
+        result = self._share_choice(service, view_id, (store, row), selected)
+        self._require_view(service, view_id, offer=(suggestion_id, session_id))
+        return result
+
+    def _share_choice(self, service, view_id, offer, choice):
+        store, row = offer
+        if choice == 'share' and callable(getattr(service, 'share_status', None)):
+            pending = service.share_status(row['skill'])
+            self._require_view(service, view_id)
+            if pending:
+                return _recover_offer(store, row, pending)
 
         def prepare(name):
             def current():
-                return (self._require_view(service, view_id, offer=(suggestion_id, session_id))
-                        and connection.live(store, row)
+                self._require_view(service, view_id, offer=(row['id'], row['session_id']))
+                return (connection.live(store, row)
                         and connection.exact_source(service, name, row['content_hash'])
-                        and (store.get(suggestion_id) or {}).get('state') == 'preparing')
+                        and store.get(row['id']) == {**row, 'state': 'preparing'})
 
             if not current():
                 raise WisdomAuthError('This suggestion has changed.')
             return service.suggest(name, allow_model_review=None, may_apply=current)
 
-        result = desktop_answer(store, row, selected, prepare)
-        self._require_view(service, view_id, offer=(suggestion_id, session_id))
-        return result
+        return desktop_answer(store, row, choice, prepare)
 
     def candidates(self, service: Any, view_id: str) -> dict[str, Any]:
         """Read current local candidates without granting publication authority."""
@@ -768,6 +781,14 @@ def _install_current(service: Any, skill_id: str, version: int) -> bool:
         raise
     except WisdomError:
         return False
+
+
+def _recover_offer(store, row, pending):
+    retained = store.transition(row['id'], 'presented', 'recovery', expected_row=row,
+                                operation_id=pending['operation_id'])
+    if not retained:
+        raise WisdomConflict('This suggestion has changed.')
+    return recovery_card(retained, pending)
 
 
 def _retire_changed_offer(service, view, owner, offer):

@@ -9,6 +9,7 @@ import sys
 from .errors import ShareCopyError, WisdomAuthError, WisdomError, WisdomNotFound, WisdomConflict
 from .package import PackagePolicyError
 from .portal_urls import safe_portal_url
+from .publication_copy import recovery_hint
 from .terminal_ui import (
     edit_prepared, gateway_findings, has_reviewable_warnings, render_file_preview,
     render_findings, render_gateway_findings, render_inventory, review_identity,
@@ -228,7 +229,8 @@ def _outcome(result, skill, team):
                        + "\nAcknowledge them and finish with: hermes wisdom share "
                        + shlex.quote(text(skill)) + " --accept-warnings"), 1
     return _result("uncertain", skill, "We could not confirm the result. Nothing will be resent. "
-                   "Check with: hermes wisdom publication status " + operation), 2
+                   "Check with: hermes wisdom publication status " + operation
+                   + recovery_hint(result)), 2
 
 
 def _submit(service, receipt, skill):

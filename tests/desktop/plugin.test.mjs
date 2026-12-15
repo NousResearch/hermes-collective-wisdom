@@ -1801,6 +1801,8 @@ test('pending actions remain visible in their own view after reopening', async t
   assert.match(mounted.container.textContent, /Check its status before trying again/)
   await click(button(mounted, 'Contribute'))
   assert.match(mounted.container.textContent, /Publication requires attention for Name unavailable/)
+  assert.match(mounted.container.textContent, /hermes wisdom publication reopen op-share/)
+  assert.match(mounted.container.textContent, /may finish publishing/i)
   assert.doesNotMatch(mounted.container.textContent, /op-install/)
   assert.ok([...mounted.container.querySelectorAll('h3')].every(node => !node.textContent.includes('opaque-')))
   await click(button(mounted, 'Catalog'))

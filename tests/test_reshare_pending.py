@@ -97,6 +97,7 @@ def test_second_native_share_shows_status_for_other_unfinished_phase(tmp_path):
     view = controller.view(record)
     assert view.title == "Hermes Collective Wisdom"
     assert "hasn't finished" in view.to_text()
+    assert f'hermes wisdom publication reopen {operation_id}' in view.to_text()
     assert not any(a.primary for a in view.actions)
     controller.bind_message(record["id"], caller, "card-1")
     cancelled = controller.act(record["id"], "cancel", kernel, replace(caller, message_id="card-1"))

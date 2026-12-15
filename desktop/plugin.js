@@ -563,6 +563,11 @@ function OperationOutcome({ kind, result }) {
     jsx('h3', { className: 'text-xs font-semibold', children: setupRan ? `✅ ${subject} ${kind === 'Update' ? 'updated' : 'installed'}` : setupIncomplete ? `${subject}: files ${kind === 'Update' ? 'updated' : 'installed'}; setup incomplete` : `${kind} requires attention for ${subject}` }),
     jsx('p', { className: 'text-xs text-(--ui-text-secondary)', children: setupRan ? 'Setup ran successfully. Have your agent confirm the skill is ready before using it.' : setupIncomplete ? setupDetail : shareUnlinked ? 'Shared successfully, but local updates are not linked yet. See details for recovery.' : 'The service did not report a completed result. Check current status before deciding what to do next.' }),
     setupRan ? null : jsx('p', { className: 'text-xs text-(--ui-text-tertiary)', children: 'Check its status before trying again. This action will not retry automatically.' }),
+    kind === 'Publication' && result.phase?.endsWith('_unknown') && /^[a-zA-Z0-9][a-zA-Z0-9_-]+$/.test(result.operation_id || '')
+      ? jsxs('p', { className: 'text-xs', children: [
+          'Reopening may finish publishing the original version. In the same profile, run: ',
+          jsx('code', { children: `hermes wisdom publication reopen ${result.operation_id}` })
+        ] }) : null,
     jsxs('details', { children: [
       jsx('summary', { className: 'cursor-pointer text-xs text-(--ui-text-tertiary)', children: 'Technical details' }),
       jsxs('div', { className: 'mt-2 space-y-1', children: [

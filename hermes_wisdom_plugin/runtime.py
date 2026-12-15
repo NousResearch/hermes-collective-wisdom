@@ -466,23 +466,30 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         if self._local_identity() is None:
             return {"configured": False, "state": "not_configured", "reason": "not_configured"}
         result = self._open().status()
-        if include_operations and result.get("configured"):
-            owner = self.discovery_owner()
-            if owner.get("installation_id") != result.get("installation_id"):
-                raise WisdomAuthError("Collective Wisdom device changed")
-            managed = [
-                {"operation_id": operation["id"], "kind": operation["kind"],
-                 "stage": operation["stage"], "skill_id": operation["skill_id"]}
-                for operation in self.installed.pending_operations()
-                if operation.get("payload", {}).get("owner") == owner
-            ]
-            assert self._direct_state is not None
-            local = self._direct_state.pending_direct_operations(owner)
-            result["pending_operations"] = managed + local
-            if owner != self.discovery_owner():
-                raise WisdomAuthError("Collective Wisdom device changed")
+        if include_operations and result.get('installation_id'):
+            result['pending_operations'] = self._pending_operations(result)
         self.check_owner()
         return result
+
+    def _pending_operations(self, device):
+        """A reserved publication owner is not a registered installation."""
+        owner = self._open().owner(active=False)
+        if owner['installation_id'] != device['installation_id']:
+            raise WisdomAuthError('Collective Wisdom device changed')
+        access = self.access()
+        managed = device['configured'] and access['can_install']
+        rows = [
+            {'operation_id': op['id'], 'kind': op['kind'], 'stage': op['stage'],
+             'skill_id': op['skill_id']}
+            for op in self.installed.pending_operations()
+            if op.get('payload', {}).get('owner') == owner
+        ] if managed else []
+        allowed = {'publication': access['can_publish'], 'wisdom_setup': managed}
+        rows.extend(item for item in self._direct().pending_direct_operations(owner)
+                    if allowed.get(item['kind']))
+        if access != self.access() or owner != self._open().owner(active=managed):
+            raise WisdomAuthError('Collective Wisdom device changed')
+        return rows
 
     def inventory_owner(self):
         """Allow an empty local inventory only before any enrollment or install."""
@@ -615,6 +622,10 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         """Prepare one exact owner-private local draft without submission authority."""
 
         _require_current(may_apply)
+        pending = self.share_status(skill_name)
+        if pending:
+            raise WisdomConflict('Check the earlier share: hermes wisdom publication status '
+                                 + pending['operation_id'])
         owner = self.ensure_publication(may_apply=may_apply)
         _require_current(may_apply)
         self.local_state.bind_owner(owner)

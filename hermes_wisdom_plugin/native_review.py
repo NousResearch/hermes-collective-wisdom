@@ -1680,9 +1680,10 @@ def _share_status_view(plan: dict[str, Any], state: str) -> NativeView:
                          "for review and couldn't be reopened here. Nothing new was uploaded. "
                          f"Run /wisdom share {name} again to retry.")
     else:
-        title, detail = ("Earlier share still in progress", "An earlier share of this skill "
-                         "hasn't finished. Nothing new was uploaded. Run /wisdom share "
-                         f"{name} again to check on it.")
+        from .publication_copy import recovery_hint  # pylint: disable=import-outside-toplevel
+        title = 'Earlier share still in progress'
+        detail = ("An earlier share of this skill hasn't finished. Nothing new was uploaded."
+                  + (recovery_hint(status) or f' Run /wisdom share {name} again to check on it.'))
     return NativeView(
         "Hermes Collective Wisdom", name, [NativeItem(title, detail)],
         actions=[NativeAction("OK", "cancel")] if state == "pending" else [],

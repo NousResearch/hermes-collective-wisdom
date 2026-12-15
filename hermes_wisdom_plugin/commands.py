@@ -1333,9 +1333,14 @@ def _page_number(value: str, usage: str) -> int:
 
 
 def _render_status(value: object) -> str:
+    from .publication_copy import recovery_hint  # pylint: disable=import-outside-toplevel
     data = value if isinstance(value, dict) else {}
     detail = access_message(data.get("state")) or "ready"
-    return f"Collective Wisdom status\n\nState: {detail}\nApproval: {APPROVAL}"
+    lines = [f"Collective Wisdom status\n\nState: {detail}\nApproval: {APPROVAL}"]
+    for row in data.get('pending_operations', []):
+        if row.get('kind') == 'publication':
+            lines.append('Pending publication: ' + _text(row['phase']) + recovery_hint(row))
+    return '\n'.join(lines)
 
 
 _BROWSE_COLUMNS = ("#", "Skill", *_CATALOG_COLUMNS[1:])

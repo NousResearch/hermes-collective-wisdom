@@ -2,7 +2,18 @@
 # pylint: disable=too-many-return-statements
 from __future__ import annotations
 
+import re
 from typing import Any
+
+
+def recovery_hint(result):
+    """Only a retained, uncertain operation can offer this explicit continuation."""
+    key = result.get('operation_id')
+    if (str(result.get('phase')).endswith('_unknown') and isinstance(key, str)
+            and re.fullmatch('[0-9a-f]{32}', key)):
+        return (' Reopening may finish publishing the original version. '
+                f'In the same profile, run: hermes wisdom publication reopen {key}')
+    return ''
 
 
 def publication_copy(result: dict[str, Any]) -> tuple[str, str]:
@@ -48,4 +59,5 @@ def publication_copy(result: dict[str, Any]) -> tuple[str, str]:
                 "recorded operation before another attempt; do not assume no draft "
                 "was created.")
     return ("Uncertain", "Publication result is uncertain. Check publication "
-            "status and reconcile the recorded operation; do not submit again blindly.")
+            "status and reconcile the recorded operation; do not submit again blindly."
+            + recovery_hint(result))

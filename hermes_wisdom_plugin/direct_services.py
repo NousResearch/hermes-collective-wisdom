@@ -505,10 +505,15 @@ class DirectState:
             if not isinstance(review, dict) or review.get("consumed_at") is not None:
                 raise WisdomConflict("Publication review receipt is missing or already used")
             for row in value["publications"].values():
-                if row.get("local_draft_id") == record["local_draft_id"] and row.get(
-                    "status"
-                ) != "done":
-                    raise WisdomConflict("A publication operation already owns this draft")
+                if row.get('status') == 'done':
+                    continue
+                if row.get('local_draft_id') == record['local_draft_id']:
+                    raise WisdomConflict('A publication operation already owns this draft')
+                if (row.get('owner') == record['owner'] and
+                        (row.get('skill_id') == record['skill_id'] or
+                         row.get('request', {}).get('slug') == record['request']['slug'])):
+                    raise WisdomConflict('Check the earlier share: hermes wisdom publication status '
+                                         + row['id'])
             operation_id = uuid.uuid4().hex
             now = _now()
             value["publications"][operation_id] = {
@@ -2315,7 +2320,8 @@ class PublicationService:  # pylint: disable=too-many-public-methods
                 continue
             operation = self._operation(item["operation_id"])
             draft = self.state.draft(operation["local_draft_id"])
-            if draft and draft.get("source_path") == str(source):
+            if draft and draft.get('owner') == owner and (
+                    draft.get('source_path') == str(source) or draft.get('slug') == skill_name):
                 return self.status(operation["id"])
         return None
 

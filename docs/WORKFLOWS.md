@@ -119,7 +119,16 @@ and current Gateway policy before the first remote effect. Gateway policy choose
 or moderated publication. Confirmed conflicts require explicit re-review. For a
 genuinely uncertain write, the plugin keeps only the small evidence needed to avoid a
 duplicate submission and reconciles authoritative status before another effect.
-Current Share authorization timing is unchanged.
+You can recover an uncertain share before registering an installation. In the same
+Hermes profile, sign in to the original team account with publication access. Check
+**Wisdom → Contribute** or `hermes wisdom status --json` for the pending operation ID.
+Use `hermes wisdom publication status <operation-id>` to inspect it without retrying.
+When you want to continue, `hermes wisdom publication reopen <operation-id>` checks
+the original submission and may finish publishing that exact version. Local edits
+are not part of it. Wait for a resolved result before sharing the edited version.
+Neither opening the page nor choosing **Back from sign-in** on the original Slack
+or Telegram message retries a submission. That button checks your sign-in when
+you press it. Hermes does not send the card an automatic login callback.
 
 Enrollment recovery resolves the exact current local source by name and requires a
 unique retained published proof for that source fingerprint and owner. It neither
