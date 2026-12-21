@@ -1193,12 +1193,12 @@ def test_cli_unavailable_retry_guidance(  # pylint: disable=too-many-arguments,t
     if as_json:
         assert not output.err
         assert json.loads(output.out) == {
-            "ok": False, "error": "Collective Wisdom is temporarily unavailable.",
+            "ok": False, "error": "Team Skills is temporarily unavailable.",
             "category": 8,
         }
     else:
         assert not output.out
-        assert "Collective Wisdom is temporarily unavailable." in output.err
+        assert "Team Skills is temporarily unavailable." in output.err
         assert ("Retry this read-only command later." in output.err) == retry_safe
         assert ("Check the current status before retrying" in output.err) != retry_safe
         assert "sign in" not in output.err.lower()
@@ -1504,6 +1504,24 @@ def test_slash_show_renders_published_metadata_requirements_states_and_portal():
         assert private not in output
 
 
+def test_slash_browse_and_show_mark_the_version_the_team_recommends():
+    service = _Service()
+    service.rows[0]["recommendation"] = {"version": 1}
+    service.rows[1]["recommendation"] = {"version": 1}
+    lines = run_slash("browse --page 1", service).splitlines()
+    assert lines[4].startswith("| 1 | `incident-0` · Recommended | v1 |")
+    assert lines[5].startswith("| 2 | `incident-1` · Recommended | v2 |")
+    assert lines[6].startswith("| 3 | `incident-2` | v3 |")
+    detail = service.resolve_skill("skill-1")
+    detail["skill"]["recommendation"] = {"version": 6}
+    service.resolve_skill = lambda _reference: detail
+    shown = run_slash("show skill-1", service).splitlines()
+    assert shown[1] == "Recommended version: V6. V7 is newer."
+    detail["skill"]["recommendation"] = {"version": 7}
+    shown = run_slash("show skill-1", service).splitlines()
+    assert shown[0].endswith(" · Recommended") and not shown[1]
+
+
 def test_slash_default_sandbox_flag_does_not_imply_a_special_requirement():
     service = _Service()
     detail = service.resolve_skill("skill-1")
@@ -1653,7 +1671,7 @@ def test_slash_transient_read_offers_original_manual_retry(raw, method):
     output = run_slash(raw, service)
 
     assert output == (
-        "Collective Wisdom is temporarily unavailable.\n"
+        "Team Skills is temporarily unavailable.\n"
         f"Run /wisdom {shlex.join((command, *args))} again to retry."
     )
     assert "Sign in" not in output
@@ -1888,9 +1906,9 @@ def test_admitted_native_failure_does_not_fall_through_to_unknown_command(
 
     try:
         monkeypatch.setattr(runtime.native, method, unavailable)
-        assert runtime.slash(raw) == "Couldn't open Collective Wisdom right now. Please try again."
+        assert runtime.slash(raw) == "Couldn't open Team Skills right now. Please try again."
         monkeypatch.setattr(runtime.native, method, lambda *_args: {"state": "unavailable"})
-        assert runtime.slash(raw) == "Couldn't open Collective Wisdom right now. Please try again."
+        assert runtime.slash(raw) == "Couldn't open Team Skills right now. Please try again."
     finally:
         runtime.close()
 

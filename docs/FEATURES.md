@@ -15,7 +15,7 @@ Registered: `hermes wisdom` setup, status, catalog, `top`, `share-suggest`,
 `share` and its preparation, publication and recovery commands, installation,
 updates, setup approval and uninstall; private `/wisdom` help, status, catalog,
 `top`, `share-suggest`, `share`, install, update and uninstall reviews with terminal handoffs; the private `/wisdom` dispatch hook; and the Desktop
-catalog, installed and contribute pages. On a host with `ctx.fork_session` or
+Team Skills directory, skill details and share workflow. On a host with `ctx.fork_session` or
 `ctx.side_question`, also
 `hermes wisdom suggestions`, private `/wisdom suggestions`, the `on_skill_lifecycle`,
 `post_tool_call` and `post_llm_call` hooks and the `wisdom_share_suggestion` tool;
@@ -29,36 +29,30 @@ auxiliary task, and model-written editorial copy. Preparation uses the skill's o
 name and description. Widening `ACTIVE` to `FULL` restores these surfaces; their
 tests run under the `full_release_scope` fixture.
 
-## Optional Team skill-catalog provider
+## Share category
 
-With `ctx.register_skill_catalog` and an explicit `skills.catalog` grant, the plugin registers
-one `team` provider for Desktop Capabilities → Skills and authenticated HTTP. No registrar or no
-grant means no new source or changed legacy behavior. No `hermes skills` CLI leaves are added.
+In Desktop, the author may enter a team-visible category before continuing to the sharing
+review. The field starts empty. The review shows the category that will be shared and editing
+it requires a new review. Local folder names are never inferred. Native and CLI shares omit
+the field. A Gateway without category support may store the skill uncategorized.
 
-Discovery, exact preview and local installed state use existing Wisdom services. Generic review,
-confirm, reviewed and operation status retain the same native receipt and full finding binding.
-Uninstall also has a durable owner-bound review. Local commit uses the core mutation facade;
-Gateway reconciliation runs after the writer hold is released. Pending outcomes carry a local
-revision and no terminal outcome, and completed operations replay without touching reused paths.
-Native Wisdom effects enter the same facade when available.
+## Opt-in team usage reporting
 
-Known ineligibility hides the source; Gateway failure reports unavailable. Disable makes installs
-ordinary local skills. Re-enable keeps every owned tree with an active record managed, edited or
-not, as Hermes does for bundled and hub skills; a missing tree reports removed and an unsafe one
-unavailable. Author-source enrollment is metadata-only, not a catalog claim. A catalog update or
-uninstall of an edited skill adds one `local_edits` finding that must be acknowledged: the update
-keeps the edited copy in the Hermes skill archive (`.archive/collective-wisdom/<id>/<slug>`, the
-folder uninstalled trees use, excluded from skill discovery and restorable by Hermes) before the
-team version replaces it, the uninstall moves the skill including the edits to that archive. A
-restore lands at `<skills>/<slug>` beside the team skill and must be renamed before either
-resolves by name again, and with several archived copies of one slug the restore takes the first
-it finds, so the folder to take is the one the review named.
-Setup approval remains independent of installation.
-
-Each account and team keeps its own installation identity. Returning to the original
-account restores its own records. A foreign record shows **Installation status unavailable**
-with no catalog actions, even if its files are still on disk. The plugin does not adopt
-those records or rotate a device automatically after a conflict or revocation.
+`usage_reporting.py`, off by default. Only when the plugin setting `usage_reporting` is true at
+load (and the release scope provides `on_skill_lifecycle`) does an `on_skill_lifecycle` hook
+register. The reporter rechecks opt-in and plugin lifetime before each upload and retry. A `loaded` fact is counted in memory on the turn's
+thread. A background thread uses the public Hermes skill lookup when available. Ambiguous
+names and paths that resolve to a different skill are skipped. The reporter keeps only loads
+of active Wisdom installs (an author's published source is excluded), and adds them to per-owner
+UTC-day counts in plugin state (`wisdom-usage-reports`). At most once every ten minutes, the
+reporter sends updated daily counts to the Gateway. Each record contains the published skill ID,
+UTC day, load count and installed content hash. For the same account, organization, skill and day,
+the Gateway replaces the previous count so retries cannot double count loads.
+The team view counts distinct members. Multiple profiles for one account still
+count as one member. Their daily load totals can replace each other and should not be read
+as a sum across profiles. Rows Gateway refuses for a
+skill (404 for an unpublished or taken-down reference, or 400) are dropped; other failures keep the
+counts for a later upload. Local skill names, paths, contents and usage are never stored or sent.
 
 ## Supported workflows
 
@@ -206,8 +200,8 @@ account without team access receives no suggestions or login prompts.
 when the release scope has `auto_suggest` and the host offers `ctx.fork_session`
 (Hermes with plugin session forks) or `ctx.side_question` (plugin side questions);
 otherwise nothing is registered and manual sharing is unchanged. Both methods are
-detected at register time. `plugin.yaml` declares four capabilities:
-`llm.session_fork`, `llm.side_question`, `conversation.cards` and `skills.catalog`, so one
+detected at register time. `plugin.yaml` declares three capabilities:
+`llm.session_fork`, `llm.side_question` and `conversation.cards`, so one
 consent covers every path. Hermes releases that do not know an id ignore it with a warning.
 How the grants are collected depends on the host. A host with install-dialog capability
 approval lists the declarations in the Desktop install confirmation and grants the known ones
@@ -293,7 +287,7 @@ Cadence:
    (choice `keep`). Each file expands to its exact inert contents. Local scanner warnings and
    Gateway advisories render their findings and only their required acknowledgement inline;
    clean checks add no checkbox. One **Share** binds the displayed package and findings to the
-   existing publication receipt before confirming. **Open in Wisdom** is optional. Cancel after a
+   existing publication receipt before confirming. **Open in Team Skills** is optional. Cancel after a
    Gateway advisory retains the private upload and offers **Resume review** in the same card.
    A skill that cannot be
    shared as written says why in the card, with Retry. A reloaded chat shows the same state
@@ -372,8 +366,16 @@ SQLite schema, migration, importer, compatibility store, or dual-write path.
 - Terminal commands are the complete explicit workflow and recovery surface.
 - Slack and Telegram support private `/wisdom` commands and actor/route-bound review
   callbacks. Group-sensitive effects are rejected.
-- Desktop uses its supported turn event, plugin REST namespace, notification API,
-  and Collective Wisdom page. Discovery slash commands open an SDK dialog through
+- Desktop shows Team Skills under Hermes Market → Skills or Classic's Capabilities → Skills.
+  On hosts with Discover previews the tab contributes active skills in directory order.
+  Discover ranks active skills from the cached listing. Only the selected cards need
+  descriptions, publisher names and local installation checks. Full results include all
+  eligible skills for local filtering without giving the plugin any search text.
+  A different selected agent supplies eligible IDs, then installation statuses for the
+  selected versions. The viewer and selected agent must both have access.
+  The shared catalog and native browse keep their newest-first order.
+  Install opens the skill sheet with a suggested agent and keeps existing grants intact.
+  Older hosts show the same page in the sidebar. Discovery slash commands open an SDK dialog through
   composer middleware, reusing the same catalog and exact package review components.
 - CLI/TUI chat offers newly qualified local candidates in answer text, with a
   terminal-only private draft review handoff. Unsupported/non-gateway clients do

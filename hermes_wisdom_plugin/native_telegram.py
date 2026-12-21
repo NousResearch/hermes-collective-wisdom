@@ -493,11 +493,11 @@ def callback_invocation(
     except Exception as exc:
         raise PermissionError("Telegram callback authorization is unavailable.") from exc
     if not allowed:
-        raise PermissionError("You are not authorized to use this Collective Wisdom control.")
+        raise PermissionError("You are not authorized to use this Team Skills control.")
     bot = getattr(adapter, "_bot", None)
     callback_bot = getattr(message, "get_bot", lambda: None)()
     if callback_bot is not None and bot is not None and callback_bot is not bot:
-        raise PermissionError("Collective Wisdom control belongs to another bot.")
+        raise PermissionError("Team Skills control belongs to another bot.")
     return NativeInvocation(
         platform="telegram",
         profile=adapter_profile(adapter),

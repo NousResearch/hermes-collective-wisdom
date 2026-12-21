@@ -795,7 +795,7 @@ def test_after_install_note_names_connect_and_review():
     """Core shows the plugin-root after-install.md once ``plugins install`` finishes."""
 
     note = (PROJECT_ROOT / "after-install.md").read_text(encoding="utf-8")
-    assert note.startswith("# Collective Wisdom\n")
+    assert note.startswith("# Team Skills\n")
     assert "hermes wisdom setup" not in note
     assert "Connect with Nous" in note and "/login" in note
     assert "Nothing is shared with your team or installed without your approval." in note
@@ -805,7 +805,7 @@ def test_after_install_note_names_connect_and_review():
 def test_install_copy_explains_background_data_and_controls(name):
     """Neither surface implies sign-in or a capability grant is an approval."""
     text = ' '.join((PROJECT_ROOT / name).read_text(encoding='utf-8').split())
-    assert 'Your team does not have Collective Wisdom enabled.' in text
+    assert 'Your team does not have Team Skills enabled.' in text
     assert 'Connect with Nous' in text and 'usage counts' in text and 'model' in text
     assert 'enroll' not in text.lower() and 'Nothing leaves' not in text
     assert 'auto_suggest' in text and 'install_suggest' in text

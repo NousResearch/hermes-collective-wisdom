@@ -54,7 +54,7 @@ class InstalledState:
     def _path(self) -> Path:
         path = Path(self.state.path).resolve(strict=False)
         if path.parent != self.root:
-            raise RuntimeError("Collective Wisdom profile root changed during state operation")
+            raise RuntimeError("Team Skills profile root changed during state operation")
         return path
 
     @staticmethod
@@ -75,7 +75,7 @@ class InstalledState:
                 "installations", "reviews", "operations"
             ))
         ):
-            raise RuntimeError("Collective Wisdom installed state is invalid")
+            raise RuntimeError("Team Skills installed state is invalid")
         return value
 
     @contextmanager
@@ -179,7 +179,7 @@ class InstalledState:
         row = self._read()["reviews"].get(key)
         # Already-started journals retain their exact device recovery authority.
         if row and not row.get("operation_id") and row.get("session_key") != self.session_key:
-            raise WisdomAuthError("Collective Wisdom login changed; review again")
+            raise WisdomAuthError("Team Skills login changed; review again")
         return _copy(row)
 
     def bind_review(self, key: str, operation_id: str, *, kind: str) -> None:

@@ -56,7 +56,7 @@ def record_parts(record: dict[str, Any]) -> tuple[dict[str, Any], str, str | Non
 
 def closed_view(name: str) -> NativeView:
     """A suggestion card that is neither pending nor answered by the owner."""
-    return NativeView("Hermes Collective Wisdom", f"Suggestion for {name} closed.", dismissed=True)
+    return NativeView("Hermes Team Skills", f"Suggestion for {name} closed.", dismissed=True)
 
 
 def pending_detail(plan: dict[str, Any]) -> str:
@@ -98,11 +98,11 @@ def owner_choice(action: str, authority: Any, *, dismiss: str, never: str, confi
     """One card control to ``dismiss``, ``never`` or ``confirm``; a changed route or an unknown
     (old, forged) control is refused."""
     if authority() is not True:
-        raise WisdomConflict("Collective Wisdom route changed")
+        raise WisdomConflict("Team Skills route changed")
     if action in {dismiss, never}:
         return "dismiss" if action == dismiss else "never"
     if action != confirm:
-        raise WisdomValidationError("Collective Wisdom action was not recognized")
+        raise WisdomValidationError("Team Skills action was not recognized")
     return "confirm"
 
 
@@ -111,7 +111,7 @@ def complete_record(controller: Any, record: dict[str, Any], choice: str) -> dic
     done = {**record, "state": "completed", "result": {"choice": choice},
             "display_ready": False, "updated_at": controller.clock()}
     if not controller.state.compare_replace(record, done):
-        raise WisdomConflict("Collective Wisdom review changed; open it again")
+        raise WisdomConflict("Team Skills review changed; open it again")
     return done
 
 
@@ -120,7 +120,7 @@ def claim_record(controller: Any, record: dict[str, Any], action: str) -> dict[s
     claimed = {**record, "state": "preparing", "effect_action": action,
                "updated_at": controller.clock()}
     if not controller.state.compare_replace(record, claimed):
-        raise WisdomConflict("Collective Wisdom review changed; open it again")
+        raise WisdomConflict("Team Skills review changed; open it again")
     return claimed
 
 
@@ -186,7 +186,7 @@ def adopt_review(controller: Any, record: dict[str, Any], claimed: dict[str, Any
                   copy.deepcopy(record["plan"])}
     replaced = controller.state.compare_replace(claimed, merged)
     if not replaced:
-        raise WisdomConflict("Collective Wisdom review changed; open it again")
+        raise WisdomConflict("Team Skills review changed; open it again")
     return merged
 
 
@@ -337,28 +337,28 @@ def _confirmed_card(row: dict[str, Any], publication: dict[str, Any] | None) -> 
     if row.get("kept"):
         if row.get("uploaded_private"):
             return {"state": "settled", **_view_json(NativeView(
-                "Hermes Collective Wisdom", name, [NativeItem(
+                "Hermes Team Skills", name, [NativeItem(
                     "Not shared", "The private upload is retained. Nothing was shared with "
                     "your team. Resume review here to continue.")],
                 actions=[NativeAction("Resume review", "suggest.resume")]))}
         return {"state": "settled", **_view_json(NativeView(
-            "Hermes Collective Wisdom", name, [NativeItem(
+            "Hermes Team Skills", name, [NativeItem(
                 "Draft kept", "This skill is still a local draft. Nothing was shared. "
-                "Resume it from Contribute in Collective Wisdom.")]))}
+                "Share it later from Team Skills.")]))}
     if isinstance(publication, dict) and publication.get("phase") == "policy_review_required":
         return {"state": "review_required", **draft,
                 "operation_id": str(publication.get("operation_id") or ""),
-                **_view_json(NativeView("Hermes Collective Wisdom", name))}
+                **_view_json(NativeView("Hermes Team Skills", name))}
     if isinstance(publication, dict):
         title, detail = publication_copy(publication)
         if title == "Published":
             title = "Shared"
         return {"state": "settled", "portal_url": publication.get("portal_url"),
                 **_view_json(NativeView(
-                    "Hermes Collective Wisdom", name, [NativeItem(title, detail)]))}
+                    "Hermes Team Skills", name, [NativeItem(title, detail)]))}
     # The Desktop plugin walks the draft's share review inside this card.
     return {"state": "confirmed", **draft, "handling": dict(_SHARE_HANDLING),
-            **_view_json(NativeView("Hermes Collective Wisdom",
+            **_view_json(NativeView("Hermes Team Skills",
                                     f"{name}: you chose {LABELS[SHARE]}."))}
 
 
@@ -388,7 +388,7 @@ def _keep(store: SuggestionStore, row: dict[str, Any]) -> None:
     """Cancel on the in-card share review: the private draft stays, nothing is shared."""
     if row.get("state") != "confirmed" or row.get("kept") or store.transition(
             str(row["id"]), "confirmed", "confirmed", kept=True) is None:
-        raise WisdomConflict("Collective Wisdom suggestion is no longer open")
+        raise WisdomConflict("Team Skills suggestion is no longer open")
 
 
 def desktop_answer(store: SuggestionStore, row: dict[str, Any], choice: str,
@@ -404,13 +404,13 @@ def desktop_answer(store: SuggestionStore, row: dict[str, Any], choice: str,
         _keep(store, row)
         return desktop_card(store, store.get(str(row["id"])) or row)
     if choice not in DESKTOP_CHOICES.values():
-        raise WisdomValidationError("Collective Wisdom action was not recognized")
+        raise WisdomValidationError("Team Skills action was not recognized")
     suggestion_id, name = str(row["id"]), str(row.get("skill") or "")
     content_hash = str(row.get("content_hash") or "")
     claimed = {"dismiss": "dismissed", "never": "never", "share": "preparing"}[choice]
     if not _desktop_open(store, row) or store.transition(
             suggestion_id, "presented", claimed) is None:
-        raise WisdomConflict("Collective Wisdom suggestion is no longer open")
+        raise WisdomConflict("Team Skills suggestion is no longer open")
     if choice == "dismiss":
         store.dismiss(name, content_hash, source=DESKTOP_SOURCE)
     elif choice == "never":
@@ -420,7 +420,7 @@ def desktop_answer(store: SuggestionStore, row: dict[str, Any], choice: str,
             draft = prepare(name)
             draft_id = str((draft or {}).get("draft_id") or "")
             if not draft_id:
-                raise WisdomValidationError("Collective Wisdom draft was not prepared")
+                raise WisdomValidationError("Team Skills draft was not prepared")
         except (ShareCopyError, SkillRefusal) as exc:
             # Owner-fixable and plugin-authored: the messaging "Skill needs attention" card.
             store.transition(suggestion_id, "preparing", "presented")

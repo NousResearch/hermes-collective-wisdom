@@ -14,7 +14,7 @@ _PUBLISHER_KIND = "publisher_source"
 _LOCAL_KIND = "local_source"
 
 # Shown wherever a managed install's files were deleted or moved by hand.
-REMOVED_TEXT = "Removed from this computer outside Wisdom"
+REMOVED_TEXT = "Removed from this computer outside Team Skills"
 
 
 class RemovedOutsideWisdom(PackagePolicyError):
@@ -24,7 +24,7 @@ class RemovedOutsideWisdom(PackagePolicyError):
         self.slug = slug
         self.version = version if isinstance(version, int) else None
         super().__init__(
-            f"{slug} was removed from this computer outside Wisdom; "
+            f"{slug} was removed from this computer outside Team Skills; "
             f"install it again with: hermes wisdom install {slug}"
         )
 

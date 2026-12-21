@@ -13,7 +13,7 @@ def view_owner(service):
     if state == 'ready':
         owner = service.binding()
         if not isinstance(owner, dict) or not owner:
-            raise WisdomAuthError('Collective Wisdom account changed')
+            raise WisdomAuthError('Team Skills account changed')
         return owner
     return {**local_owner(service), 'access_only': state}
 
@@ -94,7 +94,7 @@ def bind_offer(service, store, row, owner):
             or row.get('state') not in {'presented', 'connecting', 'dismissed', 'never', 'closed'}):
         if owner.get('access_only') != 'unavailable':
             retire(store, row)
-        raise WisdomAuthError('Collective Wisdom suggestion owner changed')
+        raise WisdomAuthError('Team Skills suggestion owner changed')
     state = owner.get('access_only')
     if state == 'signed_out' or row['state'] not in {'presented', 'connecting'}:
         return row

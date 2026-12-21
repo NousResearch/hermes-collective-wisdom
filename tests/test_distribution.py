@@ -52,6 +52,12 @@ def test_built_distributions_contain_native_and_python_surfaces(tmp_path: Path) 
         assert f"{sdist_root}/dashboard/manifest.json" in sdist_paths
         assert f"{sdist_root}/dashboard/plugin_api.py" in sdist_paths
         assert f"{sdist_root}/desktop/plugin.js" in sdist_paths
+        assert {
+            f"{sdist_root}/{source.relative_to(PROJECT_ROOT).as_posix()}"
+            for source in (PROJECT_ROOT / "desktop" / "src").rglob("*")
+            if source.is_file() and source.suffix in {".js", ".jsx", ".css"}
+        } <= sdist_paths
+        assert f"{sdist_root}/hermes_wisdom_plugin/catalog_registration.py" in sdist_paths
         assert f"{sdist_root}/__init__.py" in sdist_paths
         assert f"{sdist_root}/after-install.md" in sdist_paths
         for asset in (

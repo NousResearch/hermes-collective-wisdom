@@ -6,13 +6,13 @@ description: Share the skills that work for your team, then discover and install
 maintainer: NousResearch
 tier: official
 category: tools
-title: Collective Wisdom
+title: Team Skills
 requires_hermes: ">=0.21.5"
 docs_url: https://github.com/NousResearch/hermes-collective-wisdom#readme
 version: "0.2.0"
 platforms: []
 known_issues:
-  - Requires a Nous account in a team with Collective Wisdom enabled.
+  - Requires a Nous account in a team with Team Skills enabled.
   - Installing skills is not supported on Windows.
 capabilities:
   provides_tools: [wisdom_share_suggestion, wisdom_install_suggestion]

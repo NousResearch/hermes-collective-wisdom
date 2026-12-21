@@ -26,7 +26,7 @@ from hermes_wisdom_plugin.errors import WisdomAuthError
 from hermes_wisdom_plugin.package import source_fingerprint
 from hermes_wisdom_plugin import top_skills
 
-DISABLED = 'Your team does not have Collective Wisdom enabled.'
+DISABLED = 'Your team does not have Team Skills enabled.'
 CONNECT = 'Connect with Nous'
 
 

@@ -132,7 +132,7 @@ def _install(controller: Any, record: dict[str, Any], service: Any,
         done = {**claimed, "state": "completed", "result": {"choice": "stale"},
                 "display_ready": False}
         if not controller.state.compare_replace(claimed, done):
-            raise WisdomConflict("Collective Wisdom review changed; open it again")
+            raise WisdomConflict("Team Skills review changed; open it again")
         store.transition(plan["suggestion_id"], "presented", "closed", stale=True)
         store.record("not_installed", plan["skill_name"], skill_id=plan["skill_id"],
                      version=plan["version"], why="not_recommended", source=invocation.platform)
@@ -203,11 +203,11 @@ def desktop_install_card(store: SuggestionStore, row: dict[str, Any]) -> dict[st
         return {"state": "confirmed", "kind": "install", "reference": install_reference(row),
                 "skill": name, "skill_id": str(row.get("skill_id") or ""),
                 "version": int(row.get("version") or 0),
-                **_view_json(NativeView("Hermes Collective Wisdom",
+                **_view_json(NativeView("Hermes Team Skills",
                                         f"{name}: you chose {LABELS[INSTALL]}."))}
     if row.get("state") == "installed":
         return {"state": "settled", "kind": "install", **_view_json(NativeView(
-            "Hermes Collective Wisdom", name, [NativeItem(
+            "Hermes Team Skills", name, [NativeItem(
                 "Installed", f"{name} is installed from your team's catalog.")]))}
     record = _desktop_record(store, row)
     return {"state": "pending" if record["state"] == "pending" else "settled", "kind": "install",
@@ -240,20 +240,20 @@ def desktop_install_answer(store: SuggestionStore, row: dict[str, Any], choice: 
     skill_id, version = str(row.get("skill_id") or ""), int(row.get("version") or 0)
     if choice == "cancel":
         if store.transition(suggestion_id, "confirmed", "presented") is None:
-            raise WisdomConflict("Collective Wisdom suggestion is no longer open")
+            raise WisdomConflict("Team Skills suggestion is no longer open")
         return desktop_install_card(store, store.get(suggestion_id) or row)
     if choice == "installed":
         if store.transition(suggestion_id, "confirmed", "installed") is None:
-            raise WisdomConflict("Collective Wisdom suggestion is no longer open")
+            raise WisdomConflict("Team Skills suggestion is no longer open")
         store.record("installed", str(row.get("skill") or ""), skill_id=skill_id,
                      version=version, source=DESKTOP_SOURCE)
         return desktop_install_card(store, store.get(suggestion_id) or row)
     if choice not in DESKTOP_CHOICES.values():
-        raise WisdomValidationError("Collective Wisdom action was not recognized")
+        raise WisdomValidationError("Team Skills action was not recognized")
     claimed = {"dismiss": "dismissed", "never": "never", "install": "preparing"}[choice]
     if not _desktop_open(store, row) or store.transition(
             suggestion_id, "presented", claimed, expected_row=row) is None:
-        raise WisdomConflict("Collective Wisdom suggestion is no longer open")
+        raise WisdomConflict("Team Skills suggestion is no longer open")
     name = str(row.get("skill") or "")
     if choice == "dismiss":
         store.dismiss(skill_id, str(version), source=DESKTOP_SOURCE, label=name)

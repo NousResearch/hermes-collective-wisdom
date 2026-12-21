@@ -42,7 +42,7 @@ def _resolve(value):
 
 
 @pytest.mark.parametrize('state,copy', [
-    ('team_disabled', 'Your team does not have Collective Wisdom enabled.'),
+    ('team_disabled', 'Your team does not have Team Skills enabled.'),
     ('signed_out', 'Connect with Nous'), ('unavailable', 'temporarily unavailable')])
 @pytest.mark.parametrize('argv', [('share', 'local-skill'), ('browse',), ('show', 'skill'),
                                   ('install', 'skill'), ('installed',), ('update', 'skill'),
@@ -89,7 +89,7 @@ def test_slash_access_precedes_dispatch(tmp_path, monkeypatch, raw, platform, st
     try:
         output = _resolve(runtime.slash(raw))
         if state == 'team_disabled':
-            assert output == 'Your team does not have Collective Wisdom enabled.'
+            assert output == 'Your team does not have Team Skills enabled.'
         elif state == 'signed_out':
             assert 'Connect with Nous' in output and '/login' in output
         else:

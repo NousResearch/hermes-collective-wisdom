@@ -151,9 +151,9 @@ def test_each_gateway_compiled_executable_magic_is_refused_locally(magic: bytes)
 def test_gateway_root_file_rules_are_refused_locally():
     with pytest.raises(SkillRefusal, match="required root file is misplaced"):
         _verify([("refs/SKILL.md", "file", b"x")])
-    with pytest.raises(PackagePolicyError, match="not a complete Wisdom package"):
+    with pytest.raises(PackagePolicyError, match="not a complete Team Skills package"):
         verify_content_files([("skill.manifest.json", "file", _MANIFEST)])
-    with pytest.raises(PackagePolicyError, match="not a complete Wisdom package"):
+    with pytest.raises(PackagePolicyError, match="not a complete Team Skills package"):
         verify_content_files([("SKILL.md", "file", b"# test")])
     with pytest.raises(SkillRefusal, match="SKILL.md must be valid UTF-8"):
         verify_content_files([("SKILL.md", "file", b"\xff"),

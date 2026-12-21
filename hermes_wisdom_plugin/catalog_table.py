@@ -50,6 +50,38 @@ def version_cell(value: object) -> str:
     return "-"
 
 
+RECOMMENDED_MARK = " · Recommended"
+
+
+def recommended_version(recommendation: object) -> int | None:
+    """The version a Gateway ``recommendation`` (on a listing row or skill detail) names."""
+    return _positive(recommendation.get("version")) if isinstance(recommendation, dict) else None
+
+
+def recommended_line(recommendation: object, shown: object) -> str:
+    """Explain when the team recommends another version."""
+    recommended = recommended_version(recommendation)
+    version = _positive(shown)
+    if recommended is None or recommended == version:
+        return ""
+    label = f"Recommended version: V{recommended}."
+    if version is None:
+        return label
+    if version > recommended:
+        return f"{label} V{version} is newer."
+    return f"{label} You're viewing V{version}."
+
+
+def recommended_heading(title: str, recommendation: object, shown: object) -> list[str]:
+    """A skill detail's title line, marked Recommended when it shows the recommended version,
+    else followed by the ``recommended_line`` naming that version."""
+    version = _positive(shown)
+    if version is not None and recommended_version(recommendation) == version:
+        return [title + RECOMMENDED_MARK]
+    line = recommended_line(recommendation, shown)
+    return [title, line] if line else [title]
+
+
 def _positive(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 

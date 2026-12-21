@@ -22,10 +22,10 @@ const pendingCard = {
 }
 const confirmedCard = {
   state: 'confirmed', kind: 'install', reference: 'skill-1@v2', skill: 'incident-handoff', skill_id: 'skill-1', version: 2,
-  title: 'Hermes Collective Wisdom', summary: 'incident-handoff: you chose Install.', items: [], actions: [], prompt: null, notice: null
+  title: 'Hermes Team Skills', summary: 'incident-handoff: you chose Install.', items: [], actions: [], prompt: null, notice: null
 }
 const settled = (summary, items = []) => ({ state: 'settled', kind: 'install', title: 'Not installed', summary, items, actions: [], prompt: null, notice: null })
-const installedCard = { state: 'settled', kind: 'install', title: 'Hermes Collective Wisdom', summary: 'incident-handoff', items: [{ title: 'Installed', detail: "incident-handoff is installed from your team's catalog." }], actions: [], prompt: null, notice: null }
+const installedCard = { state: 'settled', kind: 'install', title: 'Hermes Team Skills', summary: 'incident-handoff', items: [{ title: 'Installed', detail: "incident-handoff is installed from your team's catalog." }], actions: [], prompt: null, notice: null }
 const STALE = 'This recommendation changed since the card was shown (withdrawn, moved to another version, or already installed). Nothing was installed.'
 
 function installReview(overrides = {}) {
@@ -347,7 +347,7 @@ test('foreign-session or expired install card shows its own stale line; settled 
   const handler = installHandler({ card: () => { throw Object.assign(new Error('not found'), { status: 404 }) } })
   const loaded = await harness().loadPlugin(handler, withArea)
   const mounted = await mountInstall(loaded)
-  assert.equal(mounted.container.textContent, 'This suggestion is no longer available. Team skills are in Wisdom.')
+  assert.equal(mounted.container.textContent, 'This suggestion is no longer available. Find it on the Team Skills page.')
   assert.doesNotMatch(mounted.container.textContent, /wisdom share/)
   await mounted.cleanup()
   const done = installHandler({ card: installedCard })

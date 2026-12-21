@@ -101,6 +101,9 @@ class SkillSummary(WireModel):
     recommendation: Recommendation | None = None
 
 
+InactiveState = Literal["archived", "taken_down"]
+
+
 class SkillList(WireModel):
     """Cursor page of organization-visible skills."""
 
@@ -212,6 +215,12 @@ class AgentLedPolicyResponse(WireModel):
     not_now_suppression_days: int = Field(ge=1, le=365)
     version: int = Field(ge=1)
     updated_by_user_id: str | None
+
+
+class InvocationUpsertResponse(WireModel):
+    """Gateway acknowledgement of opt-in daily invocation rows."""
+
+    accepted: int = Field(ge=0)
 
 
 class WisdomSuppression(WireModel):
@@ -646,6 +655,20 @@ class WisdomClient:
             raise WisdomError("Publication policy does not match the active organization")
         return result
 
+    def record_invocations(self, rows: list[dict[str, Any]]) -> InvocationUpsertResponse:
+        """Upsert per-skill per-UTC-day load counts; the token subject is the user.
+
+        Rows name only published team skills (canonical id and published content
+        hash). A repeated (skill_key, day) replaces the earlier count.
+        """
+
+        if not 1 <= len(rows) <= 500:
+            raise WisdomValidationError("Expected 1 to 500 invocation rows")
+        return self._request(
+            "agent-led/invocations", model=InvocationUpsertResponse, method="POST",
+            json_body={"invocations": rows},
+        )
+
     def _preference_org(self, response):
         if response.org_id != self.expected_organization_id:
             raise WisdomError("Preference does not match the active organization")
@@ -723,6 +746,7 @@ class WisdomClient:
         description_hash: str,
         manifest_hash: str,
         professionalism_review: dict[str, Any] | None = None,
+        category: str | None = None,
     ) -> Draft:
         """Submit owner-private bytes for authoritative Gateway vetting."""
 
@@ -733,12 +757,29 @@ class WisdomClient:
             "content_hash": content_hash,
             "author_description": description,
         }
+        # Only the optional category the owner approved for this publication.
+        if category:
+            payload["category"] = category
         if professionalism_review is not None:
             payload["professionalism_review"] = professionalism_review
-        return self._request(
-            "drafts", model=DraftResponse, method="POST",
-            json_body=payload, publish=True, package_io=True,
-        ).draft
+
+        def submit() -> Draft:
+            return self._request(
+                "drafts", model=DraftResponse, method="POST",
+                json_body=payload, publish=True, package_io=True,
+            ).draft
+
+        try:
+            return submit()
+        except WisdomError as exc:
+            # A Gateway from before the category change rejects the unknown field before it
+            # writes anything, so share the skill uncategorized rather than not at all.
+            if "category" not in payload or (exc.status, exc.code) != (
+                400, "unknown draft submission field"
+            ):
+                raise
+        del payload["category"]
+        return submit()
 
     def revise_draft(  # pylint: disable=too-many-arguments
         self,
@@ -875,6 +916,7 @@ class WisdomClient:
 
     def list_skills(
         self, *, cursor: str | None = None, limit: int | None = None, q: str | None = None,
+        state: InactiveState | None = None, mine: bool = False,
     ) -> SkillList:
         """Return one stable discovery page; ``q`` is the Gateway's slug/description match."""
 
@@ -887,6 +929,10 @@ class WisdomClient:
             params["limit"] = str(limit)
         if q is not None:
             params["q"] = _search_query(q)
+        if state is not None:
+            params["state"] = state
+        if mine:
+            params["mine"] = "true"
         return self._request("skills", model=SkillList, params=params or None)
 
     def skill(self, skill_id: str) -> SkillDetail:
@@ -894,6 +940,17 @@ class WisdomClient:
 
         return self._request(
             f"skills/{_quoted_identifier(skill_id, 'skill_id')}", model=SkillDetail
+        )
+
+    def change_skill_lifecycle(
+        self, skill_id: str, action: str, reason: str, generation: int,
+    ) -> None:
+        """Request a generation-checked change. The Gateway enforces author and admin scopes."""
+        if action not in {"unpublish", "takedown", "restore"}:
+            raise WisdomValidationError("Unknown Team Skills action")
+        self._request(
+            f"skills/{_quoted_identifier(skill_id, 'skill_id')}/{action}", model=None,
+            method="POST", json_body={"reason": reason, "takedown_generation": generation},
         )
 
     def version(self, skill_id: str, version: int) -> VersionDetail:

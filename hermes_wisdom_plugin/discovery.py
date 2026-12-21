@@ -11,7 +11,7 @@ from typing import Any, cast
 
 from .catalog_deadline import check as deadline_check
 from .catalog_table import newest_first
-from .client import searchable_query
+from .client import SkillList, searchable_query
 from .errors import WisdomNotFound, WisdomValidationError
 from .listing_cache import ListingCache
 from .portal_urls import portal_skill_url
@@ -21,6 +21,26 @@ MAX_DISCOVERY_PAGES = 100
 # The Gateway's page maximum (WISDOM_PAGE_MAX); its default is 50, which doubled the
 # pages and the per-call identity hops of every unfiltered walk.
 DISCOVERY_PAGE_SIZE = 100
+
+
+def walk_skill_pages(fetch: Callable[[str | None], SkillList]) -> list[dict[str, Any]]:
+    """Collect a single listing. The caller checks access on each page."""
+    rows = []
+    cursor = None
+    seen = set()
+    for _page in range(MAX_DISCOVERY_PAGES):
+        page = fetch(cursor)
+        rows.extend(
+            value for item in page.skills
+            if isinstance((value := item.model_dump(mode="json")), dict)
+        )
+        cursor = page.next_cursor
+        if not cursor:
+            return rows
+        if cursor in seen:
+            raise WisdomValidationError("Gateway returned a repeated Team Skills listing cursor")
+        seen.add(cursor)
+    raise WisdomValidationError("Team Skills listing exceeded the page limit")
 
 
 class Discovery:  # pylint: disable=too-many-instance-attributes
@@ -41,7 +61,7 @@ class Discovery:  # pylint: disable=too-many-instance-attributes
     ) -> None:
         required_client_methods = ("list_skills", "skill", "version")
         if any(not callable(getattr(client, name, None)) for name in required_client_methods):
-            raise TypeError("client must provide Wisdom discovery read methods")
+            raise TypeError("client must provide Team Skills discovery read methods")
         if not callable(check_owner):
             raise TypeError("check_owner must be callable")
         if not isinstance(portal_base_url, str) or not portal_base_url.strip():
@@ -125,10 +145,8 @@ class Discovery:  # pylint: disable=too-many-instance-attributes
             if searchable_query(needle) is None:
                 return []
             rows = self._walk(needle)
-        elif self._listing_cache is None:
-            rows = self._walk(None)
         else:
-            rows = self._cached_walk()
+            rows = self.listing_rows()
         results = newest_first([
             self._enrich(value, latest_version=value.get("latest_version")) for value in rows
         ])
@@ -136,8 +154,11 @@ class Discovery:  # pylint: disable=too-many-instance-attributes
             self._check_owner()
         return results
 
-    def _cached_walk(self) -> list[dict[str, Any]]:
-        cache = cast(ListingCache, self._listing_cache)
+    def listing_rows(self) -> list[dict[str, Any]]:
+        """An owner-checked unfiltered walk, before any local installation lookups."""
+        cache = self._listing_cache
+        if cache is None:
+            return self._walk(None)
         hit = cache.get(self._listing_cache_key, max_age=self._listing_cache_ttl)
         if hit is not None:
             # A hit sends nothing, but the owner and the catalog deadline are still
@@ -151,32 +172,12 @@ class Discovery:  # pylint: disable=too-many-instance-attributes
         return rows
 
     def _walk(self, q: str | None) -> list[dict[str, Any]]:
-        """Read every page of one listing (bounded pages, no repeated cursor)."""
+        def fetch(cursor):
+            return self._response(lambda: self.client.list_skills(
+                cursor=cursor, limit=DISCOVERY_PAGE_SIZE, q=q,
+            ))
 
-        rows: list[dict[str, Any]] = []
-        cursor: str | None = None
-        seen_cursors: set[str] = set()
-        for _page in range(MAX_DISCOVERY_PAGES):
-            response = self._response(
-                lambda current_cursor=cursor: self.client.list_skills(
-                    cursor=current_cursor, limit=DISCOVERY_PAGE_SIZE, q=q,
-                )
-            )
-            rows.extend(
-                value for item in response.skills
-                if isinstance((value := item.model_dump(mode="json")), dict)
-            )
-            cursor = response.next_cursor
-            if not cursor:
-                break
-            if cursor in seen_cursors:
-                raise WisdomValidationError(
-                    "Gateway returned a repeated Wisdom discovery cursor"
-                )
-            seen_cursors.add(cursor)
-        else:
-            raise WisdomValidationError("Wisdom discovery exceeded the page limit")
-        return rows
+        return walk_skill_pages(fetch)
 
     def resolve_skill(self, reference: str) -> dict[str, Any]:
         """Resolve an opaque ID or exact slug while keeping misses opaque."""
@@ -193,12 +194,12 @@ class Discovery:  # pylint: disable=too-many-instance-attributes
             item for item in self.search_skills(raw) if item.get("slug") == raw
         ]
         if len(matches) > 1:
-            raise WisdomNotFound("Wisdom skill not found")
+            raise WisdomNotFound("Team skill not found")
         if matches:
             return self.show(str(matches[0]["id"]))
         if detail is not None:
             return detail
-        raise WisdomNotFound("Wisdom skill not found")
+        raise WisdomNotFound("Team skill not found")
 
     def show(self, skill_id: str) -> dict[str, Any]:
         """Return public metadata plus the newest positive published version."""
@@ -253,14 +254,14 @@ class Discovery:  # pylint: disable=too-many-instance-attributes
         """Return one exact positive published version with identity checks."""
         skill_id = _reference(skill_id)
         if not isinstance(version, int) or isinstance(version, bool) or version < 1:
-            raise WisdomValidationError("Wisdom version is invalid")
+            raise WisdomValidationError("Team skill version is invalid")
         client = cast(Any, self.client)
         detail = self._response(lambda: client.version(skill_id, version))
         result = detail.model_dump(mode="json")
         skill = result.get("skill") or {}
         version_row = result.get("version") or {}
         if skill.get("id") != skill_id or version_row.get("version") != version:
-            raise WisdomValidationError("Wisdom version identity changed")
+            raise WisdomValidationError("Team skill version identity changed")
         return result
 
     def _portal_skill_url(self, skill_id: str) -> str:
@@ -279,7 +280,7 @@ class Discovery:  # pylint: disable=too-many-instance-attributes
 
 def _reference(value: object) -> str:
     if not isinstance(value, str) or not value.strip() or "\x00" in value:
-        raise WisdomValidationError("Wisdom skill reference is invalid")
+        raise WisdomValidationError("Team skill reference is invalid")
     return value
 
 

@@ -80,6 +80,21 @@ class ReviewBody(ViewBody):
     review_id: str = Field(min_length=8, max_length=128)
 
 
+class DiscoverCardsBody(ViewBody):
+    """Exact versions selected from the viewer's active catalog."""
+
+    versions: dict[str, int | None] = Field(min_length=1, max_length=10_000)
+    statuses_only: bool = False
+
+
+class TeamManageBody(ViewBody):
+    """Change one team skill's lifecycle at the generation the viewer saw."""
+
+    action: str = Field(pattern=r"^(unpublish|takedown|restore|publish)$")
+    reason: str | None = Field(default=None, max_length=4096)
+    takedown_generation: int = Field(ge=0)
+
+
 class ModeBody(ViewBody):
     """Compare-and-set the notification mode."""
 
@@ -107,6 +122,7 @@ class DraftReviewBody(ViewBody):
 
     draft_id: str = Field(min_length=1, max_length=512)
     accept_warnings: bool = False
+    category: str | None = Field(default=None, max_length=256)
 
 
 class DraftSaveBody(ViewBody):
@@ -223,7 +239,7 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
             elif review_id is not None and kind is not None:
                 self._require_review(service, view_id, review_id, kind)
             else:
-                raise WisdomAuthError("Collective Wisdom review is no longer current")
+                raise WisdomAuthError("Team Skills review is no longer current")
         except WisdomAuthError:
             return False
         return True
@@ -239,7 +255,7 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
                 or not self._enabled()
                 or view.profile != self._profile(service)
             ):
-                raise WisdomAuthError("Collective Wisdom review is no longer current")
+                raise WisdomAuthError("Team Skills review is no longer current")
 
     def _require_view(self, service: Any, view_id: str, *, offer=None) -> _View:
         now = self._clock()
@@ -247,7 +263,7 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
             self._purge(now)
             view = self._views.get(str(view_id))
         if view is None:
-            raise WisdomAuthError("Collective Wisdom review is no longer current")
+            raise WisdomAuthError("Team Skills review is no longer current")
         self._require_lifecycle(service, view_id, view)
         if not offer and 'access_only' in view.owner:
             raise WisdomAuthError(access.message(view.owner['access_only']))
@@ -262,7 +278,7 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
                     self._views.pop(view_id, None)
                 if owner.get('access_only') != 'unavailable':
                     _retire_changed_offer(service, view, offer)
-                raise WisdomAuthError("Collective Wisdom review is no longer current")
+                raise WisdomAuthError("Team Skills review is no longer current")
         return view
 
     def _record_review(
@@ -284,7 +300,7 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
                 or view.expires_at <= self._clock()
                 or not self._enabled()
             ):
-                raise WisdomAuthError("Collective Wisdom review is no longer current")
+                raise WisdomAuthError("Team Skills review is no longer current")
             self._reviews[receipt] = _Review(
                 view_id=view_id,
                 kind=kind,
@@ -307,7 +323,7 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
                 or review.kind != kind
                 or review.expires_at <= self._clock()
             ):
-                raise WisdomAuthError("Collective Wisdom review is no longer current")
+                raise WisdomAuthError("Team Skills review is no longer current")
         return review
 
     def _purge(self, now: float) -> None:
@@ -539,9 +555,9 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
             return result
         if choice == "resume":
             if not row.get("kept") or not row.get("uploaded_private"):
-                raise WisdomConflict("Collective Wisdom review is not resumable")
+                raise WisdomConflict("Team Skills review is not resumable")
             if store.transition(suggestion_id, "confirmed", "confirmed", kept=False) is None:
-                raise WisdomConflict("Collective Wisdom review changed")
+                raise WisdomConflict("Team Skills review changed")
             return self.suggestion(service, view_id, suggestion_id, session_id)
         if choice == "keep" and _row_publication(service, row) is not None:
             store.transition(suggestion_id, "confirmed", "confirmed", uploaded_private=True)
@@ -609,7 +625,7 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
         self._require_view(service, view_id)
         skill_name = str((inspected.get("facts") or {}).get("name") or "")
         if not skill_name:
-            raise WisdomValidationError("Collective Wisdom candidate is incomplete")
+            raise WisdomValidationError("Team Skills candidate is incomplete")
         return service.suggest(
             skill_name,
             allow_model_review=None,
@@ -687,12 +703,14 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
         draft_id: str,
         *,
         accept_warnings: bool = False,
+        category: str | None = None,
     ):
         """Freeze the existing publication service’s exact review."""
         self._require_view(service, view_id)
         result = service.publication_review(
             draft_id,
             accept_warnings=accept_warnings,
+            category=category,
             may_apply=lambda: self.current(service, view_id),
         )
         return self._record_review(service, view_id, "publication", draft_id, result)
@@ -739,7 +757,7 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
         with self._lock:
             review = self._reviews.get(str(review_id))
         if review is None or review.view_id != view_id or review.kind != "uninstall":
-            raise WisdomAuthError("Collective Wisdom review is no longer current")
+            raise WisdomAuthError("Team Skills review is no longer current")
         current = next(
             (
                 item for item in service.list_installations()
@@ -825,7 +843,7 @@ def _routed_offer(service: Any, suggestion_id: str, session_id: str):
     route = (row or {}).get("route") or {}
     if (row is None or not session_id or route.get("platform") != "desktop"
             or session_id not in {row.get("session_id"), route.get("session_key")}):
-        raise WisdomNotFound("Collective Wisdom suggestion not found")
+        raise WisdomNotFound("Team Skills suggestion not found")
     return store, row
 
 
@@ -842,8 +860,9 @@ def _add_suggestion_routes(router, api, invoke):
     @router.post("/suggestions/desktop-card")
     def suggestion_check_in():
         # The Desktop plugin renders the card in this profile's chats; renewed while it runs.
-        return invoke(lambda service: (suggestion_store(service).desktop_check_in(),
-                                       {"ready": True})[1])
+        return invoke(lambda service: (suggestion_store(service).desktop_check_in(), {
+            "ready": True,
+        })[1])
 
     @router.get("/suggestions/{suggestion_id}")
     def suggestion_card(suggestion_id: str,
@@ -1001,6 +1020,37 @@ def _add_package_routes(router, api, invoke):
         ))
 
 
+def _add_team_routes(router, api, invoke):
+    """The Team Skills page: the listing, one skill's versions, and a lifecycle change."""
+    from .team_skills import (  # pylint: disable=import-outside-toplevel
+        discover, discover_cards, history, manage, team,
+    )
+
+    @router.get("/discover")
+    def preview(ids_only: bool = False):
+        return invoke(lambda service: discover(service, api, ids_only))
+
+    @router.post("/discover/cards")
+    def cards(body: DiscoverCardsBody):
+        return invoke(lambda service: discover_cards(
+            service, api, body.view_id, body.versions, body.statuses_only))
+
+    router.add_api_route("/team", lambda: invoke(team), methods=["GET"], name="team")
+    router.add_api_route(
+        "/team/{skill_id}",
+        lambda skill_id: invoke(lambda service: history(service, skill_id)),
+        methods=["GET"],
+        name="team_skill",
+    )
+
+    @router.post("/team/{skill_id}/manage")
+    def team_manage(skill_id: str, body: TeamManageBody):
+        def change(service):
+            api._require_view(service, body.view_id)  # pylint: disable=protected-access
+            return manage(service, skill_id, body.action, body.reason, body.takedown_generation)
+        return invoke(change)
+
+
 def _add_catalog_and_install_routes(router, api, invoke):
     groups = release_scope().desktop_route_groups
     router.add_api_route(
@@ -1104,6 +1154,7 @@ def build_router(  # pylint: disable=too-many-locals
                 close()
 
     _add_catalog_and_install_routes(router, api, invoke)
+    _add_team_routes(router, api, invoke)
 
     @router.post("/drafts/prepare")
     def draft_prepare(body: DraftBody):
@@ -1156,6 +1207,7 @@ def build_router(  # pylint: disable=too-many-locals
             body.view_id,
             body.draft_id,
             accept_warnings=body.accept_warnings,
+            category=body.category,
         ))
 
     @router.get("/publication/{operation_id}/gateway-review")

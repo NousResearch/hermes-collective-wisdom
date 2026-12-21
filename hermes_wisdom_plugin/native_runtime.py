@@ -55,7 +55,7 @@ def _already_installed_view(
     if not current():
         raise error
     if status.get("ready_to_use") is True:
-        return NativeView("Collective Wisdom", f"✅ {reference} is already installed and ready to use", dismissed=True)
+        return NativeView("Team Skills", f"✅ {reference} is already installed and ready to use", dismissed=True)
 
     guidance = status.get("guidance")
     commands = guidance.get("setup_commands") if isinstance(guidance, dict) else None
@@ -74,7 +74,7 @@ def _already_installed_view(
                "readiness is not verified." if passed_unverified else
                f"{reference} is already installed (v{version}); setup incomplete")
     return NativeView(
-        "Collective Wisdom", summary,
+        "Team Skills", summary,
         [NativeItem("Setup", "Setup commands passed; verification not recorded." if
                     passed_unverified else
                     "Setup is not complete; check its recorded progress before continuing."),
@@ -87,7 +87,7 @@ def _already_installed_view(
 
 def _require_direct_install_owner(service, invocation):
     if login(service).get("profile_name") != invocation.profile:
-        raise PermissionError("Collective Wisdom installation owner changed")
+        raise PermissionError("Team Skills installation owner changed")
 
 
 def _direct_install_blocked(plan, reference):
@@ -110,7 +110,7 @@ def _direct_install_blocked(plan, reference):
         if not isinstance(display_name, str) or not display_name:
             display_name = reference
         return NativeView(
-            "Collective Wisdom", f"⚠️ {display_name} wasn't installed",
+            "Team Skills", f"⚠️ {display_name} wasn't installed",
             notice="A safety check or setup is required. No skill was installed.",
             dismissed=True,
         )
@@ -120,18 +120,18 @@ def _direct_install_blocked(plan, reference):
 def _direct_install_outcome(result, slug):
     if not isinstance(result, dict) or result.get("pending") is True:
         return NativeView(
-            "Collective Wisdom", f"{slug} installation needs checking",
+            "Team Skills", f"{slug} installation needs checking",
             notice="The outcome is uncertain. Check installed skills before trying again.",
             dismissed=True,
         )
     if (result.get("installed") is not True or result.get("rejected") is True
             or result.get("error")):
         return NativeView(
-            "Collective Wisdom", f"{slug} installation needs attention",
+            "Team Skills", f"{slug} installation needs attention",
             notice="Check its installation status; do not retry blindly.", dismissed=True,
         )
     return NativeView(
-        "Collective Wisdom",
+        "Team Skills",
         render_operation_outcome("install", result, skill_name=slug), dismissed=True,
     )
 
@@ -383,7 +383,7 @@ class NativeSurfaceRuntime:  # pylint: disable=too-many-instance-attributes,too-
         service = self.service_factory()
         try:
             if expected_owner is not None and service.native_owner() != expected_owner:
-                raise PermissionError("Collective Wisdom notice ownership changed")
+                raise PermissionError("Team Skills notice ownership changed")
             return self._notice_review(service, invocation, row)
         finally:
             service.close()
@@ -426,7 +426,7 @@ class NativeSurfaceRuntime:  # pylint: disable=too-many-instance-attributes,too-
             reference = f"{row['skill_id']}@v{row['version']}"
             return self.reviews.request_install(
                 service, invocation, reference, publisher_fact=row.get("publisher_fact"))
-        raise ValueError("Unsupported Wisdom notice")
+        raise ValueError("Unsupported Team Skills notice")
 
     def command_pending(self) -> bool:
         """Whether a messaging gateway captured this slash command, admitted or not."""
@@ -446,7 +446,7 @@ class NativeSurfaceRuntime:  # pylint: disable=too-many-instance-attributes,too-
             )
         if (native is None or token is None or loop is None
                 or not self._notice_route_current(invocation, native, token, loop)):
-            raise PermissionError("Collective Wisdom command route is no longer current")
+            raise PermissionError("Team Skills command route is no longer current")
         return native, token, loop
 
     def _direct_authorized(
@@ -484,7 +484,7 @@ class NativeSurfaceRuntime:  # pylint: disable=too-many-instance-attributes,too-
         def current() -> bool:
             return self._direct_authorized(invocation, native, token, loop)
         if not current():
-            raise PermissionError("Collective Wisdom installation is no longer authorized")
+            raise PermissionError("Team Skills installation is no longer authorized")
         service = self.service_factory()
         try:
             _require_direct_install_owner(service, invocation)
@@ -498,9 +498,9 @@ class NativeSurfaceRuntime:  # pylint: disable=too-many-instance-attributes,too-
                 return blocked
             receipt, slug = plan.get("receipt"), plan.get("slug")
             if not isinstance(receipt, str) or not receipt or not isinstance(slug, str) or not slug:
-                raise WisdomValidationError("Collective Wisdom install plan is incomplete")
+                raise WisdomValidationError("Team Skills install plan is incomplete")
             if not current():
-                raise PermissionError("Collective Wisdom installation is no longer authorized")
+                raise PermissionError("Team Skills installation is no longer authorized")
             if plan["setup_commands"]:
                 # A slash command cannot approve commands it has not yet shown.
                 return self._begin(
@@ -518,7 +518,7 @@ class NativeSurfaceRuntime:  # pylint: disable=too-many-instance-attributes,too-
         """Send one result card without creating another consent/review record."""
         native, token, loop = self._direct_route(invocation)
         if asyncio.get_running_loop() is not loop or not self._direct_authorized(invocation, native, token, loop):
-            raise PermissionError("Collective Wisdom command route changed")
+            raise PermissionError("Team Skills command route changed")
         if invocation.platform == "slack":
             from .native_slack import blocks  # pylint: disable=import-outside-toplevel
             payload: dict[str, Any] = {
@@ -606,7 +606,7 @@ class NativeSurfaceRuntime:  # pylint: disable=too-many-instance-attributes,too-
     def _check_lease(self, platform: str, adapter: Any, token: object) -> None:
         with self._lock:
             if self._closed or self._leases.get((platform, id(adapter))) is not token:
-                raise PermissionError("Collective Wisdom native route changed")
+                raise PermissionError("Team Skills native route changed")
 
     def _lease_current(self, platform: str, adapter: Any, token: object) -> bool:
         with self._lock:
@@ -654,7 +654,7 @@ class NativeSurfaceRuntime:  # pylint: disable=too-many-instance-attributes,too-
                 active.clear()
                 task.add_done_callback(lambda finished: finished.exception()
                                        if not finished.cancelled() else None)
-                raise TimeoutError("Collective Wisdom progress check timed out")
+                raise TimeoutError("Team Skills progress check timed out")
             return await task
         except asyncio.CancelledError:
             active.clear()
@@ -677,7 +677,7 @@ class NativeSurfaceRuntime:  # pylint: disable=too-many-instance-attributes,too-
             """
             chat_id = str(command.get("channel_id") or "")
             if not chat_id.startswith("D"):
-                await ack(response_type="ephemeral", text="Open a private chat to use Collective Wisdom.")
+                await ack(response_type="ephemeral", text="Open a private chat to use Team Skills.")
                 return
             await ack()
             if not self._lease_current("slack", adapter, token) or adapter_profile(adapter) != self.profile_name:
@@ -912,7 +912,7 @@ class NativeSurfaceRuntime:  # pylint: disable=too-many-instance-attributes,too-
             )
         if show_alert and not acknowledged:
             await query.answer(
-                text="Collective Wisdom is temporarily unavailable. Try this read-only control again later.",
+                text="Team Skills is temporarily unavailable. Try this read-only control again later.",
                 show_alert=True,
             )
         elif not acknowledged:
@@ -1055,11 +1055,11 @@ class NativeSurfaceRuntime:  # pylint: disable=too-many-instance-attributes,too-
         service = self.service_factory()
         try:
             if expected_owner is not None and not self._post_owner_current(expected_owner):
-                raise PermissionError("Collective Wisdom model-tool ownership changed")
+                raise PermissionError("Team Skills model-tool ownership changed")
             record = build(service)
             if expected_owner is not None and any(
                     record["owner"].get(key) != value for key, value in expected_owner.items()):
-                raise PermissionError("Collective Wisdom review ownership changed")
+                raise PermissionError("Team Skills review ownership changed")
         finally:
             service.close()
         route = (invocation.platform, id(invocation.adapter))
@@ -1125,7 +1125,7 @@ class NativeSurfaceRuntime:  # pylint: disable=too-many-instance-attributes,too-
             if invocation.platform == "slack":
                 return f"{exc} Resend your /wisdom {command} command to retry."
             return (
-                "Collective Wisdom is temporarily unavailable. "
+                "Team Skills is temporarily unavailable. "
                 f"Resend /wisdom {command}" + (f" {target}" if target else "") + " to try again."
             )
 
@@ -1197,7 +1197,7 @@ class NativeSurfaceRuntime:  # pylint: disable=too-many-instance-attributes,too-
     ) -> None:
         del route
         if surface not in {"cli", "tui"} or owner.get("profile_name") != self.profile_name:
-            raise PermissionError("Collective Wisdom local tool admission is unavailable")
+            raise PermissionError("Team Skills local tool admission is unavailable")
         invocation = NativeInvocation(
             platform=surface, profile=self.profile_name, chat_type="private", chat_id=surface,
             actor_id=owner["account_id"], actor_name="", thread_id="", scope_id="",
@@ -1255,7 +1255,7 @@ class NativeSurfaceRuntime:  # pylint: disable=too-many-instance-attributes,too-
             current != invocation or row is None or row[1] != invocation
             or row[2] != service.native_owner()
         ):
-            raise PermissionError("Collective Wisdom local tool ownership changed")
+            raise PermissionError("Team Skills local tool ownership changed")
 
     def validate_tool_owner(self, invocation: NativeInvocation, service: Any) -> None:
         """Recheck the owner bound to either supported model-tool admission."""
@@ -1264,16 +1264,16 @@ class NativeSurfaceRuntime:  # pylint: disable=too-many-instance-attributes,too-
             return
         owner = self._native_tool_owner(invocation)
         if owner != service.native_owner():
-            raise PermissionError("Collective Wisdom model-tool ownership changed")
+            raise PermissionError("Team Skills model-tool ownership changed")
 
     def _native_tool_owner(self, invocation: NativeInvocation) -> dict[str, str]:
         if invocation.platform not in {"slack", "telegram"}:
-            raise PermissionError("Collective Wisdom native renderer is unavailable")
+            raise PermissionError("Team Skills native renderer is unavailable")
         current = self.tool_invocation(
             task_id=invocation.task_id, session_id=invocation.host_session_id,
         )
         with self._lock:
             row = self._turns.get((invocation.task_id, invocation.host_session_id))
             if current != invocation or row is None:
-                raise PermissionError("Collective Wisdom model-tool admission changed")
+                raise PermissionError("Team Skills model-tool admission changed")
             return dict(row[2])

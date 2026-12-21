@@ -902,7 +902,7 @@ def verify_content_files(
     if "SKILL.md" not in required or (
         require_manifest and "skill.manifest.json" not in required
     ):
-        raise PackagePolicyError("download is not a complete Wisdom package")
+        raise PackagePolicyError("download is not a complete Team Skills package")
     check_case_fold_collisions([record.path for record in records], source="package")
     skill_body = next(body for path, _, body in files if path == "SKILL.md")
     try:

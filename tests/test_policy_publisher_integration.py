@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 from io import BytesIO
 import json
 from types import SimpleNamespace
 
 import pytest
+from urllib3 import HTTPResponse
 
 from installed_test_support import JsonState
 from restoration_support import SlackHarness, TelegramHarness
@@ -22,21 +24,25 @@ from hermes_wisdom_plugin.runtime import InvocationService
 
 
 class Response:
+    """What requests hands over with ``stream=True``: an undecoded urllib3 body."""
     status_code = 200
-    def __init__(self, rows):
-        self.headers = {}
-        self.raw = BytesIO(json.dumps({'publishers': rows}).encode())
+    def __init__(self, rows, *, gzipped=False):
+        body = json.dumps({'publishers': rows}).encode()
+        self.headers = {'Content-Encoding': 'gzip'} if gzipped else {}
+        self.raw = HTTPResponse(body=BytesIO(gzip.compress(body) if gzipped else body),
+                                headers=self.headers, preload_content=False, decode_content=False)
     def close(self):
         pass
 
 
 class Transport:
-    def __init__(self, rows):
+    def __init__(self, rows, *, gzipped=False):
         self.rows = rows
+        self.gzipped = gzipped
         self.calls = []
     def request(self, method, url, **options):
         self.calls.append((method, url, options))
-        return Response(self.rows)
+        return Response(self.rows, gzipped=self.gzipped)
 
 
 class Account:
@@ -115,14 +121,15 @@ def test_invalid_gateway_mode_and_owner_change_fail_quiet(tmp_path):
     assert next_result['offered'] == 0 and next_result['error'] == 'WisdomAuthError'
 
 
-def test_portal_batch_exact_ids_nullable_name_and_no_token_redirect():
+@pytest.mark.parametrize('gzipped', [False, True])
+def test_portal_batch_exact_ids_nullable_name_and_no_token_redirect(gzipped):
     rows = [
         {'skill_id': 'skill-1', 'version': 2, 'published_by_user_id': 'publisher-1',
          'publisher_display_name': ' Alice ', 'team_display_name': 'Team'},
         {'skill_id': 'skill-2', 'version': 3, 'published_by_user_id': 'publisher-2',
          'publisher_display_name': None, 'team_display_name': 'Team'},
     ]
-    transport = Transport(rows)
+    transport = Transport(rows, gzipped=gzipped)
     refs = [{'skill_id': 'skill-1', 'version': 2}, {'skill_id': 'skill-2', 'version': 3}]
     names = publisher_names(Account(), refs, session=transport)
     assert names[('skill-1', 2)]['publisher_display_name'] == 'Alice'

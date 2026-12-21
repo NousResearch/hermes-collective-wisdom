@@ -99,7 +99,7 @@ def test_settings_effect_waits_for_display_ack(tmp_path):
         started, release = asyncio.Event(), asyncio.Event()
         original = ui.chat_update
         async def blocked_display(**kwargs):
-            if (kwargs['text'].startswith('Collective Wisdom settings')
+            if (kwargs['text'].startswith('Team Skills settings')
                     and 'State: completed' not in kwargs['text']):
                 started.set()
                 await release.wait()

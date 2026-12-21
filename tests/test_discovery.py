@@ -323,7 +323,7 @@ def test_resolve_prefers_id_then_uses_one_exact_case_sensitive_slug():
     client.skill = skill
     assert _discovery(client).resolve_skill("skill-1")["skill"]["id"] == "skill-1"
     assert _discovery(client).resolve_skill("incident-handoff")["skill"]["id"] == "skill-1"
-    with pytest.raises(WisdomNotFound, match="Wisdom skill not found"):
+    with pytest.raises(WisdomNotFound, match="Team skill not found"):
         _discovery(client).resolve_skill("Incident-Handoff")
 
 
@@ -357,7 +357,7 @@ def test_resolve_keeps_missing_and_ambiguous_slug_opaque():
         )
     ]
 
-    with pytest.raises(WisdomNotFound, match="Wisdom skill not found"):
+    with pytest.raises(WisdomNotFound, match="Team skill not found"):
         _discovery(client).resolve_skill("duplicate")
 
 
@@ -506,3 +506,17 @@ def test_resolving_an_overlong_reference_stays_an_opaque_not_found():
 
     with pytest.raises(WisdomNotFound):
         discovery.resolve_skill("x" * 300)
+
+
+@pytest.mark.parametrize("query", [None, "matching"])
+def test_shared_catalog_remains_newest_first_regardless_of_recommendations_or_usage(query):
+    client = _Client()
+    client.pages = [_page([
+        _item(id="busy", latest_published_at="2026-02-01", members_30d=9),
+        _item(id="picked", latest_published_at="2026-01-01", recommendation={"version": 1}),
+        _item(id="quiet", latest_published_at="2026-03-01", members_30d=None),
+    ])]
+
+    result = _discovery(client).search_skills(query)
+
+    assert [item["id"] for item in result] == ["quiet", "busy", "picked"]

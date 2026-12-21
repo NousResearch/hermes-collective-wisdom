@@ -84,7 +84,8 @@ def publisher_names(  # pylint: disable=too-many-locals,too-many-return-statemen
                 return {}
             if int(response.headers.get("Content-Length", "0")) > 4096:
                 return {}
-            payload = response.raw.read(4097)
+            # Apply the size bound to the decompressed response.
+            payload = response.raw.read(4097, decode_content=True)
             if len(payload) > 4096:
                 return {}
             import json  # pylint: disable=import-outside-toplevel

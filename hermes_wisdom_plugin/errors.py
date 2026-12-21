@@ -25,7 +25,7 @@ class WisdomUnavailable(WisdomError):
 
     def __init__(self, *, status: int | None = None, code: str | None = None):
         super().__init__(
-            "Collective Wisdom is temporarily unavailable.",
+            "Team Skills is temporarily unavailable.",
             status=status, code=code or "gateway_unavailable",
         )
 
@@ -79,7 +79,7 @@ class StaleControlError(WisdomValidationError):
     bounded "no longer available" notice instead of the exception text.
     """
 
-    def __init__(self, message: str = "Collective Wisdom action is not offered on this screen"):
+    def __init__(self, message: str = "Team Skills action is not offered on this screen"):
         super().__init__(message, code="stale_control")
 
 

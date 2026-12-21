@@ -24,7 +24,6 @@ You stay in control at every step:
 - Linux or macOS for installing skills. Windows is not supported for managed skill installation.
 - Native Slack and Telegram cards need the Hermes process. Under `plugins.isolation: host`,
   supported host surfaces may still load, but the optional Slack/Telegram registrations are skipped.
-  The Team Skills catalog also requires a host that provides the skill-catalog registrar.
 
 ## Install
 
@@ -75,25 +74,23 @@ The `0.21.5` floor is the base requirement. Three host integrations decide how m
 runs without a terminal. Existing grants are kept across updates. The rows below describe a fresh
 profile.
 
-| Host build | Fresh Desktop install and suggestions | Team skills |
-|---|---|---|
-| Install-dialog capability approval | The install confirmation lists the declared capabilities and Install grants the known ones together. Suggestions from Hermes can run at once. | Unchanged by this integration. |
-| Without it, including Hermes v1.0.0 | A fresh Desktop install grants no capabilities. Run `hermes plugins enable collective-wisdom` in a terminal and approve them there. | Unchanged by this integration. |
-| Plugin Skills API and Desktop source integration | Unchanged by this integration. | With the `skills.catalog` grant and team access, **Team skills** appears in Capabilities → Skills with exact reviews for install, update and uninstall. |
-| Without it, including Hermes v1.0.0 | Unchanged by this integration. | `skills.catalog` is unknown to the host, which ignores it with a warning. Use the Wisdom page and `hermes wisdom browse`. |
-| Without plugin session forks or side questions | Hermes ignores `llm.session_fork`, the plugin registers no suggestion check and suggests nothing. Manual commands work. | Unchanged by this integration. |
+| Host build | Fresh Desktop install and suggestions |
+|---|---|
+| Install-dialog capability approval | The install confirmation lists the declared capabilities and Install grants the known ones together. Suggestions from Hermes can run at once. |
+| Without it, including Hermes v1.0.0 | A fresh Desktop install grants no capabilities. Run `hermes plugins enable collective-wisdom` in a terminal and approve them there. |
+| Without plugin session forks or side questions | Hermes ignores `llm.session_fork`, the plugin registers no suggestion check and suggests nothing. Manual commands work. |
 
 Hermes v1.0.4 has direct conversation cards and install-dialog capability approval.
-Use the **Wisdom** page on that release. It does not provide the plugin Skills catalog API.
 
-The plugin declares `llm.session_fork`, `llm.side_question`, `conversation.cards` and
-`skills.catalog`. A granted session fork is preferred, a granted side question is the fallback, and
+The plugin declares `llm.session_fork`, `llm.side_question` and `conversation.cards`. A granted session fork is preferred, a granted side question is the fallback, and
 without either there are no suggestions. Direct cards need `conversation.cards`, otherwise a short
 injected turn can show the card if the operator allows it.
 
 ## Sign in with Hermes
 
-Open **Wisdom**. If your Nous account has team access, you can browse immediately.
+In Desktop, open **Hermes Market → Skills → Team Skills**. In Classic, open
+**Capabilities → Skills → Team Skills**. Older versions show **Team Skills** in the sidebar.
+If your Nous account has team access, you can browse immediately.
 
 - **Signed out:** choose **Connect with Nous** and sign in under Settings → Providers → Accounts.
   You can still receive suggestions about your own skills. Choose **Share** and return to the
@@ -101,7 +98,7 @@ Open **Wisdom**. If your Nous account has team access, you can browse immediatel
 - **Private Slack or Telegram:** if you manage the profile, send `/login` in the authorized DM.
   Hermes handles sign-in. Choose **Back from sign-in** on the original card to return to the review.
   Don't forward sign-in links or codes. Cancel on the card stops the review, not a Hermes login.
-- **Your team does not have Collective Wisdom enabled.** Check your team or ask your administrator
+- **Your team does not have Team Skills enabled.** Check your team or ask your administrator
   about access. Signing in again doesn't enable the feature. Personal accounts have no team access.
 
 Use one person per Hermes profile. Changing accounts or teams doesn't transfer installed skills,
@@ -115,39 +112,6 @@ hermes wisdom status          # ready when you can browse
 hermes wisdom browse          # your team's shared skills; empty until someone shares
 ```
 
-## Team skills in Capabilities → Skills
-
-On a Hermes host with the experimental skill-catalog API, granting `skills.catalog` adds
-**Team skills** to the existing Skills catalog in Desktop and its authenticated HTTP API.
-Search and preview read the same team library as `hermes wisdom browse`. Install, update and
-uninstall use Wisdom's exact-version reviews, scanner acknowledgements and durable receipts,
-not the Skills Hub installer. Setup commands remain a separate approval.
-
-A signed-out account, personal account or team without access has no Team source. A Gateway
-outage is shown as unavailable, not an empty library. Older hosts, or hosts where the capability
-is not granted, retain the existing Wisdom commands and management pages unchanged. This
-integration does not change `hermes skills` CLI commands.
-
-Disabling the plugin leaves its files as ordinary local skills. Re-enabling reclaims the trees
-still recorded as installed, edited or not, the way Hermes keeps edited bundled and hub skills
-tracked; it never deletes or overwrites anything. An author's published source stays an ordinary
-local row. A catalog update of an edited skill shows a `local_edits` finding you must acknowledge:
-your edited copy is kept in the Hermes skill archive (`.archive/collective-wisdom/<id>/<skill>`
-under your skills folder, where uninstalled team skills go too) and the team version replaces the
-installed copy. Hermes skill discovery never reads the archive, so the team skill keeps its name,
-and Hermes can restore the archived copy (`hermes curator restore <skill>`). A restore lands at
-`<skills>/<skill>` beside the team skill, so both carry the same name and neither resolves by
-name until you rename the restored copy (its folder and the `name:` in its `SKILL.md`). Each
-acknowledged update of an edited skill adds another archived copy, and the restore takes the
-first copy it finds, not the newest: with several archived copies, move the folder the review
-named yourself. A catalog uninstall of an edited skill asks for the same acknowledgement before
-moving the skill, including your edits, to that archive. Native updates keep the edited copy in
-the same place: `hermes wisdom update --preserve-modified` and the Desktop "Preserve locally
-modified files" option.
-
-Each installed team skill holds a small `.hermes-catalog.json` marker, so Hermes refuses a new local
-skill with the same name even while the team library is offline. Local edits to installed team
-skills are allowed unless `catalog.local_edits` (see Configuration) is `refuse`.
 
 ## What you can do
 
@@ -281,7 +245,7 @@ number of setup commands, up to 256 characters each and 5,120 bytes in total; sh
 setup document over that limit and names the field and its size.
 
 In a private Telegram chat or Slack DM, `/wisdom install <skill>` installs from the chat. In Hermes
-Desktop, install from the Collective Wisdom page or from the dialog that `/wisdom browse` opens.
+Desktop, install from the Team Skills page or from the dialog that `/wisdom browse` opens.
 
 ### Keep installed skills current
 
@@ -314,7 +278,7 @@ shows the skill's new state.
 |---|---|
 | Terminal | Every `hermes wisdom` command. |
 | Hermes CLI chat and TUI | Reads (`browse`, `show`, `versions`, `status`, `help`), `top` and `share-suggest` answer in place. Commands that change something reply with the terminal command to run. |
-| Hermes Desktop | A Collective Wisdom page with **Catalog**, **Installed** and **Contribute** tabs. In chat, `/wisdom browse` and `/wisdom show` open the catalog in a dialog with Install, and suggestion cards walk the share review in place. On hosts with the plugin Skills API, **Team skills** also appears in Capabilities → Skills. |
+| Hermes Desktop | In **Team Skills**, search your team's skills, open one to see its checks and versions, install, update or uninstall it, and share a local skill. In chat, `/wisdom browse` and `/wisdom show` open the catalog in a dialog with Install, and suggestion cards walk you through the share review. |
 | Telegram private chat, Slack DM | Review and confirmation cards for share, install, update and uninstall, catalog cards, `top` and `share-suggest`. Every card is bound to the person who started it. |
 | Group chats and channels | Private actions are refused with a pointer to a private chat. No skill names or files are shown. |
 | Other platforms | Use the terminal. |
@@ -348,7 +312,7 @@ In scripts, `--yes` confirms a share; scanner warnings additionally need `--acce
 |---|---|---|
 | `HERMES_SYNC_BASE_URL` or `sync.base_url` in `config.yaml` | `https://gateway-gateway.nousresearch.com` | The Collective Wisdom service. Change it only when your team runs its own. A team-run Gateway must match catalog searches (`GET /v1/sync/wisdom/skills?q=`), which Gateway release v1.0.1 and earlier do not (use a Gateway built from `main` on or after 2026-09-27): catalog searches send `q` and rely on the Gateway to match it; an older Gateway would answer every search with the whole listing. |
 | `plugins.entries.collective-wisdom.allow_gateway_injection` | Operator controlled | Allows Wisdom to start a turn in TUI, Desktop and messaging chats. The plugin never changes this setting. Direct conversation cards do not require it. |
-| `plugins.entries.collective-wisdom.granted_capabilities` | asked on install, enable and update | The plugin declares `llm.session_fork` (a background copy of your session's agent, which sees the whole session including memory and spends tokens on your model), `llm.side_question` (one question to that agent), `conversation.cards` (post cards into your conversations, no model call) and `skills.catalog` (Team skills in Capabilities → Skills). On a host with install-dialog capability approval, the Desktop install confirmation lists them and Install grants the ones the host knows. On other hosts Hermes asks only in an interactive terminal: run `hermes plugins enable collective-wisdom` there. The session fork is used when both it and the side question are approved. Without either there are no suggestions. Hermes releases without session forks ignore `llm.session_fork`, releases without conversation cards ignore `conversation.cards` and show the suggestion in one short turn instead, and releases without the plugin Skills API ignore `skills.catalog`. |
+| `plugins.entries.collective-wisdom.granted_capabilities` | asked on install, enable and update | The plugin declares `llm.session_fork` (a background copy of your session's agent, which sees the whole session including memory and spends tokens on your model), `llm.side_question` (one question to that agent) and `conversation.cards` (post cards into your conversations, no model call). On a host with install-dialog capability approval, the Desktop install confirmation lists them and Install grants the ones the host knows. On other hosts Hermes asks only in an interactive terminal: run `hermes plugins enable collective-wisdom` there. The session fork is used when both it and the side question are approved. Without either there are no suggestions. Hermes releases without session forks ignore `llm.session_fork`, and releases without conversation cards ignore `conversation.cards` and show the suggestion in one short turn instead. |
 | `auxiliary.hermes_collective_wisdom_share_suggest` | the session's model | The model the session-fork check runs on. Collective Wisdom registers it to inherit `auxiliary.background_review`; set `provider` and `model` here to route the check yourself. |
 | `plugins.entries.collective-wisdom.settings.auto_suggest` | `true` | Set to `false` to stop suggestions from Hermes. |
 | `plugins.entries.collective-wisdom.settings.auto_suggest_daily_limit` | `1` | Suggestions shown per profile per day; `0` stops them. |
@@ -356,6 +320,7 @@ In scripts, `--yes` confirms a share; scanner warnings additionally need `--acce
 | `plugins.entries.collective-wisdom.settings.install_suggest_daily_limit` | `1` | Install suggestions shown per profile per day, separate from the share limit; `0` stops them. |
 | `plugins.entries.collective-wisdom.settings.catalog.local_edits` | `allow` | `refuse` makes installed Team skills read-only to local edits; use the catalog's update or uninstall. Applies to new installs and updates, and to existing installs the next time the plugin loads. |
 | `plugins.entries.collective-wisdom.settings.qualification.allow_model_review` | unset | Set to `false` to stop share from sending a skill's `SKILL.md` to your model to propose a missing or too-long name or description. Unset allows it. |
+| `plugins.entries.collective-wisdom.settings.usage_reporting` | `false` | Set to `true` to report how often you use skills installed from your team (see [Privacy and data use](#privacy-and-data-use)). Takes effect in the next Hermes session; setting it back to `false` stops reporting at once. |
 
 ```bash
 hermes config set plugins.entries.collective-wisdom.allow_gateway_injection false   # opt out
@@ -411,6 +376,10 @@ Scripts in a package are never run during sharing, review or install.
   metadata to the service. Suggestions alone never upload a package.
 - **Local records:** `top` reads skill usage from your Hermes profile. Suggestions can include counts
   in the model input. A pending share review can reserve an identifier and save a local draft.
+- **Team usage** is off by default and separate from Desktop analytics. If you enable
+  `usage_reporting`, the service receives daily load counts for team installs with their
+  published ID, installed content hash and UTC day. Local skill names, paths and content
+  stay on your device for this feature.
 - **Models:** `/wisdom share-suggest` sends the names, descriptions and usage counts of up to 30 of
   your skills to the model of the conversation you run it in, and that model may read those skills'
   files. When a skill you share has a name or description that cannot be shared as written, share
@@ -438,13 +407,7 @@ Scripts in a package are never run during sharing, review or install.
 - **An uncertain result:** run the status command it names. Do not repeat the share or install until
   you know whether the first one completed.
 - **A share command is refused in a group chat:** sharing happens in a private chat or the terminal.
-- **Team skills in Capabilities → Skills says "Catalog provider is busy" or waits several seconds:**
-  earlier versions walked the profile's skills folder on every catalog read, and the Skills page
-  showed provider timeouts while several catalog routes were in flight. This version indexes local
-  skills once per discovery page on hosts with the matching reader APIs. If the source still reports
-  busy, choose **Try again** once nothing else on the page is loading. An unavailable source means
-  the service or the sign-in could not be reached, not an empty library.
-- **A named profile shows the default profile's Collective Wisdom Desktop page:** Hermes Desktop loads
+- **A named profile shows the default profile's Team Skills page:** Hermes Desktop loads
   a plugin's Desktop half from the app-level `desktop-plugins/` folder, so profiles under one Hermes
   home share it ([hermes-agent issue 162941](https://github.com/NousResearch/hermes-agent/issues/162941)).
 - **The first `/wisdom` command in a blank Desktop chat loses its draft:** a Hermes Desktop issue

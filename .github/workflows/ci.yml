@@ -41,6 +41,8 @@ jobs:
       - name: Test Desktop management workflows
         run: |
           npm ci --ignore-scripts
+          npm run build
+          git diff --exit-code desktop/plugin.js
           npm test
 
       - name: Build distributions

@@ -233,11 +233,11 @@ class Service:  # pylint: disable=too-many-public-methods
             "hashes": dict(reviewed_hashes),
         }
 
-    def publication_review(self, draft_id, *, accept_warnings=False, may_apply=None):
+    def publication_review(self, draft_id, *, accept_warnings=False, category=None, may_apply=None):
         assert may_apply is not None and may_apply() is True
         return {
             "draft_id": draft_id, "receipt": "wpr_" + "c" * 32,
-            "policy": "moderated", "accepted_warnings": accept_warnings,
+            "policy": "moderated", "accepted_warnings": accept_warnings, "category": category,
         }
 
     def publication_submit(self, receipt, *, may_apply=None):
@@ -454,10 +454,8 @@ def test_desktop_refuses_to_label_a_different_skill_as_reviewed(tmp_path):
 
 def test_publication_result_keeps_reviewed_name(tmp_path):
     class NamedService(Service):
-        def publication_review(self, draft_id, *, accept_warnings=False, may_apply=None):
-            return {**super().publication_review(
-                draft_id, accept_warnings=accept_warnings, may_apply=may_apply
-            ), "slug": "incident-helper"}
+        def publication_review(self, draft_id, **options):
+            return {**super().publication_review(draft_id, **options), "slug": "incident-helper"}
 
     api = DesktopWorkflowApi()
     service = NamedService(tmp_path / "a")
@@ -1164,10 +1162,11 @@ def test_router_covers_management_settings_enrolment_and_publication(  # pylint:
         "POST", "/wisdom/publication/review",
         json={
             "view_id": view_id, "draft_id": draft["draft_id"],
-            "accept_warnings": True,
+            "accept_warnings": True, "category": "research",
         },
     )).json()
     assert review["accepted_warnings"] is True
+    assert review["category"] == "research"
     submitted = asyncio.run(request(
         "POST", "/wisdom/publication/confirm",
         json={"view_id": view_id, "receipt": review["receipt"]},

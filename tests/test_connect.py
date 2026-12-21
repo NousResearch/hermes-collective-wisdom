@@ -164,7 +164,7 @@ def test_native_return_to_same_message(tmp_path, surface, change):
                 assert 'Nothing was shared' in ui.view(identity).to_text()
                 assert not ui.view(identity).actions
             if change == 'team_disabled':
-                assert ('Your team does not have Collective Wisdom enabled.'
+                assert ('Your team does not have Team Skills enabled.'
                         in ui.view(identity).to_text())
                 assert '/login' not in ui.view(identity).to_text()
         ui.runtime.close()

@@ -5,7 +5,7 @@ from .errors import WisdomAuthError
 CONNECT = ("Connect with Nous in Hermes Settings → Providers → Accounts. "
            "If you manage this profile, you can also use /login in a private chat.")
 APPROVAL = "Nothing is shared with your team or installed without your approval."
-UNAVAILABLE = "Collective Wisdom is temporarily unavailable. Check your Nous account in Hermes."
+UNAVAILABLE = "Team Skills is temporarily unavailable. Check your Nous account in Hermes."
 
 
 def message(state):

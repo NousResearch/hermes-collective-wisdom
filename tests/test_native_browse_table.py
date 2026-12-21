@@ -61,6 +61,18 @@ def test_slack_browse_is_one_table_block_with_install_only_for_missing_rows():
     assert "value" not in links[0]
 
 
+def test_browse_marks_the_version_the_team_recommends():
+    rows = _rows()
+    rows[0]["recommendation"] = {"version": 2}
+    rows[1].update(latest_version=3, recommendation={"version": 1})
+    table = blocks(_view(rows), "card-1")[2]
+    grid = [[_cell_text(cell) for cell in row] for row in table["rows"]]
+    # As in the Portal's library: beside the name, whichever version the team recommends.
+    assert [row[:2] for row in grid[1:]] == [
+        ["code-review · Recommended", "v2"], ["merge-fixer · Recommended", "v3"],
+    ]
+
+
 def test_slack_browse_falls_back_to_items_when_the_table_is_unsafe():
     view = _view()
     assert view.table is not None and table_block(view) is not None
@@ -92,7 +104,8 @@ def test_telegram_rich_browse_is_an_html_table_with_escaped_cells():
     rendered = rich_html(_view(), "card-1")
 
     assert rendered.startswith(
-        "<h5>Collective Wisdom catalog</h5><p>Browse: All skills · 2 skills, newest first</p>")
+        "<h5>Team Skills catalog</h5>"
+        "<p>Browse: All skills · 2 skills, newest first</p>")
     assert ("<table bordered><tr><th>Skill</th><th>Version</th><th>Installed</th>"
             "<th>Description</th></tr>") in rendered
     assert ("<tr><td>code-review</td><td>v2</td><td>Yes</td>"
@@ -108,7 +121,7 @@ def test_telegram_plain_browse_is_one_compact_block_per_skill():
     rendered = plain_html(_view())
 
     assert rendered.splitlines()[:8] == [
-        "<b>Collective Wisdom catalog</b>",
+        "<b>Team Skills catalog</b>",
         "",
         "Browse: All skills · 2 skills, newest first",
         "",
@@ -202,7 +215,8 @@ def _offered(view):
 def test_browse_pages_through_every_skill_with_absolute_install_indices():
     first, last = _paged_view(13, 0), _paged_view(13, 2)
 
-    assert first.summary == "Browse: All skills · 13 skills, newest first · page 1 of 3"
+    assert first.summary == (
+        "Browse: All skills · 13 skills, newest first · page 1 of 3")
     assert [row.name for row in first.table.rows] == [f"skill-{index}" for index in range(5)]
     assert _offered(first) == ["catalog.page.1"] + [f"catalog.install.{i}" for i in range(5)]
     assert last.summary.endswith("page 3 of 3")

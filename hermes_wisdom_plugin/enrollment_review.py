@@ -37,6 +37,6 @@ def pin_login(service, owner):
     if 'installation_id' in owner and callable(getattr(service, 'binding', None)):
         binding = login(service)
         if any(binding.get(k) != v for k, v in owner.items() if k != 'installation_id'):
-            raise WisdomAuthError('Collective Wisdom review owner changed')
+            raise WisdomAuthError('Team Skills review owner changed')
         return {'login': binding}
     return {}

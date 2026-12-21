@@ -22,7 +22,7 @@ from hermes_wisdom_plugin.review_state import ReviewState
 from hermes_wisdom_plugin.runtime import CommandRuntime
 
 _SYMLINK = "symlinks are not supported: scripts/link"
-_GENERIC = "Couldn't open Collective Wisdom right now. Please try again."
+_GENERIC = "Couldn't open Team Skills right now. Please try again."
 # Server-controlled 422 text that is not a credential: masking leaves it intact.
 _SERVER_DETAIL = "constraint skills_owner_fkey failed on db-prod-7.internal for alice@corp.example"
 
@@ -195,7 +195,7 @@ def test_other_native_reviews_report_a_skill_refusal_exactly(tmp_path, monkeypat
     runtime = _update_runtime(tmp_path, monkeypatch, error)
     try:
         assert runtime.slash("update managed-skill") == (
-            f"Couldn't open Collective Wisdom: {error}"
+            f"Couldn't open Team Skills: {error}"
         )
     finally:
         runtime.close()
@@ -281,5 +281,5 @@ def test_a_refusal_shown_in_chat_is_masked(tmp_path, monkeypatch):
         reply = runtime.slash("update managed-skill")
     finally:
         runtime.close()
-    assert reply.startswith("Couldn't open Collective Wisdom: invalid package entry: token=")
+    assert reply.startswith("Couldn't open Team Skills: invalid package entry: token=")
     assert secret not in reply

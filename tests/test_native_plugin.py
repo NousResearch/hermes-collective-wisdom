@@ -270,7 +270,7 @@ def test_registered_end_turn_awareness_is_private_and_owner_bound(
     ("setup", ("read", ("setup", []))),
     ("installed-setup skill", ("read", ("installed-setup", ["skill"]))),
     ("", ("read", ("help", []))),
-    ("\"", "Invalid Wisdom command. Use /wisdom help."),
+    ("\"", "Invalid Team Skills command. Use /wisdom help."),
 ])
 def test_admitted_slash_routes_only_explicit_native_actions(tmp_path, monkeypatch, raw, expected):
     """Read/enrollment commands cannot accidentally become install effects."""
@@ -335,7 +335,7 @@ def test_unadmitted_slash_help_aliases_render_help(tmp_path, monkeypatch, raw):
         pending = runtime.slash(raw)
         assert inspect.isawaitable(pending)
         output = asyncio.run(pending)
-        assert output.startswith("Collective Wisdom commands")
+        assert output.startswith("Team Skills commands")
     finally:
         runtime.native.close()
 
@@ -436,7 +436,7 @@ def test_slash_worker_deadline_offers_manual_retry_without_replay(tmp_path, monk
     try:
         result = runtime._run_worker(("list", []), {}, threading.Event())  # pylint: disable=protected-access
         assert result == (
-            "Collective Wisdom is temporarily unavailable.\n"
+            "Team Skills is temporarily unavailable.\n"
             "Run /wisdom list again to retry."
         )
         assert calls == ["killed", None]
@@ -459,7 +459,7 @@ def test_slash_unavailable_effect_handoff_does_not_offer_replay(tmp_path, monkey
     ))
     try:
         assert asyncio.run(runtime._slash(("install", ["skill-1"]))) == (  # pylint: disable=protected-access
-            "Collective Wisdom is temporarily unavailable."
+            "Team Skills is temporarily unavailable."
         )
     finally:
         runtime.native.close()

@@ -29,7 +29,7 @@ def test_native_review_failure_logs_class_and_message(tmp_path, monkeypatch, cap
             reply = runtime.slash("share reviewed-skill")
     finally:
         runtime.close()
-    assert reply == "Couldn't open Collective Wisdom right now. Please try again."
+    assert reply == "Couldn't open Team Skills right now. Please try again."
     assert ("WisdomConflict: this local draft cannot be edited while it is submitted"
             in caplog.text)
 

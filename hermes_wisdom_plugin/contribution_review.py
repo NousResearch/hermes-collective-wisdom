@@ -229,12 +229,12 @@ class ContributionReviewer:  # pylint: disable=too-few-public-methods
             "base_url", "installation_id",
         }
         if not isinstance(owner, dict) or set(owner) != required:
-            raise WisdomAuthError("Collective Wisdom contribution owner is unavailable")
+            raise WisdomAuthError("Team Skills contribution owner is unavailable")
         if any(
             not isinstance(owner.get(key), str) or not owner[key].strip()
             for key in required
         ):
-            raise WisdomAuthError("Collective Wisdom contribution owner is unavailable")
+            raise WisdomAuthError("Team Skills contribution owner is unavailable")
         return dict(owner)
 
     # Deliberately local: contribution and publication own distinct failure messages.
@@ -247,10 +247,10 @@ class ContributionReviewer:  # pylint: disable=too-few-public-methods
             current = may_apply() is True
         except Exception as exc:  # authority callbacks fail closed
             raise WisdomAuthError(
-                "Collective Wisdom review is no longer current"
+                "Team Skills review is no longer current"
             ) from exc
         if not current:
-            raise WisdomAuthError("Collective Wisdom review is no longer current")
+            raise WisdomAuthError("Team Skills review is no longer current")
 
     # pylint: enable=duplicate-code
     def _assert_owner(
@@ -259,14 +259,14 @@ class ContributionReviewer:  # pylint: disable=too-few-public-methods
         current = self._owner()
         self._require_current(may_apply)
         if current != expected:
-            raise WisdomAuthError("Collective Wisdom contribution owner changed")
+            raise WisdomAuthError("Team Skills contribution owner changed")
 
     @staticmethod
     def _assert_draft_owner(
         draft: dict[str, Any], expected: dict[str, str]
     ) -> None:
         if draft.get("owner") != expected:
-            raise WisdomAuthError("Collective Wisdom contribution draft owner changed")
+            raise WisdomAuthError("Team Skills contribution draft owner changed")
 
     def prepared_drafts(self) -> list[dict[str, str]]:
         """List this owner's saved draft names for safe, explicit resumption."""
@@ -307,7 +307,7 @@ class ContributionReviewer:  # pylint: disable=too-few-public-methods
             and self._expected_hashes(reviewed_hashes) != current_hashes
         ):
             raise WisdomConflict(
-                "Collective Wisdom prepared draft changed after the displayed disclosure"
+                "Team Skills prepared draft changed after the displayed disclosure"
             )
         scan = _scan_snapshot(
             self.host, self.store.root / "model-inputs",

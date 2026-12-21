@@ -336,7 +336,7 @@ def run_share(args, service):
         result, code = _share(args, service, shown)
     except WisdomAuthError:
         result, code = _result("not_entitled", args.skill,
-                              "Collective Wisdom is not enabled for this account and team"), 1
+                              "Team Skills is not enabled for this account and team"), 1
     except ShareCopyError as exc:
         # The skill's own copy cannot be shared and Hermes could not propose it.
         result, code = _result("copy_incomplete", args.skill, text(exc, limit=4096)), 1

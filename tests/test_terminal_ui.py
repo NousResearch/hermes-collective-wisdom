@@ -7,6 +7,7 @@ from hermes_wisdom_plugin.terminal_ui import (
     render_action_review,
     render_file_preview,
     render_operation_outcome,
+    render_read_command,
 )
 
 
@@ -356,7 +357,7 @@ def test_unknown_review_kind_retains_generic_denial_without_receipt_action():
 
     assert render_action_review(
         "future-kind", {"state": "denied", "files": [], "allowed": False, "receipt": "ignored"}
-    ) == """Collective Wisdom review
+    ) == """Team Skills review
 State: denied
 Files (0)
 Local scanner warnings: none reported.
@@ -374,3 +375,27 @@ def test_file_preview_preserves_newlines_and_tabs_but_removes_active_controls():
 
     assert "first line\n\tindented\nlast [2J line" in rendered
     assert "\x1b" not in rendered
+
+
+def test_list_and_show_mark_the_version_the_team_recommends():
+    """The terminal marks a recommended skill and names the recommended version."""
+    rows = [
+        {"slug": "first", "latest_version": 2, "recommendation": {"version": 2}},
+        {"slug": "second", "latest_version": 3, "recommendation": {"version": 1}},
+        {"slug": "third", "latest_version": 1, "recommendation": None},
+    ]
+    lines = render_read_command("browse", {"skills": rows}).splitlines()
+    assert [line for line in lines if line.startswith("  - ")] == [
+        "  - first · Recommended (v2): No description",
+        "  - second · Recommended (v3): No description",
+        "  - third (v1): No description",
+    ]
+    detail = {"skill": {"slug": "first", "recommendation": {"version": 1}},
+              "versions": [{"version": 1}, {"version": 2}]}
+    assert render_read_command("show", detail).splitlines()[:2] == [
+        "first", "Recommended version: V1. V2 is newer.",
+    ]
+    detail["skill"]["recommendation"] = {"version": 2}
+    assert render_read_command("show", detail).splitlines()[:2] == [
+        "first · Recommended", "No description",
+    ]

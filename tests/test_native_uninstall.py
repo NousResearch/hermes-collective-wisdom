@@ -167,7 +167,7 @@ def test_slash_uninstall_of_an_unmanaged_skill_says_so(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime.native, "begin_uninstall", missing)
     try:
         assert runtime.slash("uninstall nope") == (
-            "nope is not installed from Collective Wisdom on this computer. "
+            "nope is not installed from Team Skills on this computer. "
             "Nothing has been changed.")
     finally:
         runtime.close()

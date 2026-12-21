@@ -73,6 +73,7 @@ class RecordingPublicationClient:
         return {"objects": len(objects)}
 
     def submit_draft(self, **payload):
+        self.state.submitted = payload
         self.state.calls["submit"] += 1
         if self.state.submit_error is not None:
             raise self.state.submit_error
@@ -195,6 +196,38 @@ def publication(tmp_path: Path, *, mode: str = "open", scan_allowed: bool = True
         prepared_reviewer.store, prepared_reviewer, client, lambda: dict(binding)
     )
     return service, prepared, client, binding
+
+
+@pytest.mark.parametrize("chosen,expected", [
+    (None, None), ("", None), ("---", None),
+    (" Ｐroduct__ Research  ", "product-research"), ("a" * 64, "a" * 64),
+])
+def test_publication_uses_only_the_reviewed_category(tmp_path, chosen, expected):
+    service, prepared, client, _binding = publication(tmp_path)
+    draft_id = prepared["draft_id"]
+    # A legacy private draft may contain a sensitive local folder name.
+    with service.state.change() as state:
+        state["drafts"][draft_id]["category"] = "private-client"
+    old = service.review(draft_id, category="old-choice")
+    review = service.review(draft_id, category=chosen)
+    assert review["category"] == expected
+    with pytest.raises(WisdomConflict):
+        service.submit(old["receipt"])
+    client.state.scan_verdict = "blocked"
+    operation = service.submit(review["receipt"])["operation_id"]
+    assert client.state.submitted.get("category") == expected
+    assert ("category" in client.state.submitted) == bool(expected)
+    assert service.review(operation)["category"] == expected
+    with pytest.raises(WisdomConflict, match="category"):
+        service.review(operation, category="other")
+
+
+@pytest.mark.parametrize("too_long", ["x" * 65, "\U00020000" * 33])
+def test_category_length_is_bounded_in_utf16_before_upload(tmp_path, too_long):
+    service, prepared, client, _binding = publication(tmp_path)
+    with pytest.raises(WisdomValidationError, match="category"):
+        service.review(prepared["draft_id"], category=too_long)
+    assert not client.state.calls
 
 
 class PublicationCli:

@@ -97,7 +97,7 @@ def test_the_text_card_names_the_install_and_the_install_prefixed_commands(tmp_p
     [row] = _rows(host)
     assert "directive" not in card
     text = card["text"]
-    assert text.startswith("Collective Wisdom: Your team recommends incident-handoff. Install it?")
+    assert text.startswith("Team Skills: Your team recommends incident-handoff. Install it?")
     assert "Summarize an incident for the handoff." in text
     assert "Hermes's reason: You were writing a handoff." in text
     assert "hermes wisdom install skill-1@v2" in text

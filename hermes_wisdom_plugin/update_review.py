@@ -145,7 +145,7 @@ class UpdateReviewer:  # pylint: disable=too-many-instance-attributes
             )
             if target is None:
                 raise PackagePolicyError(
-                    "no local copy exists for this Wisdom skill; "
+                    "no local copy exists for this team skill; "
                     "update will not install it implicitly"
                 )
             baseline = _tree_hashes(target)
@@ -198,7 +198,7 @@ class UpdateReviewer:  # pylint: disable=too-many-instance-attributes
             or skill.get("state") != "active"
         ):
             raise PackagePolicyError(
-                "only an active published Wisdom skill can update a local copy"
+                "only an active published team skill can update a local copy"
             )
         published = self.install_reviewer._published_versions(versions)  # pylint: disable=protected-access
         generation = self.install_reviewer._generation(  # pylint: disable=protected-access

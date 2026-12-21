@@ -137,13 +137,17 @@ def test_share_slow_authorized_publication_is_not_abandoned(tmp_path, harness, m
         service = Slow()
         ui = harness(tmp_path, service)
         identity = await sharing_card(ui)
-        monkeypatch.setattr(native_progress, "PROGRESS_TIMEOUT", 0.02)
+        # Allow the real state writes and progress edit to finish on a busy filesystem.
+        # Hold the authorized publication beyond the full progress deadline, including
+        # the callback's 50 ms scheduling allowance.
+        timeout = 0.25
+        monkeypatch.setattr(native_progress, "PROGRESS_TIMEOUT", timeout)
         from hermes_wisdom_plugin import native_runtime  # pylint: disable=import-outside-toplevel
-        monkeypatch.setattr(native_runtime, "PROGRESS_TIMEOUT", 0.02)
+        monkeypatch.setattr(native_runtime, "PROGRESS_TIMEOUT", timeout)
         click = asyncio.create_task(ui.click(identity, "confirm"))
         try:
-            assert await asyncio.to_thread(service.started.wait, 0.5)
-            await asyncio.sleep(0.08)
+            assert await asyncio.to_thread(service.started.wait, 1)
+            await asyncio.sleep(timeout + 0.1)
             assert not click.done() and not service.applied
             assert ui.record(identity)["state"] == "applying"
         finally:

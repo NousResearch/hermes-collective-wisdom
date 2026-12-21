@@ -64,8 +64,8 @@ def suggestion_tool_parameters() -> dict[str, Any]:
 INSTALL_TOOL_SCHEMA = {
     "name": INSTALL_TOOL,
     "description": (
-        "Show the owner the Collective Wisdom card for a team skill Hermes suggested installing. "
-        "Call it only in a Collective Wisdom background check, with the exact skill name from "
+        "Show the owner the Team Skills card for a team skill Hermes suggested installing. "
+        "Call it only in a Team Skills background check, with the exact skill name from "
         "the list of recommended team skills and a one-line reason naming what in this session "
         "it would have helped with. It only displays a card: the owner chooses Install, Not now "
         "or Don't suggest this skill again on it. It never installs, downloads or changes anything."
@@ -196,7 +196,7 @@ def install_local_card(suggestion: Mapping[str, Any], profile: str = "default") 
 
     slug = clean_text(suggestion.get("skill"), _NAME_LIMIT)
     quoted = shlex.quote(INSTALL_PREFIX + slug)
-    lines = [f"Collective Wisdom: {install_card_title(suggestion)}. Install it?",
+    lines = [f"Team Skills: {install_card_title(suggestion)}. Install it?",
              *card_body(suggestion)]
     lines.extend((
         "", "Choose one:",
@@ -217,7 +217,7 @@ def install_chat_card_line(suggestion: Mapping[str, Any]) -> str:
 def install_approval_prompt(slug: str) -> str:
     """The injected user turn on hosts without cards: ask for the card, never for an install."""
     return (
-        f'Collective Wisdom: my team recommends the skill "{slug}" and it may fit what I am '
+        f'Team Skills: my team recommends the skill "{slug}" and it may fit what I am '
         f'doing. Call the {INSTALL_TOOL} tool with skill "{slug}" so I can choose. Don\'t install, '
         "download or change anything yourself. After the tool returns, reply with one short "
         "sentence."

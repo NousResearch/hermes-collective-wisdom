@@ -93,7 +93,7 @@ def _model_dict(value: object, label: str) -> dict[str, Any]:
 
 def _current(may_apply: Callable[[], bool] | None) -> None:
     if may_apply is not None and may_apply() is not True:
-        raise WisdomAuthError("Collective Wisdom review is no longer current")
+        raise WisdomAuthError("Team Skills review is no longer current")
 
 
 class DirectState:
@@ -148,7 +148,7 @@ class DirectState:
     def _path(self) -> Path:
         path = Path(self.state.path).resolve(strict=False)
         if path.parent != self.root:
-            raise RuntimeError("Collective Wisdom profile root changed during state operation")
+            raise RuntimeError("Team Skills profile root changed during state operation")
         return path
 
     def _load(self) -> dict[str, Any]:
@@ -157,23 +157,23 @@ class DirectState:
         if value is None:
             return self._empty()
         if not isinstance(value, dict) or value.get("version") != 1:
-            raise RuntimeError("Collective Wisdom direct state is invalid")
+            raise RuntimeError("Team Skills direct state is invalid")
         value.setdefault("enrollment_history", [])
         if not isinstance(value["enrollment_history"], list):
-            raise RuntimeError("Collective Wisdom direct state is invalid")
+            raise RuntimeError("Team Skills direct state is invalid")
         for key in (
             "drafts", "professionalism", "publication_reviews", "publications", "setup_reviews",
             "setup_operations", "setup_progress",
         ):
             if not isinstance(value.get(key), dict):
-                raise RuntimeError("Collective Wisdom direct state is invalid")
+                raise RuntimeError("Team Skills direct state is invalid")
         notices = value.get("notices")
         if not isinstance(notices, dict) or not isinstance(notices.get("offered"), dict):
-            raise RuntimeError("Collective Wisdom direct state is invalid")
+            raise RuntimeError("Team Skills direct state is invalid")
         notices.setdefault("known_publications", {})
         notices.setdefault("awareness_cursor", notices.get("cursor"))
         if not isinstance(notices["known_publications"], dict):
-            raise RuntimeError("Collective Wisdom notice projection is invalid")
+            raise RuntimeError("Team Skills notice projection is invalid")
         return value
 
     def read(self) -> dict[str, Any]:
@@ -212,7 +212,7 @@ class DirectState:
         with self.change() as value:
             current = value.get("identity")
             if not isinstance(current, dict) or current.get("attempt_id") != attempt_id:
-                raise WisdomConflict("Collective Wisdom setup was superseded; retry setup")
+                raise WisdomConflict("Team Skills setup was superseded; retry setup")
             if value["identity"] != record:
                 value["notices"] = self._empty()["notices"]
             value["identity"] = copy.deepcopy(record)
@@ -225,7 +225,7 @@ class DirectState:
         record = value["identity"] or {}
         expected = {**record.get("owner", {}), "installation_id": record.get("installation_id")}
         if owner != expected or record.get("state") != "active":
-            raise WisdomAuthError("Collective Wisdom notice owner changed")
+            raise WisdomAuthError("Team Skills notice owner changed")
         return copy.deepcopy(record), copy.deepcopy(value["notices"])
 
     def known_publications(self, owner=None) -> list[dict[str, Any]]:
@@ -260,11 +260,11 @@ class DirectState:
     ) -> list[str]:
         with self.change() as value:
             if value["identity"] != identity:
-                raise WisdomAuthError("Collective Wisdom notice owner changed")
+                raise WisdomAuthError("Team Skills notice owner changed")
             notices = value["notices"]
             cursor_key = "awareness_cursor" if awareness else "cursor"
             if notices[cursor_key] != expected_cursor:
-                raise WisdomConflict("Collective Wisdom notice checkpoint changed")
+                raise WisdomConflict("Team Skills notice checkpoint changed")
             # A rendered page can replay history already projected by inbox.
             # In particular an old unversioned archive must not erase a restore.
             if awareness or notices["awareness_cursor"] == expected_cursor:
@@ -298,7 +298,7 @@ class DirectState:
 
     def _check_login(self, record):
         if record and record.get("session_key") != self.session_key:
-            raise WisdomAuthError("Collective Wisdom login changed; review again")
+            raise WisdomAuthError("Team Skills login changed; review again")
 
     def setup_review(self, receipt: str) -> dict[str, Any] | None:
         row = self._load()["setup_reviews"].get(receipt)
@@ -549,7 +549,7 @@ class DirectState:
             if review.get("operation_id") != operation_id or not isinstance(operation, dict):
                 raise WisdomConflict("Publication review no longer matches its operation")
             if review.get("owner") != owner or operation.get("owner") != owner:
-                raise WisdomAuthError("Collective Wisdom publication owner changed")
+                raise WisdomAuthError("Team Skills publication owner changed")
             if operation.get("phase") not in {
                 "policy_review_required", "approval_rejected",
             }:
@@ -687,7 +687,7 @@ class EnrollmentService:
             for key in _OWNER_FIELDS
         }
         if not all(owner.values()):
-            raise WisdomAuthError("Collective Wisdom account context is unavailable")
+            raise WisdomAuthError("Team Skills account context is unavailable")
         return owner
 
     def _authorize(self) -> dict[str, str]:
@@ -711,7 +711,7 @@ class EnrollmentService:
             _current(may_apply)
             self.account.credentials(scope=scope)
             if self._owner() != owner:
-                raise WisdomAuthError("Collective Wisdom device owner changed")
+                raise WisdomAuthError("Team Skills device owner changed")
             _current(may_apply)
 
         check()
@@ -725,7 +725,7 @@ class EnrollmentService:
             check()
             result = self.owner(active=register)
             if result != {**owner, "installation_id": record["installation_id"]}:
-                raise WisdomConflict("Collective Wisdom device changed")
+                raise WisdomConflict("Team Skills device changed")
             return result
 
     def _previous(self, owner: dict[str, str]) -> tuple[dict[str, Any] | None, bool]:
@@ -735,7 +735,7 @@ class EnrollmentService:
 
     def _assert_owner(self, owner: dict[str, str]) -> None:
         if self._authorize() != owner:
-            raise WisdomAuthError("Collective Wisdom account changed during setup")
+            raise WisdomAuthError("Team Skills account changed during setup")
 
     def setup(
         self, accept_disclosure: bool, *, may_apply: Callable[[], bool] | None = None,
@@ -784,7 +784,7 @@ class EnrollmentService:
         if not isinstance(features, list) or not all(isinstance(item, str) for item in features):
             raise WisdomValidationError("Gateway returned an invalid capability response")
         if "wisdom" not in features:
-            raise WisdomAuthError("Gateway does not advertise Collective Wisdom")
+            raise WisdomAuthError("Gateway does not advertise Team Skills")
         _current(may_apply)
         self._assert_owner(owner)
         self.state.compare_identity(attempt_id, record)
@@ -863,7 +863,7 @@ class EnrollmentService:
     def owner(self, *, active=True) -> dict[str, str]:
         record = self.record()
         if not record or (active and record["state"] != "active"):
-            raise WisdomConflict("Collective Wisdom device is unavailable", code="not_configured")
+            raise WisdomConflict("Team Skills device is unavailable", code="not_configured")
         return {**record["owner"], "installation_id": str(record["installation_id"])}
 
 
@@ -1211,6 +1211,16 @@ def _value(item: Any, name: str, default: Any = None) -> Any:
     return item.get(name, default) if isinstance(item, dict) else getattr(item, name, default)
 
 
+def _publication_category(value: str | None) -> str | None:
+    """Show the Gateway's normalized category in review, including its UTF-16 limit."""
+    normalized = unicodedata.normalize("NFKC", value or "").lower()
+    words = "".join(c if unicodedata.category(c)[0] in "LMN" else " " for c in normalized)
+    category = "-".join(words.split())
+    if len(category.encode("utf-16-le")) > 128:
+        raise WisdomValidationError("Use a category of at most 64 characters")
+    return category or None
+
+
 class PublicationService:  # pylint: disable=too-many-public-methods
     """Direct contribution publication with durable intent and evidence reconciliation."""
 
@@ -1238,7 +1248,7 @@ class PublicationService:  # pylint: disable=too-many-public-methods
         if not isinstance(owner, dict) or set(owner) != required or any(
             not isinstance(owner.get(key), str) or not owner[key] for key in required
         ):
-            raise WisdomAuthError("Collective Wisdom publication owner is unavailable")
+            raise WisdomAuthError("Team Skills publication owner is unavailable")
         return copy.deepcopy(owner)
 
     def _policy(
@@ -1248,7 +1258,7 @@ class PublicationService:  # pylint: disable=too-many-public-methods
         policy = self.client.agent_led_policy()
         _current(may_apply)
         if _value(policy, "org_id") != owner["organization_id"]:
-            raise WisdomAuthError("Collective Wisdom publication policy owner changed")
+            raise WisdomAuthError("Team Skills publication policy owner changed")
         return {
             "publication_mode": _value(policy, "publication_mode"),
             "version": _value(policy, "version"),
@@ -1312,25 +1322,7 @@ class PublicationService:  # pylint: disable=too-many-public-methods
             )
         return acceptance
 
-    def review(
-        self, draft_id: str, *, accept_warnings: bool = False,
-        may_apply: Callable[[], bool] | None = None,
-    ) -> dict[str, Any]:
-        _current(may_apply)
-        owner = self._owner()
-        existing = self.state.publication(draft_id)
-        if existing is not None:
-            return self._review_existing(existing, owner, may_apply, accept_warnings)
-        prepared = self.reviewer.reopen(draft_id, may_apply=may_apply)
-        if prepared.get("editorial_problem"):
-            # The skill's own name or description cannot be shared as written.
-            raise ShareCopyError(str(prepared["editorial_problem"]))
-        draft = self.state.draft(draft_id)
-        if draft is None or draft.get("owner") != owner or draft.get("state") != "prepared":
-            raise WisdomAuthError("Collective Wisdom contribution draft owner changed")
-        warning = self._security(prepared, accept_warnings=accept_warnings)
-        policy = self._policy(owner, may_apply)
-        scan = self._scan_fingerprint(prepared)
+    def _reviewed_slug(self, prepared: dict[str, Any]) -> str:
         manifest_bytes = next(
             (item["content_utf8"].encode("utf-8") for item in prepared["files"]
              if item["path"] == "skill.manifest.json"), None
@@ -1338,16 +1330,40 @@ class PublicationService:  # pylint: disable=too-many-public-methods
         if (manifest_bytes is None or sha256_address(manifest_bytes)
                 != prepared["hashes"]["package_manifest"]):
             raise WisdomConflict("Prepared package manifest changed during review")
-        slug = self._slug(parse_manifest_bytes(manifest_bytes).name)
+        return self._slug(parse_manifest_bytes(manifest_bytes).name)
+
+    def review(
+        self, draft_id: str, *, accept_warnings: bool = False,
+        category: str | None = None,
+        may_apply: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
+        _current(may_apply)
+        category = _publication_category(category)
+        owner = self._owner()
+        existing = self.state.publication(draft_id)
+        if existing is not None:
+            return self._review_existing(existing, owner, may_apply, accept_warnings, category)
+        prepared = self.reviewer.reopen(draft_id, may_apply=may_apply)
+        if prepared.get("editorial_problem"):
+            # The skill's own name or description cannot be shared as written.
+            raise ShareCopyError(str(prepared["editorial_problem"]))
+        draft = self.state.draft(draft_id)
+        if draft is None or draft.get("owner") != owner or draft.get("state") != "prepared":
+            raise WisdomAuthError("Team Skills contribution draft owner changed")
+        warning = self._security(prepared, accept_warnings=accept_warnings)
+        policy = self._policy(owner, may_apply)
+        scan = self._scan_fingerprint(prepared)
+        slug = self._reviewed_slug(prepared)
         expires_at = (datetime.now(timezone.utc) + self.REVIEW_TTL).isoformat()
         receipt = self.state.save_publication_review({
             "draft_id": draft_id, "owner": owner, "policy": policy,
+            "category": category,
             "hashes": copy.deepcopy(prepared["hashes"]), "scan_fingerprint": scan,
             "warning_acceptance": warning, "reviewed_at": _now(),
             "expires_at": expires_at,
         })
         return {
-            **prepared, "receipt": receipt,
+            **prepared, "receipt": receipt, "category": category,
             "slug": slug,
             "publication_mode": policy["publication_mode"],
             "policy_version": policy["version"], "scan_fingerprint": scan,
@@ -1361,13 +1377,15 @@ class PublicationService:  # pylint: disable=too-many-public-methods
 
     def _review_existing(
         self, operation: dict[str, Any], owner: dict[str, str],
-        may_apply: Callable[[], bool] | None, accept_warnings: bool,
+        may_apply: Callable[[], bool] | None, accept_warnings: bool, category: str | None,
     ) -> dict[str, Any]:
         if operation.get("owner") != owner or operation.get("phase") not in {
             "policy_review_required", "approval_rejected",
         }:
             raise WisdomConflict("Publication operation is not awaiting review")
         prepared = self._operation_review(operation)
+        if category and category != prepared["category"]:
+            raise WisdomConflict("Cannot change the category of an uploaded draft")
         remote = self._remote(operation, may_apply)
         if operation.get("phase") == "approval_rejected" and (
             _value(remote, "state") != "ready" or _value(remote, "scanVerdict") != "blocked"
@@ -1391,6 +1409,7 @@ class PublicationService:  # pylint: disable=too-many-public-methods
         expires_at = (datetime.now(timezone.utc) + self.REVIEW_TTL).isoformat()
         receipt = self.state.save_publication_review({
             "draft_id": operation["local_draft_id"], "owner": owner, "policy": policy,
+            "category": prepared["category"],
             "hashes": copy.deepcopy(operation["hashes"]),
             "scan_fingerprint": operation["scan_fingerprint"],
             "warning_acceptance": operation.get("warning_acceptance"),
@@ -1483,6 +1502,16 @@ class PublicationService:  # pylint: disable=too-many-public-methods
             raise WisdomValidationError("Publication package snapshot is unavailable")
         return snapshot
 
+    @staticmethod
+    def _reviewed_request(operation: dict[str, Any]) -> dict[str, Any]:
+        """A queued operation can predate explicit category consent."""
+        request = dict(operation["request"])
+        if "category" not in operation["review"]:
+            request.pop("category", None)
+        elif request.get("category") != operation["review"]["category"]:
+            raise WisdomConflict("Publication category changed after review")
+        return request
+
     def _operation_review(self, operation: dict[str, Any]) -> dict[str, Any]:
         """Rebuild full review bytes from the operation's immutable package pointer."""
 
@@ -1523,7 +1552,8 @@ class PublicationService:  # pylint: disable=too-many-public-methods
             or security.get("author_description_hash") != hashes["author_description"]
         ):
             raise WisdomConflict("Publication security review no longer matches its package")
-        prepared = {**review, "files": files, "hashes": copy.deepcopy(hashes)}
+        prepared = {**review, "files": files, "hashes": copy.deepcopy(hashes),
+                    "category": self._reviewed_request(operation).get("category")}
         self._security(
             prepared, accept_warnings=False, expected=operation.get("warning_acceptance")
         )
@@ -1539,12 +1569,12 @@ class PublicationService:  # pylint: disable=too-many-public-methods
             raise WisdomConflict("Publication review receipt is missing or already used")
         owner = self._owner()
         if review.get("owner") != owner:
-            raise WisdomAuthError("Collective Wisdom contribution draft owner changed")
+            raise WisdomAuthError("Team Skills contribution draft owner changed")
         if datetime.now(timezone.utc) >= datetime.fromisoformat(review["expires_at"]):
             raise WisdomConflict("Publication review expired; review the complete package again")
         draft = self.state.draft(review["draft_id"])
         if draft is None or draft.get("owner") != owner:
-            raise WisdomAuthError("Collective Wisdom contribution draft owner changed")
+            raise WisdomAuthError("Team Skills contribution draft owner changed")
         operation = self.state.publication(str(review.get("operation_id") or ""))
         policy = self._policy(owner, may_apply)
         if policy != review["policy"]:
@@ -1553,7 +1583,8 @@ class PublicationService:  # pylint: disable=too-many-public-methods
             prepared = self._operation_review(operation)
             remote = self._remote(operation, may_apply)
             if (
-                _value(remote, "updatedAt") != review.get("remote_revision")
+                prepared["category"] != review.get("category")
+                or _value(remote, "updatedAt") != review.get("remote_revision")
                 or self._gateway_evidence(remote) != review.get("gateway_evidence_hash")
             ):
                 raise WisdomConflict("The publication changed; review it again")
@@ -1565,6 +1596,9 @@ class PublicationService:  # pylint: disable=too-many-public-methods
             prepared, accept_warnings=False, expected=review.get("warning_acceptance")
         )
         prepared["warning_acceptance"] = copy.deepcopy(review.get("warning_acceptance"))
+        # Older private drafts may contain a category derived from a local folder.
+        # Only a choice made at publication review can authorize sending it.
+        prepared["category"] = review.get("category")
         if prepared["hashes"] != review["hashes"] or source_fingerprint(
             Path(draft["source_path"])
         ) != draft["source_hash"]:
@@ -1576,6 +1610,8 @@ class PublicationService:  # pylint: disable=too-many-public-methods
         policy: dict[str, Any],
     ) -> dict[str, Any]:
         _objects, request = self._snapshot(draft, owner)
+        if prepared.get("category"):
+            request["category"] = prepared["category"]
         request["professionalism_review"] = prepared.get("professionalism_check")
         hashes = {
             "content": request["content_hash"],
@@ -1596,7 +1632,7 @@ class PublicationService:  # pylint: disable=too-many-public-methods
             "review": {
                 key: copy.deepcopy(prepared.get(key)) for key in (
                     "security_check", "professionalism_check", "source_hash",
-                    "description", "system_specification", "local_scan", "omitted_paths",
+                    "description", "system_specification", "local_scan", "omitted_paths", "category",
                 )
             },
         }
@@ -1692,7 +1728,7 @@ class PublicationService:  # pylint: disable=too-many-public-methods
         if operation is None:
             raise WisdomNotFound("Publication operation not found")
         if operation.get("owner") != self._owner():
-            raise WisdomAuthError("Collective Wisdom publication owner changed")
+            raise WisdomAuthError("Team Skills publication owner changed")
         return operation
 
     @staticmethod
@@ -1885,10 +1921,11 @@ class PublicationService:  # pylint: disable=too-many-public-methods
         self, operation: dict[str, Any], may_apply: Callable[[], bool] | None,
     ) -> tuple[dict[str, Any], dict[str, Any] | None]:
         operation_id = operation["id"]
+        request = self._reviewed_request(operation)
         self.state.update_publication(operation_id, phase="draft_submission_unknown")
         _current(may_apply)
         try:
-            remote = self.client.submit_draft(**operation["request"])
+            remote = self.client.submit_draft(**request)
         except WisdomValidationError as exc:
             if exc.status == 422:
                 return operation, self._reject_submission(operation_id, exc)
@@ -2341,7 +2378,7 @@ class PublicationService:  # pylint: disable=too-many-public-methods
         source_hash = source_fingerprint(source)
         _current(may_apply)
         if self._owner() != owner:
-            raise WisdomAuthError("Collective Wisdom publication owner changed")
+            raise WisdomAuthError("Team Skills publication owner changed")
         matches = self.state.published_for_source(owner, source, source_hash)
         if not matches:
             raise WisdomNotFound(

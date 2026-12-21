@@ -132,7 +132,7 @@ def test_catalog_show_uses_skill_envelope_not_unnamed_versions(tmp_path):
     assert "Installation status unavailable" not in text
     assert "opaque-id" not in text
     assert rich_html(controller.view(record), "card-1").startswith(
-        "<h5>Collective Wisdom catalog</h5>"
+        "<h5>Team Skills catalog</h5>"
     )
 
 

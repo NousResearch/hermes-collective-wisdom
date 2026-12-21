@@ -20,10 +20,10 @@ def _validate(record):
     owner = record.get("owner") if isinstance(record, dict) else None
     if (not isinstance(owner, dict) or set(owner) != _FIELDS
             or not all(isinstance(item, str) and item.strip() for item in owner.values())):
-        raise WisdomConflict("Missing Collective Wisdom device owner")
+        raise WisdomConflict("Missing Team Skills device owner")
     key = record.get("installation_id")
     if not isinstance(key, str) or not _ID.fullmatch(key):
-        raise WisdomConflict("Invalid Collective Wisdom device identifier")
+        raise WisdomConflict("Invalid Team Skills device identifier")
 
 
 def lookup(value, owner, portal):
@@ -31,21 +31,21 @@ def lookup(value, owner, portal):
     current = value.get("identity")
     others = value.get("other_devices", [])
     if not isinstance(others, list) or (current is None and others):
-        raise WisdomConflict("Invalid Collective Wisdom device index")
+        raise WisdomConflict("Invalid Team Skills device index")
     found = None
     identifiers = set()
     for record in ([current] if current is not None else []) + others:
         _validate(record)
         key = record["installation_id"]
         if key in identifiers or (record["owner"] == owner and found is not None):
-            raise WisdomConflict("Ambiguous Collective Wisdom device")
+            raise WisdomConflict("Ambiguous Team Skills device")
         identifiers.add(key)
         if record["owner"] == owner:
             if record.get("portal_base_url", portal) != portal:
-                raise WisdomAuthError("Collective Wisdom Portal changed")
+                raise WisdomAuthError("Team Skills Portal changed")
             found = record
     if found is not None and found.get("state") not in ("reserved", "registering", "active"):
-        raise WisdomConflict("Collective Wisdom device is unavailable")
+        raise WisdomConflict("Team Skills device is unavailable")
     return copy.deepcopy(found)
 
 
@@ -58,7 +58,7 @@ def _check_absence(value, installed, owner):
         prior = row.get("owner")
         if (value.get("identity") is None or not isinstance(prior, dict)
                 or all(prior.get(k) == v for k, v in owner.items())):
-            raise WisdomConflict("Collective Wisdom records have no current device")
+            raise WisdomConflict("Team Skills records have no current device")
 
 
 def reserve(state, installed, owner, *, portal, register, accepted_at=None):  # pylint: disable=too-many-arguments
@@ -80,7 +80,7 @@ def reserve(state, installed, owner, *, portal, register, accepted_at=None):  # 
     with state.change() as value:
         if (value["identity"] != snapshot["identity"]
                 or value.get("other_devices") != snapshot.get("other_devices")):
-            raise WisdomConflict("Collective Wisdom device changed")
+            raise WisdomConflict("Team Skills device changed")
         current = value["identity"]
         if current and current["owner"] != owner:
             value["other_devices"] = [item for item in value.get("other_devices", [])

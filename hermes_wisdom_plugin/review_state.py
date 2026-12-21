@@ -29,7 +29,7 @@ class ReviewState:
 
     def _check_path(self) -> None:
         if Path(self.state.path).resolve(strict=False).parent != self.root:
-            raise RuntimeError("Collective Wisdom profile root changed during review")
+            raise RuntimeError("Team Skills profile root changed during review")
 
     def _load(self) -> dict[str, Any]:
         value = self.state.get(_KEY)
@@ -40,7 +40,7 @@ class ReviewState:
             not isinstance(value, dict) or value.get("version") != 1
             or not isinstance(value.get("records"), dict)
         ):
-            raise RuntimeError("Collective Wisdom review state is invalid")
+            raise RuntimeError("Team Skills review state is invalid")
         return value
 
     @contextmanager

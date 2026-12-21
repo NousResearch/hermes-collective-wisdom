@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 DEFAULT_SCOPE = "wisdom:read"
-DENIED_MESSAGE = "Collective Wisdom is unavailable for the current account and team"
+DENIED_MESSAGE = "Team Skills is unavailable for the current account and team"
 
 
 @dataclass(frozen=True, slots=True)

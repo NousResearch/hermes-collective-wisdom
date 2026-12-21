@@ -57,13 +57,28 @@ class AdvisoryKernel(Kernel):
     def publication_gateway_shown(self, operation_id, evidence_hash):
         return self.publication.mark_gateway_shown(operation_id, evidence_hash)
 
-    def publication_review(self, draft, *, accept_warnings=False, may_apply=None):
-        del may_apply
-        return self.publication.review(draft, accept_warnings=accept_warnings)
+    def publication_review(self, draft, **options):
+        return self.publication.review(draft, **options)
 
 
 def _controls(view):
     return [(action.label, action.action) for action in view.actions]
+
+
+def test_gateway_acknowledgement_keeps_the_exact_category(tmp_path):
+    kernel = AdvisoryKernel(tmp_path)
+    draft = kernel.suggest("reviewed-skill")
+    review = kernel.publication.review(draft["draft_id"], category="Team Research")
+    operation = kernel.publication.submit(review["receipt"])["operation_id"]
+    displayed = kernel.publication_gateway_review(operation)
+    confirmed = kernel.publication.review(operation, accept_warnings=True)
+    assert displayed["category"] == confirmed["category"] == "team-research"
+    assert kernel.client.state.submitted["category"] == "team-research"
+    with kernel.publication.state.change() as state:
+        state["publications"][operation]["request"]["category"] = "replacement"
+    with pytest.raises(WisdomConflict, match="category"):
+        kernel.publication.submit(confirmed["receipt"])
+    assert kernel.client.state.calls["approve"] == 0
 
 
 ADVISORY_CONTROLS = [("Acknowledge", "publish.ack"), ("Cancel", "cancel"),

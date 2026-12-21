@@ -102,7 +102,7 @@ def test_registered_local_transform(full_release_scope, tmp_path, monkeypatch, p
             assert result is None
             assert not calls
             return
-        assert result.startswith("Unchanged answer.\n\nCollective Wisdom")
+        assert result.startswith("Unchanged answer.\n\nTeam Skills")
         assert all(text in result for text in (
             "Useful title", "Safe description", "Saves teammates time", "team",
             "Gateway security: pending until submission",

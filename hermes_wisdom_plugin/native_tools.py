@@ -38,7 +38,7 @@ _SCHEMAS = {
     ),
     "wisdom_inspect": _schema(
         "wisdom_inspect",
-        "Inspect bounded Collective Wisdom skill/version or owner-private candidate "
+        "Inspect bounded team skill/version or owner-private candidate "
         "metadata and local overlap. Inspection never executes setup or grants consent.",
         {
             "kind": {
@@ -52,7 +52,7 @@ _SCHEMAS = {
     ),
     "present_wisdom_consent": _schema(
         "present_wisdom_consent",
-        "Queue native, exact-package Wisdom consent in the current private conversation. "
+        "Queue native, exact-package Team Skills consent in the current private conversation. "
         "Queued is not displayed; the model cannot approve or execute it. "
         "For skill invitations, explain what it does and relevance using only the user's "
         "known conversation context and inspected skill facts. If relevance is unknown, "
@@ -104,7 +104,7 @@ class NativeModelTools:
         )
         if invocation is None:
             raise PermissionError(
-                "Collective Wisdom model tools require a current admitted private turn."
+                "Team Skills model tools require a current admitted private turn."
             )
         return invocation
 
@@ -137,7 +137,7 @@ class NativeModelTools:
                     ),
                 }
             else:
-                raise ValueError("Collective Wisdom inspection kind was not recognized.")
+                raise ValueError("Team Skills inspection kind was not recognized.")
             return json.dumps(result, sort_keys=True)
         finally:
             service.close()
@@ -155,7 +155,7 @@ class NativeModelTools:
         """Queue a native exact review without approving its action."""
         invocation = self._invocation(kwargs)
         if invocation.platform not in {"slack", "telegram"}:
-            raise PermissionError("Collective Wisdom native renderer is unavailable.")
+            raise PermissionError("Team Skills native renderer is unavailable.")
         service = self._service(invocation)
         try:
             expected_owner = service.native_owner()
@@ -165,7 +165,7 @@ class NativeModelTools:
             invocation, args, expected_owner=expected_owner,
         )
         if delivery.get("state") != "queued":
-            raise PermissionError("Collective Wisdom native review could not be queued.")
+            raise PermissionError("Team Skills native review could not be queued.")
         return json.dumps({
             "status": "queued",
             "delivery": delivery,

@@ -18,7 +18,7 @@ const { act } = ReactModule
 const { createRoot } = await import('react-dom/client')
 const ReactQuery = await import('@tanstack/react-query')
 const { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } = ReactQuery
-const { jsx, jsxs } = await import('react/jsx-runtime')
+const { Fragment, jsx, jsxs } = await import('react/jsx-runtime')
 
 after(() => dom.window.close())
 afterEach(() => { document.body.replaceChildren() })
@@ -65,7 +65,7 @@ function Dialog({ children, onOpenChange, open }) {
   }, children)
 }
 
-function DialogPart({ children, ...props }) {
+function DialogPart({ children, bodyClassName: _body, ...props }) {
   return React.createElement('div', props, children)
 }
 
@@ -81,6 +81,36 @@ function Checkbox({ checked, onCheckedChange, ...props }) {
   })
 }
 
+// Menus and popovers render open, so their items are always reachable.
+const Slot = ({ children }) => React.createElement(React.Fragment, {}, children)
+const element = as => ({ children, ...props }) => React.createElement(Primitive, { ...props, as }, children)
+const icon = name => props => React.createElement('span', { ...props, 'data-icon': name })
+const teamSdk = {
+  AgentOrb: ({ profile }) => React.createElement('span', { 'data-agent': profile }),
+  CopyButton: ({ label }) => React.createElement('button', { type: 'button' }, label),
+  DisclosureCaret: () => null,
+  DropdownMenu: Slot,
+  DropdownMenuContent: props => React.createElement(Primitive, { ...props, role: 'menu', align: undefined, side: undefined }),
+  DropdownMenuItem: ({ children, onSelect, variant: _variant, ...props }) =>
+    React.createElement('button', { ...props, onClick: () => onSelect?.(), role: props.role ?? 'menuitem', type: 'button' }, children),
+  DropdownMenuSeparator: () => React.createElement('hr'),
+  DropdownMenuTrigger: Slot,
+  icons: { Check: icon('check'), ChevronDown: icon('chevron-down'), ChevronLeft: icon('chevron-left'), ChevronRight: icon('chevron-right'), Plus: icon('plus') },
+  Kbd: element('kbd'),
+  PixelIcon: () => null,
+  Popover: Slot,
+  PopoverContent: props => React.createElement(Primitive, { ...props, align: undefined }),
+  PopoverTrigger: Slot,
+  RowButton: element('button'),
+  SearchField: ({ containerClassName: _container, escapeClears: _escape, hints: _hints, inputRef, onChange, onClear: _onClear, trailingAction: _trailing, ...props }) =>
+    React.createElement('input', { ...props, onChange: event => onChange(event.target.value), ref: inputRef, type: 'search' }),
+  SegmentedControl: ({ onChange, options, value }) => React.createElement('div', { role: 'radiogroup' },
+    options.map(option => React.createElement('button', {
+      'aria-checked': option.id === value, key: option.id, onClick: () => onChange(option.id), role: 'radio', type: 'button'
+    }, option.label))),
+  Skeleton: element('div')
+}
+
 async function loadPlugin(restHandler, initial = {}) {
   const calls = { navigate: [], notify: [], registrations: [], rest: [] }
   const events = []
@@ -92,7 +122,16 @@ async function loadPlugin(restHandler, initial = {}) {
   const focusedSessionOwner = atom(initial.focusedSessionOwner === undefined
     ? { connectionId: connectionId.get(), profile: profile.get() }
     : initial.focusedSessionOwner)
+  if (initial.focusedSessionOwner === undefined) {
+    const update = () => focusedSessionOwner.set({ connectionId: connectionId.get(), profile: profile.get() })
+    profile.listen(update)
+    connectionId.listen(update)
+  }
   const host = {
+    ...(initial.profiles && { profiles: { list: async scope => {
+      calls.roster = scope
+      return { profiles: await initial.profiles }
+    } } }),
     state: { connectionId, focusedSessionId, focusedSessionOwner, focusedStoredSessionId, gateway, profile },
     onEvent(type, callback) { events.push([type, callback]); return () => events.splice(events.findIndex(row => row[1] === callback), 1) },
     navigate(path) { calls.navigate.push(path) },
@@ -124,6 +163,7 @@ async function loadPlugin(restHandler, initial = {}) {
     useQuery,
     useQueryClient,
     useValue(source) { return React.useSyncExternalStore(source.subscribe, source.get, source.get) },
+    ...teamSdk,
     ...(initial.sdk || {})
   }
   const context = vm.createContext({ console, setTimeout, clearTimeout, URLSearchParams, window })
@@ -132,7 +172,7 @@ async function loadPlugin(restHandler, initial = {}) {
   await module.link(specifier => {
     if (specifier === '@hermes/plugin-sdk') return syntheticModule(context, sdk)
     if (specifier === 'react') return syntheticModule(context, React)
-    if (specifier === 'react/jsx-runtime') return syntheticModule(context, { jsx, jsxs })
+    if (specifier === 'react/jsx-runtime') return syntheticModule(context, { Fragment, jsx, jsxs })
     throw new Error(`unsupported plugin import: ${specifier}`)
   })
   await module.evaluate()
@@ -178,20 +218,32 @@ test('stock SDK registers composer discovery without transcript extensions', asy
   loaded.dispose()
 })
 
-async function renderPage(loaded, { strict = false } = {}) {
+function Discovery({ route, profile, onResult, limit }) {
+  const [items, publish] = React.useState([])
+  return React.createElement(React.Fragment, null,
+    React.createElement(route.data.discover, { publish, profile, limit }),
+    ...items.map(item => React.createElement('article', { key: item.id, 'data-author': item.author },
+      React.createElement('button', { 'aria-label': 'Open ' + item.name, onClick: item.open }, React.createElement('h3', null, item.name)),
+      item.action && React.createElement('button', { onClick: () => item.action.run(onResult) }, item.action.label),
+      !item.action && item.installed && React.createElement('button', { onClick: item.open }, 'Installed'))))
+}
+
+async function renderPage(loaded, { strict = false, area = 'routes', previews = false, profile, onResult, limit } = {}) {
   const container = document.createElement('div')
   document.body.append(container)
-  const route = loaded.calls.registrations.find(item => item.area === 'routes')
-  assert.ok(route, 'route contribution should be registered')
+  const route = loaded.calls.registrations.find(item => item.area === area)
+  assert.ok(route, `expected a page in ${area}`)
   const client = new QueryClient({ defaultOptions: { queries: { gcTime: 0, retry: false }, mutations: { gcTime: 0, retry: false } } })
   const root = createRoot(container)
-  await act(async () => {
-    const page = React.createElement(QueryClientProvider, { client }, route.render())
+  const render = async cap => act(async () => {
+    const page = React.createElement(QueryClientProvider, { client }, previews ? React.createElement(Discovery, { route, profile, onResult, limit: cap }) : route.render())
     root.render(strict ? React.createElement(React.StrictMode, null, page) : page)
   })
+  await render(limit)
   await settle()
   return {
     container,
+    async expand() { await render(undefined); await settle() },
     async cleanup() {
       await act(async () => root.unmount())
       client.clear()
@@ -300,9 +352,28 @@ function updateReview(overrides = {}) {
   }
 }
 
+// One `/team` row: a Gateway listing row plus the local installation status. Its card is named
+// from the slug (`one` → "One").
+function teamRow(overrides = {}) {
+  return {
+    id: 'skill-1', slug: 'one', state: 'active', author_description: 'Useful skill', latest_version: 2,
+    install_count: 1, members_30d: null, created_by_user_id: 'user-2', author: 'Ada', mine: false, manage: [],
+    installation_status: { state: 'not_installed', text: 'Not installed', installed_version: null, latest_version: 2 },
+    ...overrides
+  }
+}
+const teamListing = (...skills) => ({ organization: null, admin: false, skills })
+const previewListing = (profile, ...skills) => ({ profile, view_id: 'preview-' + profile, skills })
+const installedStatus = (installed, latest) => ({ state: 'installed', text: `Installed v${installed}`, installed_version: installed, latest_version: latest })
+
 function baseHandler(path, options, owner) {
+  if (path === '/discover') return previewListing(options.profile.profile, teamRow())
+  if (path === '/discover/cards') return Object.fromEntries(Object.keys(options.body.versions)
+    .map(id => [id, { author: 'Ada', installation_status: teamRow().installation_status }]))
   if (path === '/views') return { view_id: `view-${owner.connectionId}-${owner.profile}`, profile: owner.profile }
   if (path === '/bootstrap') return bootstrap
+  if (path === '/team') return teamListing(teamRow())
+  if (path === '/team/skill-1') return { versions: [{ version: 2, published_at: '2026-11-02T10:00:00Z', summary: 'Second release', author: 'Ada', content_hash: hash('a') }] }
   if (path.startsWith('/catalog?')) return { skills: [{ id: 'skill-1', slug: 'one', author_description: 'Useful skill', latest_version: 2, installation_status: { state: 'not_installed', text: 'Not installed', installed_version: null, latest_version: 2 } }] }
   if (path === '/catalog/skill-1') return { id: 'skill-1', slug: 'one', author_description: 'Useful skill', latest_version_detail: { version: { version: 2 } }, installation_status: { state: 'not_installed', text: 'Not installed', installed_version: null, latest_version: 2 } }
   if (path === '/catalog/skill-1/versions') return { versions: [{ version: 2, state: 'published' }, { version: 1, state: 'withdrawn' }] }
@@ -310,12 +381,22 @@ function baseHandler(path, options, owner) {
 }
 
 const button = (mounted, name) => {
-  const labels = { 'Prepare draft': 'Share', 'Share this exact reviewed package': 'Share', 'Uninstall': 'Remove', 'Acknowledge and update': 'Update' }
+  const labels = { 'Prepare draft': 'Share', 'Share this exact reviewed package': 'Share', 'Acknowledge and update': 'Update' }
   const matches = [...mounted.container.querySelectorAll('button')].filter(item => item.textContent === (labels[name] || name))
   if (name === 'Prepare draft') return matches.find(item => item.previousElementSibling?.getAttribute('aria-label') === 'Local skill name')
   return name === 'Share this exact reviewed package' || name === 'Acknowledge and update' || (name === 'Remove' && mounted.container.querySelector('aside[aria-label="Exact action review"]')) ? matches.at(-1) : matches[0]
 }
+// The install review's own Install button, in the skill's sheet after the cards.
 const reviewInstallButton = mounted => [...mounted.container.querySelectorAll('button')].filter(item => item.textContent === 'Install').at(-1)
+// A Team Skills card by its skill's name, and the sheet its "Open <name>" button opens.
+const card = (mounted, name) => mounted.container.querySelector(`[aria-label="Open ${name}"]`)?.closest('article')
+const openSheet = (mounted, name) => click(mounted.container.querySelector(`[aria-label="Open ${name}"]`))
+const sheet = mounted => mounted.container.querySelector('[role="dialog"]')
+const closeSheet = async mounted => {
+  await act(async () => sheet(mounted).dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, key: 'Escape' })))
+  await settle()
+}
+const transient = () => new Error('Error invoking remote method: 503: {"detail":"Team Skills is temporarily unavailable."}')
 
 test('catalog and in-chat discovery show names and status without identifier fallbacks', async () => {
   const skills = [
@@ -323,14 +404,21 @@ test('catalog and in-chat discovery show names and status without identifier fal
     { id: 'uuid-two', latest_version: 1, installation_status: { state: 'not_installed', text: 'Not installed' } }
   ]
   const loaded = await loadPlugin((path, options, owner) => {
+    if (path === '/team') return teamListing(
+      teamRow({ id: 'uuid-one', slug: 'friendly-helper', latest_version: 2, installation_status: installedStatus(1, 2) }),
+      teamRow({ id: 'uuid-two', slug: undefined, latest_version: 1, installation_status: { state: 'not_installed', text: 'Not installed' } })
+    )
+    if (path === '/team/uuid-one') return { versions: [] }
     if (path.startsWith('/catalog?')) return { skills }
     if (path === '/catalog/uuid-one') return skills[0]
     if (path === '/catalog/uuid-one/versions') return { versions: [{ version: 2, state: 'published' }] }
     return baseHandler(path, options, owner)
   })
   const page = await renderPage(loaded)
-  assert.match(page.container.textContent, /Friendly Helper.*Installed v1/)
-  assert.match(page.container.textContent, /Name unavailable.*Not installed/)
+  assert.match(card(page, 'Friendly Helper').textContent, /Friendly Helper.*Update v2/)
+  assert.doesNotMatch(page.container.textContent, /uuid-one|uuid-two/)
+  await openSheet(page, 'Friendly Helper')
+  assert.match(sheet(page).textContent, /Friendly Helper.*Installed · v1/)
   assert.doesNotMatch(page.container.textContent, /uuid-one|uuid-two/)
   await page.cleanup()
   const chat = await renderComposerContribution(loaded)
@@ -343,15 +431,16 @@ test('catalog and in-chat discovery show names and status without identifier fal
 test('reviewed update and removal use name-first terse controls without technical identity', async () => {
   const installation = { skill_id: 'uuid-one', name: 'Friendly Helper', version: 1, content_hash: hash('0'), target_path: '/managed/helper' }
   const loaded = await loadPlugin((path, options, owner) => {
-    if (path === '/bootstrap') return { ...bootstrap, installations: [installation] }
+    if (path === '/team') return teamListing(teamRow({ id: 'uuid-one', slug: 'friendly-helper', latest_version: 1, installation_status: installedStatus(1, 1) }))
+    if (path === '/team/uuid-one') return { versions: [{ version: 1, published_at: '2026-11-02T10:00:00Z', content_hash: hash('0') }] }
     if (path === '/uninstall/review') return { review_id: 'remove-secret', installation }
     if (path === '/uninstall/confirm') return { uninstalled: true, skill_id: 'uuid-one' }
     return baseHandler(path, options, owner)
   })
   const page = await renderPage(loaded)
   await click(button(page, 'Installed'))
-  assert.match(page.container.textContent, /Friendly Helper/)
-  await click(button(page, 'Remove'))
+  assert.match(sheet(page).textContent, /Friendly Helper/)
+  await click(button(page, 'Uninstall'))
   assert.match(page.container.textContent, /Friendly Helper/)
   assert.doesNotMatch(page.container.textContent, /uuid-one|remove-secret|sha256:/)
   await click([...page.container.querySelectorAll('button')].filter(item => item.textContent === 'Remove').at(-1))
@@ -362,14 +451,15 @@ test('reviewed update and removal use name-first terse controls without technica
 
 test('Desktop does not celebrate an opaque identifier as a skill name', async () => {
   const loaded = await loadPlugin((path, options, owner) => {
-    if (path.startsWith('/catalog?')) return { skills: [{ id: 'uuid-one', latest_version: 2, installation_status: { state: 'not_installed', text: 'Not installed' } }] }
+    if (path === '/team') return teamListing(teamRow({ id: 'uuid-one', slug: undefined, installation_status: { state: 'not_installed', text: 'Not installed' } }))
+    if (path === '/team/uuid-one') return { versions: [] }
     if (path === '/install/review') return installReview({ skill_id: 'uuid-one', slug: 'uuid-one' })
     if (path === '/install/confirm') return { installed: true, skill_id: 'uuid-one' }
     return baseHandler(path, options, owner)
   })
   const page = await renderPage(loaded)
   await click(button(page, 'Install'))
-  await click(reviewInstallButton(page))
+  assert.equal(loaded.calls.rest.filter(([path]) => path === '/install/confirm').length, 1)
   assert.equal(loaded.calls.notify.some(item => item.kind === 'success'), false)
   assert.doesNotMatch(page.container.textContent, /uuid-one/)
   await page.cleanup()
@@ -377,7 +467,7 @@ test('Desktop does not celebrate an opaque identifier as a skill name', async ()
 
 test('partial setup result names the installed skill without announcing full success', async () => {
   const loaded = await loadPlugin((path, options, owner) => {
-    if (path.startsWith('/catalog?')) return { skills: [{ id: 'skill-1', name: 'Friendly Helper', latest_version: 2, installation_status: { state: 'not_installed', text: 'Not installed' } }] }
+    if (path === '/team') return teamListing(teamRow({ slug: 'friendly-helper' }))
     if (path === '/install/review') return installReview({ slug: 'Friendly Helper' })
     if (path === '/install/confirm') return { installed: true, skill_id: 'skill-1', setup: { state: 'failed', step: 2, detail: 'Command exited early' } }
     return baseHandler(path, options, owner)
@@ -393,7 +483,7 @@ test('partial setup result names the installed skill without announcing full suc
 
 test('passed setup command with unknown readiness is not a Desktop install success', async () => {
   const loaded = await loadPlugin((path, options, owner) => {
-    if (path.startsWith('/catalog?')) return { skills: [{ id: 'skill-1', name: 'Friendly Helper', latest_version: 2, installation_status: { state: 'not_installed', text: 'Not installed' } }] }
+    if (path === '/team') return teamListing(teamRow({ slug: 'friendly-helper' }))
     if (path === '/install/review') return installReview({ slug: 'Friendly Helper' })
     if (path === '/install/confirm') return { installed: true, skill_id: 'skill-1', setup_required: true, ready_to_use: null, setup: { state: 'passed', steps: 1 } }
     return baseHandler(path, options, owner)
@@ -421,7 +511,7 @@ test('saved private draft resumes by name in a fresh Desktop view without prepar
     return baseHandler(path, options, owner)
   })
   const page = await renderPage(loaded)
-  await click(button(page, 'Contribute'))
+  await click(button(page, 'Share skill'))
   assert.match(page.container.textContent, /Friendly Helper/)
   assert.doesNotMatch(page.container.textContent, /local:opaque-42/)
   await click(button(page, 'Resume'))
@@ -442,7 +532,7 @@ test('contribution draft stays name-first while keeping its exact private transp
     return baseHandler(path, options, owner)
   })
   const page = await renderPage(loaded)
-  await click(button(page, 'Contribute'))
+  await click(button(page, 'Share skill'))
   await enter(page.container.querySelector('input[aria-label="Local skill name"]'), 'Friendly Helper')
   await click(button(page, 'Prepare draft'))
   assert.match(page.container.textContent, /Private draft.*Friendly Helper/)
@@ -525,7 +615,7 @@ for (const strict of [false, true]) test(`desktop clean install has no second co
   assert.doesNotMatch(mounted.container.textContent, /receipt-hidden-by-default/)
   assert.doesNotMatch(mounted.container.textContent, new RegExp(hash('e')))
   assert.equal(button(mounted, 'Confirm install'), undefined)
-  assert.equal(loaded.calls.notify.at(-1)?.message, '✅ one installed')
+  assert.equal(loaded.calls.notify.at(-1)?.message, '✅ One installed')
   await mounted.cleanup()
 })
 
@@ -558,12 +648,12 @@ test('Desktop installs files, then asks permission before running declared setup
   await click(reviewInstallButton(mounted))
   assert.equal(loaded.calls.rest.filter(([path]) => path === '/install/confirm').length, 1)
   assert.equal(loaded.calls.rest.filter(([path]) => path === '/install/setup').length, 0)
-  assert.match(mounted.container.textContent, /setup incomplete/i)
+  assert.match(sheet(mounted).textContent, /Setup needed for One.*files are installed, but this skill is not ready yet/)
   assert.ok(button(mounted, 'Run setup'))
   await click(button(mounted, 'Run setup'))
   assert.equal(loaded.calls.rest.filter(([path]) => path === '/install/setup').length, 1)
-  assert.equal(loaded.calls.notify.some(item => item.message === '✅ one installed'), false)
-  assert.match(mounted.container.textContent, /✅ one installedSetup ran successfully/)
+  assert.equal(loaded.calls.notify.some(item => item.message === '✅ One installed'), false)
+  assert.match(sheet(mounted).textContent, /✅ One installedSetup ran successfully/)
   assert.match(mounted.container.textContent, /Have your agent confirm the skill is ready/i)
   assert.doesNotMatch(mounted.container.textContent, /setup incomplete|Check its status before trying again/i)
   await mounted.cleanup()
@@ -646,30 +736,39 @@ for (const local of [false, true]) for (const updated of [true, false]) test(`de
   await mounted.cleanup()
 })
 
+function updateWithSetupHandler(path, options, owner) {
+  if (path === '/team') return teamListing(teamRow({ installation_status: installedStatus(1, 2) }))
+  if (path === '/update/review') return updateReview({ modified: false, sensitive_expansion: [], preservation: { action: 'none' }, setup_commands: ['printf new-version'] })
+  if (path === '/update/confirm') return { updated: true, skill_id: 'skill-1', version: 2, setup_required: true, ready_to_use: null }
+  if (path === '/update/setup') return { updated: true, skill_id: 'skill-1', version: 2, setup_required: true,
+    ready_to_use: null, setup_execution_authorized: true, setup: { state: 'passed', steps: 1 } }
+  return baseHandler(path, options, owner)
+}
+
 test('Installed updates ask before running the new setup command', async () => {
-  const installation = { skill_id: 'skill-1', name: 'one', version: 1, content_hash: hash('0'), target_path: '/managed/one' }
-  const loaded = await loadPlugin((path, options, owner) => {
-    if (path === '/bootstrap') return { ...bootstrap, installations: [installation] }
-    if (path.startsWith('/updates/skill-1?')) return { skill_id: 'skill-1', state: 'update_available', latest_version: 2 }
-    if (path === '/update/review') return updateReview({ modified: false, sensitive_expansion: [], preservation: { action: 'none' }, setup_commands: ['printf new-version'] })
-    if (path === '/update/confirm') return { updated: true, skill_id: 'skill-1', version: 2, setup_required: true, ready_to_use: null }
-    if (path === '/update/setup') return { updated: true, skill_id: 'skill-1', version: 2, setup_required: true,
-      ready_to_use: null, setup_execution_authorized: true, setup: { state: 'passed', steps: 1 } }
-    return baseHandler(path, options, owner)
-  })
+  const loaded = await loadPlugin(updateWithSetupHandler)
   const page = await renderPage(loaded)
-  await click(button(page, 'Installed'))
-  await click(button(page, 'Check for updates'))
-  await click(button(page, 'Review update'))
-  assert.match(page.container.textContent, /printf new-version/)
-  await click(button(page, 'Acknowledge and update'))
+  await openSheet(page, 'One')
+  await click(button(page, 'Update to v2'))
+  assert.equal(loaded.calls.rest.filter(([path]) => path === '/update/confirm').length, 1)
   assert.equal(loaded.calls.rest.filter(([path]) => path === '/update/setup').length, 0)
+  assert.match(sheet(page).textContent, /printf new-version/)
   assert.ok(button(page, 'Run setup'))
-  assert.match(page.container.textContent, /files updated; setup incomplete/i)
+  assert.match(sheet(page).textContent, /files are updated, but this skill is not ready yet/i)
   await click(button(page, 'Run setup'))
   assert.equal(loaded.calls.rest.filter(([path]) => path === '/update/setup').length, 1)
-  assert.match(page.container.textContent, /✅ one updatedSetup ran successfully/)
+  assert.match(sheet(page).textContent, /✅ One updatedSetup ran successfully/)
   assert.equal(loaded.calls.notify.some(item => item.kind === 'success'), false)
+  await page.cleanup()
+})
+
+test('a card update with declared setup opens the setup choice', async () => {
+  const loaded = await loadPlugin(updateWithSetupHandler)
+  const page = await renderPage(loaded)
+  await click(button(page, 'Update v2'))
+  assert.equal(loaded.calls.rest.filter(([path]) => path === '/update/setup').length, 0)
+  assert.ok(button(page, 'Run setup'))
+  assert.match(sheet(page).textContent, /files are updated, but this skill is not ready yet/i)
   await page.cleanup()
 })
 
@@ -766,84 +865,82 @@ test('desktop slash dialog offers local updates and blocks unavailable installs'
   await mounted.cleanup()
 })
 
-test('catalog page View shows the skill in place of the list, and Back returns to it', async () => {
+test('a card opens its skill sheet read-only, keeping Install there', async () => {
   const loaded = await loadPlugin(baseHandler)
   const mounted = await renderPage(loaded)
-  assert.ok(mounted.container.querySelector('[data-testid="catalog-skill-skill-1"]'))
-  await click(button(mounted, 'View'))
-  assert.match(mounted.container.textContent, /Details — one/)
-  assert.match(mounted.container.textContent, /Version history/)
-  assert.equal(mounted.container.querySelector('[data-testid="catalog-skill-skill-1"]'), null, 'the list gives way to the details')
-  assert.equal(mounted.container.querySelector('input[aria-label="Search shared skills"]'), null)
-  assert.ok(button(mounted, 'Install'), 'the skill keeps its Install action in the details')
-  await click(button(mounted, 'Back'))
-  assert.ok(mounted.container.querySelector('[data-testid="catalog-skill-skill-1"]'))
-  assert.doesNotMatch(mounted.container.textContent, /Details — /)
+  assert.ok(!sheet(mounted), 'the sheet is closed')
+  await openSheet(mounted, 'One')
+  assert.match(sheet(mounted).textContent, /One.*Useful skill/)
+  assert.match(sheet(mounted).textContent, /Version history/)
+  assert.ok(button(mounted, 'Install skill'), 'the skill keeps its Install action in the sheet')
+  assert.equal(loaded.calls.rest.some(([path]) => path.startsWith('/install/')), false)
+  await closeSheet(mounted)
+  assert.ok(!sheet(mounted), 'the sheet is closed')
+  assert.ok(card(mounted, 'One'))
   await mounted.cleanup()
 })
 
-test('catalog page scopes a pending install outcome to the selected skill', async t => {
-  const skills = ['one', 'two'].map((slug, index) => ({
-    id: `skill-${index + 1}`, slug, latest_version: 2,
-    installation_status: { state: 'not_installed', text: 'Not installed', latest_version: 2 }
-  }))
+test('team page scopes a pending install outcome to the skill it was started for', async t => {
   const loaded = await loadPlugin((path, options, owner) => {
-    if (path.startsWith('/catalog?')) return { skills }
-    if (path === '/catalog/skill-2') return skills[1]
-    if (path === '/catalog/skill-2/versions') return { versions: [{ version: 2, state: 'published' }] }
+    if (path === '/team') return teamListing(teamRow(), teamRow({ id: 'skill-2', slug: 'two' }))
+    if (path === '/team/skill-2') return { versions: [] }
     if (path === '/install/review') return installReview()
     if (path === '/install/confirm') return { pending: true, operation_id: 'pending-one', skill_id: 'skill-1' }
     return baseHandler(path, options, owner)
   })
   const mounted = await renderPage(loaded)
   t.after(() => mounted.cleanup())
-  const row = id => mounted.container.querySelector(`[data-testid="catalog-skill-${id}"]`)
-  await click([...row('skill-1').querySelectorAll('button')].find(item => item.textContent === 'Install'))
-  assert.match(row('skill-1').textContent, /pending-one/)
-  assert.doesNotMatch(row('skill-2').textContent, /pending-one/)
-  await click([...row('skill-2').querySelectorAll('button')].find(item => item.textContent === 'View'))
-  assert.match(mounted.container.textContent, /Details — two/)
-  assert.doesNotMatch(mounted.container.textContent, /pending-one|Install requires attention for one/)
-  await click(button(mounted, 'Back'))
-  await click([...row('skill-1').querySelectorAll('button')].find(item => item.textContent === 'Install'))
-  await click([...row('skill-1').querySelectorAll('button')].find(item => item.textContent === 'View'))
-  assert.match(mounted.container.textContent, /Details — one/)
-  assert.match(mounted.container.textContent, /pending-one/)
+  await click([...card(mounted, 'One').querySelectorAll('button')].find(item => item.textContent === 'Install'))
+  assert.match(sheet(mounted).textContent, /Install requires attention for One/)
+  assert.match(sheet(mounted).textContent, /pending-one/)
+  await closeSheet(mounted)
+  await openSheet(mounted, 'Two')
+  assert.match(sheet(mounted).textContent, /Two/)
+  assert.doesNotMatch(mounted.container.textContent, /pending-one|Install requires attention for One/)
 })
 
-for (const failingRead of ['detail', 'versions']) test(`catalog page keeps Back and Retry after a ${failingRead} read failure`, async t => {
-  let failed = true
+test('a failed sheet read offers Retry that repeats only that read, never a review or apply', async t => {
+  let failing = true
   const loaded = await loadPlugin((path, options, owner) => {
-    if (path === (failingRead === 'detail' ? '/catalog/skill-1' : '/catalog/skill-1/versions') && failed) {
-      throw new Error('Read failed')
-    }
+    if (path === '/team') return teamListing(teamRow({ installation_status: installedStatus(1, 2) }))
+    if (path === '/team/skill-1' && failing) throw transient()
     return baseHandler(path, options, owner)
   })
   const mounted = await renderPage(loaded)
   t.after(() => mounted.cleanup())
-  await click(button(mounted, 'View'))
-  assert.match(mounted.container.textContent, /Read failed/)
-  assert.ok(button(mounted, 'Back'), 'a failed read must not strand the selected skill')
-  assert.ok(button(mounted, 'Retry'), 'read failures have a safe retry')
-  failed = false
+  await openSheet(mounted, 'One')
+  assert.match(sheet(mounted).textContent, /details could not be loaded/)
+  assert.doesNotMatch(sheet(mounted).textContent, /Version history/)
+  assert.equal(loaded.calls.rest.filter(([path]) => path === '/team/skill-1').length, 1)
+  failing = false
   await click(button(mounted, 'Retry'))
-  assert.match(mounted.container.textContent, /Details — one/)
-  assert.doesNotMatch(mounted.container.textContent, /Read failed/)
-  await click(button(mounted, 'Back'))
-  assert.ok(mounted.container.querySelector('[data-testid="catalog-skill-skill-1"]'))
+  assert.match(sheet(mounted).textContent, /Version history/)
+  assert.doesNotMatch(sheet(mounted).textContent, /details could not be loaded/)
+  assert.equal(loaded.calls.rest.filter(([path]) => path === '/team/skill-1').length, 2)
+  assert.equal(loaded.calls.rest.filter(([path]) => path === '/team').length, 1)
+  assert.equal(loaded.calls.rest.some(([path]) => /^\/(install|update)\//.test(path)), false)
 })
 
-test('catalog page shows unavailable status without offering an install fallback', async () => {
+test('team page shows unavailable status without offering an install fallback on the card', async () => {
   const loaded = await loadPlugin((path, options, owner) => {
-    if (path.startsWith('/catalog?')) return { skills: [{ id: 'skill-1', slug: 'one', latest_version: 2 }] }
-    if (path === '/catalog/skill-1') return { id: 'skill-1', slug: 'one', latest_version: 2 }
+    if (path === '/team') return teamListing(teamRow({ installation_status: undefined }))
     return baseHandler(path, options, owner)
   })
   const mounted = await renderPage(loaded)
-  assert.match(mounted.container.textContent, /Installation status unavailable/)
-  assert.equal(button(mounted, 'Install'), undefined)
-  await click(button(mounted, 'View'))
-  assert.equal(button(mounted, 'Install v2'), undefined)
+  assert.match(card(mounted, 'One').textContent, /Unavailable/)
+  assert.ok(!button(mounted, 'Install'), 'no Install button')
+  assert.equal(loaded.calls.rest.some(([path]) => path.includes('/install/')), false)
+  await mounted.cleanup()
+})
+
+test('the sheet of a skill with unavailable installation status offers no install fallback', async () => {
+  const loaded = await loadPlugin((path, options, owner) => {
+    if (path === '/team') return teamListing(teamRow({ installation_status: undefined }))
+    return baseHandler(path, options, owner)
+  })
+  const mounted = await renderPage(loaded)
+  await openSheet(mounted, 'One')
+  assert.ok(!button(mounted, 'Install skill'), 'no Install skill button')
   assert.equal(loaded.calls.rest.some(([path]) => path.includes('/install/')), false)
   await mounted.cleanup()
 })
@@ -928,10 +1025,389 @@ test('slash dialog uses theme-aware SDK classes in light and dark themes', async
   await mounted.cleanup()
 })
 
+test('Market hosts the directory, share flow and palette destination without a second sidebar page', async t => {
+  const area = 'market.skills.tabs'
+  const loaded = await loadPlugin(baseHandler, { sdk: { MARKET_SKILLS_TABS_AREA: area } })
+  t.after(() => loaded.dispose())
+  const items = loaded.calls.registrations
+  assert.equal(items.some(item => item.area === 'routes' || item.area === 'sidebar.nav'), false)
+  const tabs = items.filter(item => item.area === area)
+  assert.equal(tabs.length, 1)
+  assert.equal(tabs[0].title, 'Team Skills')
+  items.find(item => item.area === 'palette').data.run()
+  const target = new URL(loaded.calls.navigate[0], 'https://desktop.invalid')
+  assert.equal(target.pathname, '/capabilities')
+  assert.equal(target.searchParams.get('tab'), 'skills')
+  assert.equal(target.searchParams.get('view'), `${loaded.plugin.id}:${tabs[0].id}`)
+
+  const mounted = await renderPage(loaded, { area })
+  t.after(mounted.cleanup)
+  assert.ok(card(mounted, 'One'))
+  await click(button(mounted, 'Share skill'))
+  assert.equal(mounted.container.querySelector('h1').textContent, 'Share skill')
+  await click(button(mounted, 'Back to Team Skills'))
+  assert.ok(card(mounted, 'One'))
+})
+
+test('Discover previews share a read and open the selected directory sheet only on a click', async t => {
+  const area = 'market.skills.tabs'
+  const loaded = await loadPlugin((path, options, owner) => {
+    if (path === '/discover') return previewListing('A',
+      teamRow({ id: 'old', slug: 'retired', state: 'unpublished', install_count: 80 }),
+      teamRow(), teamRow({ id: 'two', slug: 'two', install_count: 3 })
+    )
+    return baseHandler(path, options, owner)
+  }, { sdk: { MARKET_SKILLS_TABS_AREA: area } })
+  t.after(() => loaded.dispose())
+  const preview = await renderPage(loaded, { area, previews: true })
+  assert.deepEqual(loaded.calls.rest.map(([path]) => path), ['/discover', '/discover/cards'])
+  assert.deepEqual([...preview.container.querySelectorAll('h3')].map(el => el.textContent), ['Two', 'One'])
+  await openSheet(preview, 'One')
+  assert.deepEqual(loaded.calls.navigate, ['/capabilities?tab=skills&view=collective-wisdom%3Apage'])
+  await preview.cleanup()
+  const page = await renderPage(loaded, { area })
+  t.after(page.cleanup)
+  assert.ok(sheet(page)?.textContent.includes('One'))
+  assert.equal(loaded.calls.rest.some(([path]) => path.startsWith('/install')), false)
+})
+
+test('Discover install starts in a sheet with the current agent selected and no implicit change', async t => {
+  const area = 'market.skills.tabs'
+  const loaded = await loadPlugin(baseHandler, {
+    profiles: [{ name: 'A' }, { name: 'B' }], sdk: { MARKET_SKILLS_TABS_AREA: area }
+  })
+  t.after(() => loaded.dispose())
+  const preview = await renderPage(loaded, { area, previews: true })
+  const contribution = loaded.calls.registrations.find(item => item.area === area)
+  assert.equal(contribution.data.sharedBy, 'Your team')
+  await click(button(preview, 'Install'))
+  await preview.cleanup()
+  const page = await renderPage(loaded, { area })
+  t.after(page.cleanup)
+  assert.ok(sheet(page)?.textContent.includes('One'))
+  // The picker reads the profile list after the directory opens the sheet.
+  await settle()
+  assert.deepEqual([...sheet(page).querySelectorAll('.team-agent-trigger [data-agent]')].map(el => el.dataset.agent), ['A'], sheet(page).textContent)
+  assert.equal(loaded.calls.rest.some(([path]) => path.startsWith('/install')), false)
+})
+
+const area = 'market.skills.tabs'
+const market = { sdk: { MARKET_SKILLS_TABS_AREA: area }, profiles: [{ name: 'A' }, { name: 'B' }] }
+const agentRow = (page, name) => sheet(page).querySelector(`.team-agent-list [data-agent="${name}"]`).closest('button')
+
+test('Discover ranks all eligible skills before limiting publishers and expands with every searchable author', async t => {
+  const published = Array.from({ length: 101 }, (_, index) => teamRow({
+    id: 'id-' + index, slug: 'skill-' + index, author: undefined, members_30d: index
+  }))
+  published[2].recommendation = { version: 2 }
+  published[4].members_30d = null
+  published[4].install_count = 500
+  const requested = []
+  const loaded = await loadPlugin((path, options) => {
+    if (path === '/discover') return previewListing('A', ...published)
+    if (path === '/discover?ids_only=true') return previewListing('B', ...published.slice(1).map(({ id }) => ({ id })))
+    assert.equal(path, '/discover/cards')
+    const ids = Object.keys(options.body.versions)
+    if (options.profile.profile === 'B') {
+      assert.equal(options.body.view_id, 'preview-B')
+      assert.equal(options.body.statuses_only, true)
+      assert.deepEqual(ids, requested.at(-1))
+      return Object.fromEntries(ids.map(id => [id, { installation_status: installedStatus(1, 2) }]))
+    }
+    assert.equal(options.profile.profile, 'A')
+    assert.equal(options.body.view_id, 'preview-A')
+    requested.push(ids)
+    return Object.fromEntries(ids.map(id => [id, { author: 'Author ' + id }]))
+  }, market)
+  t.after(() => loaded.dispose())
+  const page = await renderPage(loaded, { area, previews: true, profile: 'B', limit: 2 })
+  t.after(page.cleanup)
+  assert.deepEqual(requested, [['id-2', 'id-100']])
+  assert.deepEqual([...page.container.querySelectorAll('h3')].map(el => el.textContent), ['Skill 2', 'Skill 100'])
+  await page.expand()
+  assert.equal(requested[1].length, 100)
+  assert.equal(page.container.querySelectorAll('article').length, 100)
+  assert.equal(card(page, 'Skill 4').dataset.author, 'Author id-4')
+  assert.equal(card(page, 'Skill 0'), undefined)
+  assert.deepEqual(loaded.calls.rest.map(([path]) => path),
+    ['/discover', '/discover?ids_only=true', '/discover/cards', '/discover/cards', '/discover/cards', '/discover/cards'])
+})
+
+function agentsHandler(path, options, owner) {
+  const { profile } = options.profile
+  if (path === '/views') return { view_id: 'agent-' + profile, profile, access: 'ready' }
+  if (path === '/discover?ids_only=true' && profile === 'B') return previewListing(profile, { id: 'skill-1' })
+  if (path === '/discover/cards' && profile === 'B') return { 'skill-1': { installation_status: installedStatus(1, 2) } }
+  if (path === '/catalog/skill-1' && profile === 'B') return { installation_status: installedStatus(1, 2) }
+  if (path === '/install/review') return installReview()
+  if (path === '/update/review') return updateReview({ sensitive_expansion: [], modified: false })
+  if (path === '/install/confirm') return { installed: true }
+  if (path === '/update/confirm') return { updated: true }
+  if (path === '/uninstall/review') return {
+    review_id: 'remove-' + profile,
+    installation: { skill_id: 'skill-1', slug: 'one', version: 1, modified: profile === 'B' }
+  }
+  if (path === '/uninstall/confirm') return { uninstalled: true }
+  return baseHandler(path, options, owner)
+}
+
+test('Discover clears same-name previews and pending clicks when only the focused connection changes', async t => {
+  const loaded = await loadPlugin((path, options, owner) => {
+    if (path === '/discover') return previewListing('A', teamRow({ slug: options.profile.connectionId }))
+    if (path === '/team') return teamListing(teamRow({ slug: options.profile.connectionId }))
+    return agentsHandler(path, options, owner)
+  }, { ...market, connectionId: 'socket', focusedSessionOwner: { connectionId: 'first', profile: 'A' } })
+  t.after(() => loaded.dispose())
+  const preview = await renderPage(loaded, { area, previews: true })
+  await openSheet(preview, 'First')
+  await act(async () => loaded.focusedSessionOwner.set({ connectionId: 'second', profile: 'A' }))
+  await settle()
+  assert.ok(!card(preview, 'First'))
+  assert.ok(card(preview, 'Second'))
+  await preview.cleanup()
+  const page = await renderPage(loaded, { area })
+  t.after(page.cleanup)
+  assert.equal(sheet(page), null)
+  await openSheet(page, 'Second')
+  assert.deepEqual(structuredClone(loaded.calls.roster), { connectionId: 'second', profile: 'A' })
+})
+
+for (const scenario of ['viewer current', 'viewer missing', 'roster failed', 'offer changed', 'cancelled']) {
+  test(`Discover targets B only after resolving its update with ${scenario}`, async t => {
+    const roster = Promise.withResolvers()
+    const loaded = await loadPlugin((path, options, owner) => {
+      if ((path === '/discover' || path === '/team') && options.profile.profile === 'A' && scenario !== 'viewer missing') {
+        const row = teamRow({ installation_status: installedStatus(2, 2) })
+        return path === '/discover' ? previewListing('A', row) : teamListing(row)
+      }
+      if (path === '/update/review' && scenario === 'offer changed') return updateReview({ version: 3 })
+      return agentsHandler(path, options, owner)
+    }, { ...market, profiles: roster.promise, connectionId: 'socket', focusedSessionOwner: { connectionId: 'focus', profile: 'A' } })
+    t.after(() => loaded.dispose())
+    const outcomes = []
+    const preview = await renderPage(loaded, {
+      area, previews: true, profile: { connectionId: 'focus', profile: 'B' }, onResult: (...args) => outcomes.push(args)
+    })
+    await click(button(preview, 'Update v2'))
+    await preview.cleanup()
+    const page = await renderPage(loaded, { area })
+    t.after(page.cleanup)
+    assert.ok(sheet(page))
+    assert.ok(!sheet(page).querySelector('.team-sheet-footer'))
+    if (scenario === 'roster failed') roster.reject(new Error('Roster offline'))
+    else roster.resolve(market.profiles)
+    await settle()
+    await settle()
+    if (scenario === 'roster failed') {
+      assert.match(sheet(page).textContent, /not available for this agent/)
+      assert.ok(!sheet(page).querySelector('.team-sheet-footer'))
+      assert.deepEqual(outcomes, [['failure']])
+      return
+    }
+    if (scenario === 'cancelled') {
+      await closeSheet(page)
+      assert.deepEqual(outcomes, [['cancel']])
+      return
+    }
+    assert.match(sheet(page).textContent, /Installed · v1.*installation for B/)
+    await click(button(page, 'Update to v2'))
+    const writes = loaded.calls.rest.filter(([path]) => /^\/(install|update)\//.test(path))
+    assert.deepEqual(writes.map(([path]) => path), scenario === 'offer changed'
+      ? ['/update/review'] : ['/update/review', '/update/confirm'])
+    for (const [, options] of writes) {
+      assert.deepEqual(structuredClone(options.profile), { connectionId: 'focus', profile: 'B' })
+      assert.equal(options.body.view_id, 'agent-B')
+    }
+    assert.ok(loaded.calls.rest.every(([, options]) => options.profile.connectionId === 'focus'))
+    await closeSheet(page)
+    assert.deepEqual(outcomes, [[scenario === 'offer changed' ? 'failure' : 'success']])
+  })
+}
+
+for (const scenario of ['warning cancelled', 'setup deferred', 'download failed', 'switched owner', 'closed sheet', 'success']) {
+  test(`transfer to A preserves B until A succeeds and B is reviewed: ${scenario}`, async t => {
+    const delayed = Promise.withResolvers()
+    const loaded = await loadPlugin((path, options, owner) => {
+      if (path === '/install/review') {
+        if (scenario === 'closed sheet') return delayed.promise
+        if (scenario === 'warning cancelled') return installReview({ policy: { scan_requires_confirmation: true } })
+        if (scenario === 'setup deferred') return installReview({ setup_commands: ['echo setup'] })
+        if (scenario === 'switched owner') loaded.focusedSessionOwner.set({ connectionId: 'other', profile: 'A' })
+      }
+      if (path === '/install/confirm' && scenario === 'download failed') throw new Error('Download failed')
+      return agentsHandler(path, options, owner)
+    }, market)
+    t.after(() => loaded.dispose())
+    const page = await renderPage(loaded, { area })
+    t.after(page.cleanup)
+    await openSheet(page, 'One')
+    await settle()
+    await click(agentRow(page, 'A'))
+    await click(agentRow(page, 'B'))
+    await click(button(page, 'Save agent access'))
+    if (scenario === 'closed sheet') {
+      await closeSheet(page)
+      delayed.resolve(installReview())
+      await settle()
+    }
+    if (scenario === 'warning cancelled') await click(button(page, 'Cancel'))
+    if (scenario === 'setup deferred') {
+      await click(reviewInstallButton(page))
+      await click(button(page, 'Not now'))
+    }
+    assert.equal(loaded.calls.notify.some(item => item.kind === 'success'), false)
+    assert.ok(!loaded.calls.rest.some(([path]) => path === '/uninstall/confirm'))
+    if (scenario !== 'success') {
+      assert.ok(!loaded.calls.rest.some(([path]) => path === '/uninstall/review'))
+      if (scenario === 'switched owner' || scenario === 'closed sheet') assert.ok(!loaded.calls.rest.some(([path]) => path === '/install/confirm'))
+      return
+    }
+    assert.match(sheet(page).textContent, /Remove review.*agentB.*local edits/)
+    await click(button(page, 'Remove'))
+    assert.deepEqual(loaded.calls.rest.filter(([path]) => path.endsWith('/confirm')).map(([path, options]) =>
+      [path, options.profile.profile, options.body.review_id]), [['/install/confirm', 'A', undefined], ['/uninstall/confirm', 'B', 'remove-B']])
+    assert.equal(loaded.calls.notify.at(-1)?.message, 'Agent access saved')
+  })
+}
+
+test('uninstall all asks about each snapshot and cancellation preserves the unconfirmed copy', async t => {
+  const loaded = await loadPlugin((path, options, owner) => path === '/team'
+    ? teamListing(teamRow({ installation_status: installedStatus(2, 2) })) : agentsHandler(path, options, owner), market)
+  t.after(() => loaded.dispose())
+  const page = await renderPage(loaded, { area })
+  t.after(page.cleanup)
+  await openSheet(page, 'One')
+  await settle()
+  await click(button(page, 'Uninstall from all agents'))
+  assert.match(sheet(page).textContent, /Remove review.*agentA/)
+  await click(button(page, 'Remove'))
+  assert.match(sheet(page).textContent, /Remove review.*agentB/)
+  await click(button(page, 'Cancel'))
+  assert.deepEqual(loaded.calls.rest.filter(([path]) => path === '/uninstall/confirm').map(([, options]) => options.body.review_id), ['remove-A'])
+  assert.equal(loaded.calls.notify.some(item => item.kind === 'success'), false)
+})
+
+for (const version of [1, 2]) test(`recommended v1 and latest v2: review returns v${version}`, async t => {
+  const loaded = await loadPlugin((path, options, owner) => {
+    if (path === '/team') return teamListing(teamRow({ recommendation: { version: 1 } }))
+    if (path === '/install/review') return installReview({ version })
+    if (path === '/install/confirm') return { installed: true }
+    return baseHandler(path, options, owner)
+  })
+  t.after(() => loaded.dispose())
+  const page = await renderPage(loaded)
+  t.after(page.cleanup)
+  assert.match(card(page, 'One').textContent, /Recommended v1/)
+  await click(button(page, 'Install'))
+  assert.equal(loaded.calls.rest.find(([path]) => path === '/install/review')[1].body.reference, 'skill-1')
+  assert.equal(loaded.calls.rest.some(([path]) => path === '/install/confirm'), version === 1)
+  if (version === 2) assert.match(loaded.calls.notify.at(-1)?.detail, /version changed/)
+})
+
+test('a stale Update v2 button cannot confirm a new v3 review', async t => {
+  const loaded = await loadPlugin((path, options, owner) => {
+    if (path === '/team') return teamListing(teamRow({ installation_status: installedStatus(1, 2) }))
+    if (path === '/update/review') return updateReview({ version: 3 })
+    return baseHandler(path, options, owner)
+  })
+  t.after(() => loaded.dispose())
+  const page = await renderPage(loaded)
+  t.after(page.cleanup)
+  await click(button(page, 'Update v2'))
+  assert.equal(loaded.calls.rest.some(([path]) => path === '/update/confirm'), false)
+  assert.match(loaded.calls.notify.at(-1)?.detail, /version changed/)
+})
+
+test('saving an agent choice preserves an existing install that finished loading after the click', async t => {
+  const pending = Promise.withResolvers()
+  const loaded = await loadPlugin((path, options, owner) => {
+    if (path === '/views' && options.profile) {
+      return { view_id: 'agent-' + options.profile.profile, profile: options.profile.profile, access: 'ready' }
+    }
+    if (path === '/catalog/skill-1' && options.profile.profile === 'B') return pending.promise
+    if (path === '/install/review') return installReview()
+    if (path === '/install/confirm') return { installed: true, state: 'completed' }
+    return baseHandler(path, options, owner)
+  }, market)
+  const mounted = await renderPage(loaded, { area })
+  t.after(mounted.cleanup)
+  await openSheet(mounted, 'One')
+  const row = name => sheet(mounted).querySelector(`.team-agent-list [data-agent="${name}"]`).closest('button')
+  assert.equal(row('B').disabled, true)
+  await click(row('A'))
+  pending.resolve({ installation_status: installedStatus(1, 2) })
+  await settle()
+  assert.equal(row('B').getAttribute('aria-checked'), 'true')
+  await click(button(mounted, 'Save agent access'))
+  const writes = loaded.calls.rest.filter(([path]) => /^\/(un)?install\//.test(path))
+  assert.deepEqual(writes.map(([path, options]) => [path, options.profile.profile, options.body.view_id]), [
+    ['/install/review', 'A', 'agent-A'], ['/install/confirm', 'A', 'agent-A']
+  ])
+})
+
+test('an install for a different agent keeps its own view and stops for setup review', async t => {
+  const loaded = await loadPlugin((path, options, owner) => {
+    if (path === '/views' && options.profile.profile === 'B') return { view_id: 'agent-B', profile: 'B', access: 'ready' }
+    if (path === '/install/review') return installReview({ setup_commands: ['echo setup'] })
+    return baseHandler(path, options, owner)
+  }, market)
+  const mounted = await renderPage(loaded, { area })
+  t.after(mounted.cleanup)
+  await openSheet(mounted, 'One')
+  await settle()
+  await click(sheet(mounted).querySelector('.team-agent-list [data-agent="B"]').closest('button'))
+  await click(button(mounted, 'Install for 1 agent'))
+  assert.match(sheet(mounted).textContent, /Install review.*agentB.*echo setup/)
+  const writes = loaded.calls.rest.filter(([path]) => path.startsWith('/install/'))
+  assert.deepEqual(writes.map(([path, { profile, body }]) => [path, profile.profile, body.view_id, body.reference]), [
+    ['/install/review', 'B', 'agent-B', 'skill-1']
+  ])
+})
+
+test('Discover keeps target-only and retired skills private and respects installed state', async t => {
+  const area = 'market.skills.tabs'
+  const loaded = await loadPlugin((path, options, owner) => {
+    if (path === '/discover?ids_only=true') return previewListing('B', { id: 'skill-1' }, { id: 'private' })
+    if (path === '/discover/cards' && options.profile.profile === 'B') {
+      assert.deepEqual(Object.keys(options.body.versions), ['skill-1'])
+      return { 'skill-1': { installation_status: installedStatus(2, 2) } }
+    }
+    return baseHandler(path, options, owner)
+  }, { sdk: { MARKET_SKILLS_TABS_AREA: area } })
+  t.after(() => loaded.dispose())
+  const preview = await renderPage(loaded, { area, previews: true, profile: 'B' })
+  t.after(preview.cleanup)
+  assert.equal(preview.container.querySelectorAll('article').length, 1)
+  assert.ok(button(preview, 'Installed'))
+  assert.equal(card(preview, 'Private'), undefined)
+})
+
+test('Discover clears its previews and pending click on profile change and skips signed-out reads', async t => {
+  const area = 'market.skills.tabs'
+  const loaded = await loadPlugin((path, options, owner) => {
+    if (path === '/discover' && owner.profile === 'B') return { profile: 'B', skills: [] }
+    return baseHandler(path, options, owner)
+  }, { sdk: { MARKET_SKILLS_TABS_AREA: area } })
+  t.after(() => loaded.dispose())
+  const preview = await renderPage(loaded, { area, previews: true })
+  assert.equal(preview.container.querySelectorAll('article').length, 1)
+  await openSheet(preview, 'One')
+  await act(async () => loaded.profile.set('B'))
+  await settle()
+  assert.equal(preview.container.textContent, '')
+  assert.deepEqual(loaded.calls.rest.map(([path]) => path), ['/discover', '/discover/cards', '/discover'])
+  await preview.cleanup()
+  await act(async () => loaded.profile.set('A'))
+  const page = await renderPage(loaded, { area })
+  t.after(page.cleanup)
+  assert.ok(card(page, 'One'))
+  assert.equal(sheet(page), null)
+})
+
 test('registers the native page and performs a checked one-click install', async () => {
   const loaded = await loadPlugin((path, options, owner) => {
     if (path === '/install/review') {
-      assert.deepEqual(structuredClone(options.body), { view_id: 'view-remote-a-A', reference: 'skill-1@v2', accept_warnings: false })
+      assert.deepEqual(structuredClone(options.body), { view_id: 'view-remote-a-A', reference: 'skill-1', accept_warnings: false })
       return installReview()
     }
     if (path === '/install/confirm') {
@@ -942,17 +1418,23 @@ test('registers the native page and performs a checked one-click install', async
   })
   assert.equal(loaded.plugin.defaultEnabled, false)
   assert.deepEqual(loaded.calls.registrations.map(item => item.area), ['routes', 'sidebar.nav', 'palette', 'composer.top', 'composer.middleware'])
+  loaded.calls.registrations.find(item => item.area === 'palette').data.run()
+  assert.deepEqual(loaded.calls.navigate, ['/collective-wisdom'])
+  assert.equal(loaded.calls.registrations.find(item => item.area === 'sidebar.nav').data.path, loaded.calls.navigate[0])
   const mounted = await renderPage(loaded)
 
-  assert.match(mounted.container.textContent, /connection remote-a/)
-  assert.match(mounted.container.textContent, /profile A/)
-  await enter(mounted.container.querySelector('input[aria-label="Search shared skills"]'), 'useful')
-  assert.ok(loaded.calls.rest.some(([path]) => path === '/catalog?q=useful'))
-  await click(button(mounted, 'View'))
-  assert.match(mounted.container.textContent, /Version history/)
-  assert.match(mounted.container.textContent, /withdrawn/)
+  assert.match(mounted.container.textContent, /Team Skills/)
+  const reads = loaded.calls.rest.length
+  await enter(mounted.container.querySelector('input[aria-label="Search skills, topics, or teammates"]'), 'useful')
+  assert.ok(card(mounted, 'One'))
+  await enter(mounted.container.querySelector('input[aria-label="Search skills, topics, or teammates"]'), 'no such skill')
+  assert.ok(!card(mounted, 'One'), 'the search hides the card')
+  assert.equal(loaded.calls.rest.length, reads, 'search filters the listing it already has')
+  await enter(mounted.container.querySelector('input[aria-label="Search skills, topics, or teammates"]'), 'useful')
+  await openSheet(mounted, 'One')
+  assert.match(sheet(mounted).textContent, /Version history1 version/)
 
-  await click(button(mounted, 'Install'))
+  await click(button(mounted, 'Install skill'))
   assert.equal(loaded.calls.rest.filter(([path]) => path === '/install/review').length, 1)
   assert.equal(loaded.calls.rest.filter(([path]) => path === '/install/confirm').length, 1)
   assert.equal(button(mounted, 'Confirm install'), undefined)
@@ -961,31 +1443,12 @@ test('registers the native page and performs a checked one-click install', async
   await mounted.cleanup()
 })
 
-test('catalog keeps native Install visible beside long descriptions at narrow widths', async () => {
-  const longDescription = 'A very long publisher description '.repeat(80)
-  const loaded = await loadPlugin((path, options, owner) => {
-    if (path.startsWith('/catalog?')) return { skills: [{ ...baseHandler(path, options, owner).skills[0], author_description: longDescription }] }
-    return baseHandler(path, options, owner)
-  })
-  const mounted = await renderPage(loaded)
-  mounted.container.style.width = '320px'
-  const row = mounted.container.querySelector('[data-testid="catalog-skill-skill-1"]')
-  const actions = row.querySelector('[data-testid="catalog-actions-skill-1"]')
-
-  assert.ok(button(mounted, 'Install'))
-  assert.ok(button(mounted, 'View'))
-  assert.equal(row.style.gridTemplateColumns, 'minmax(0, 1fr) auto')
-  assert.equal(actions.style.flexWrap, 'wrap')
-  assert.equal(row.querySelector('p').style.overflowWrap, 'anywhere')
-  await mounted.cleanup()
-})
-
-test('catalog offers Reinstall for a skill removed outside Wisdom through the same review', async () => {
+test('team page offers Reinstall for a skill removed outside Wisdom through the same review', async () => {
   const removed = { state: 'removed', text: 'Removed from this computer', installed_version: 1, latest_version: 2 }
   const loaded = await loadPlugin((path, options, owner) => {
-    if (path.startsWith('/catalog?')) return { skills: [{ ...baseHandler(path, options, owner).skills[0], installation_status: removed }] }
+    if (path === '/team') return teamListing(teamRow({ installation_status: removed }))
     if (path === '/install/review') {
-      assert.deepEqual(structuredClone(options.body), { view_id: 'view-remote-a-A', reference: 'skill-1@v2', accept_warnings: false })
+      assert.deepEqual(structuredClone(options.body), { view_id: 'view-remote-a-A', reference: 'skill-1', accept_warnings: false })
       return installReview()
     }
     if (path === '/install/confirm') return { installed: true, skill_id: 'skill-1', version: 2 }
@@ -993,87 +1456,12 @@ test('catalog offers Reinstall for a skill removed outside Wisdom through the sa
   })
   const mounted = await renderPage(loaded)
 
-  assert.match(mounted.container.textContent, /Removed from this computer/)
-  assert.doesNotMatch(mounted.container.textContent, /Installation status unavailable/)
+  assert.doesNotMatch(card(mounted, 'One').textContent, /Unavailable|Update v/)
+  assert.ok(!button(mounted, 'Install'), 'no Install button')
   await click(button(mounted, 'Reinstall'))
   assert.equal(loaded.calls.rest.filter(([path]) => path === '/install/review').length, 1)
   assert.equal(loaded.calls.rest.filter(([path]) => path === '/install/confirm').length, 1)
   assert.equal(loaded.calls.notify.at(-1)?.kind, 'success')
-  await mounted.cleanup()
-})
-
-test('installed rows flag a skill removed outside Wisdom without update controls', async () => {
-  const managed = { ...bootstrap, installations: [{
-    skill_id: 'skill-1', slug: 'one', version: 1, state: 'removed', modified: false,
-    removed_outside_wisdom: true, status_text: 'Removed from this computer outside Wisdom'
-  }] }
-  const loaded = await loadPlugin((path, options, owner) => {
-    if (path === '/views') return { view_id: `view-${owner.connectionId}-${owner.profile}` }
-    if (path === '/bootstrap') return managed
-    if (path.startsWith('/catalog?')) return { skills: [] }
-    throw new Error(`unexpected ${path}`)
-  })
-  const mounted = await renderPage(loaded)
-  await click(button(mounted, 'Installed'))
-
-  assert.match(mounted.container.textContent, /Removed from this computer outside Wisdom · v1 was installed/)
-  assert.doesNotMatch(mounted.container.textContent, /Installed v1/)
-  assert.equal(button(mounted, 'Check for updates'), undefined)
-  assert.ok(button(mounted, 'Remove'))
-  await mounted.cleanup()
-})
-
-test('installed rows check first then expose exact Review update and local-edit protection', async () => {
-  const managed = { ...bootstrap, installations: [{ skill_id: 'skill-1', slug: 'one', version: 1, modified: true, content_hash: hash('0') }] }
-  const loaded = await loadPlugin((path, options, owner) => {
-    if (path === '/views') return { view_id: `view-${owner.connectionId}-${owner.profile}` }
-    if (path === '/bootstrap') return managed
-    if (path.startsWith('/catalog?')) return { skills: [] }
-    if (path === '/updates/skill-1?view_id=view-remote-a-A') return { skill_id: 'skill-1', state: 'update_available', installed_version: 1, latest_version: 2 }
-    if (path === '/update/review') {
-      assert.deepEqual(structuredClone(options.body), {
-        view_id: 'view-remote-a-A', skill_id: 'skill-1', preserve_modified: true,
-        accept_sensitive: false, accept_partial: false, accept_warnings: false
-      })
-      return updateReview({ sensitive_expansion: [] })
-    }
-    throw new Error(`unexpected ${path}`)
-  })
-  const mounted = await renderPage(loaded)
-  await click(button(mounted, 'Installed'))
-
-  assert.match(mounted.container.textContent, /local edits detected · preservation required/)
-  assert.equal(button(mounted, 'Review update'), undefined)
-  await click(button(mounted, 'Check for updates'))
-  assert.match(mounted.container.textContent, /v2 is available/)
-  const reviewUpdate = button(mounted, 'Review update')
-  assert.ok(reviewUpdate)
-  const preserve = mounted.container.querySelector('[role="checkbox"][aria-label="Preserve locally modified files"]')
-  await click(preserve)
-  assert.equal(reviewUpdate.disabled, true)
-  assert.match(mounted.container.textContent, /enable preservation to protect local edits/)
-  await click(preserve)
-  await click(button(mounted, 'Review update'))
-  assert.match(mounted.container.textContent, /Update review/)
-  assert.doesNotMatch(mounted.container.textContent, /update-receipt/)
-  await mounted.cleanup()
-})
-
-test('installed rows state why update controls are unavailable', async () => {
-  const managed = { ...bootstrap, installations: [{ skill_id: 'skill-1', slug: 'one', version: 1, modified: false }] }
-  const loaded = await loadPlugin((path, options, owner) => {
-    if (path === '/views') return { view_id: `view-${owner.connectionId}-${owner.profile}` }
-    if (path === '/bootstrap') return managed
-    if (path.startsWith('/catalog?')) return { skills: [] }
-    if (path === '/updates/skill-1?view_id=view-remote-a-A') throw new Error('Update service is unavailable for this organization')
-    throw new Error(`unexpected ${path}`)
-  })
-  const mounted = await renderPage(loaded)
-  await click(button(mounted, 'Installed'))
-  await click(button(mounted, 'Check for updates'))
-
-  assert.match(mounted.container.textContent, /Update check unavailable: Update service is unavailable for this organization/)
-  assert.equal(button(mounted, 'Review update'), undefined)
   await mounted.cleanup()
 })
 
@@ -1089,24 +1477,16 @@ test('unknown required install review fields fail closed', async () => {
   await mounted.cleanup()
 })
 
-test('catalog version history selects an exact published version for install review', async () => {
-  const loaded = await loadPlugin((path, options, owner) => {
-    if (path === '/catalog/skill-1/versions') return { versions: [{ version: 2, state: 'published' }, { version: 1, state: 'published' }] }
-    if (path === '/install/review') {
-      assert.equal(options.body.reference, 'skill-1@v1')
-      return installReview({ version: 1, receipt: 'install-v1' })
-    }
-    if (path === '/install/confirm') {
-      assert.equal(options.body.receipt, 'install-v1')
-      return { installed: true, skill_id: 'skill-1', version: 1 }
-    }
-    return baseHandler(path, options, owner)
-  })
+test('a review for the wrong skill stays blocked in the original sheet', async t => {
+  const loaded = await loadPlugin((path, options, owner) => path === '/install/review'
+    ? installReview({ skill_id: 'other-skill' })
+    : baseHandler(path, options, owner))
   const mounted = await renderPage(loaded)
-  await click(button(mounted, 'View'))
-  await click(button(mounted, 'Install v1'))
-  assert.equal(loaded.calls.rest.filter(([path]) => path === '/install/confirm').length, 1)
-  await mounted.cleanup()
+  t.after(mounted.cleanup)
+  await click(button(mounted, 'Install'))
+  assert.match(sheet(mounted).textContent, /This skill version is unavailable/)
+  assert.equal(reviewInstallButton(mounted).disabled, true)
+  assert.equal(loaded.calls.rest.some(([path]) => path === '/install/confirm'), false)
 })
 
 test('install collects exact warning and partial acknowledgements before confirmation', async () => {
@@ -1149,19 +1529,15 @@ test('install collects exact warning and partial acknowledgements before confirm
   assert.doesNotMatch(mounted.container.textContent, /install-after-acks/)
   assert.equal(reviewInstallButton(mounted).disabled, false)
   await click(reviewInstallButton(mounted))
-  assert.equal(loaded.calls.notify.at(-1)?.message, '✅ one installed')
+  assert.equal(loaded.calls.notify.at(-1)?.message, '✅ One installed')
   await mounted.cleanup()
 })
 
 test('update re-review binds warning partial sensitive and preservation acknowledgements', async () => {
-  const managed = { ...bootstrap, installations: [{ skill_id: 'skill-1', slug: 'one', version: 1, modified: true, content_hash: hash('0') }] }
   const finding = { severity: 'medium', category: 'network', path: 'SKILL.md', line: 9, message: 'Review update host.' }
   let reviews = 0
   const loaded = await loadPlugin((path, options, owner) => {
-    if (path === '/views') return { view_id: `view-${owner.connectionId}-${owner.profile}` }
-    if (path === '/bootstrap') return managed
-    if (path.startsWith('/catalog?')) return { skills: [] }
-    if (path === '/updates/skill-1?view_id=view-remote-a-A') return { skill_id: 'skill-1', state: 'update_available', installed_version: 1, latest_version: 2 }
+    if (path === '/team') return teamListing(teamRow({ installation_status: installedStatus(1, 2) }))
     if (path === '/update/review') {
       reviews += 1
       assert.equal(options.body.preserve_modified, true)
@@ -1188,14 +1564,11 @@ test('update re-review binds warning partial sensitive and preservation acknowle
       assert.equal(options.body.receipt, 'update-after-acks')
       return { updated: true, skill_id: 'skill-1', version: 2 }
     }
-    throw new Error(`unexpected ${path}`)
+    return baseHandler(path, options, owner)
   })
   const mounted = await renderPage(loaded)
-  await click(button(mounted, 'Installed'))
-  const preserve = mounted.container.querySelector('[role="checkbox"][aria-label="Preserve locally modified files"]')
-  assert.equal(preserve.getAttribute('aria-checked'), 'true')
-  await click(button(mounted, 'Check for updates'))
-  await click(button(mounted, 'Review update'))
+  await click(button(mounted, 'Update v2'))
+  assert.equal(reviews, 1)
   assert.match(mounted.container.textContent, /new network destinations/)
   assert.match(mounted.container.textContent, /Review update host/)
   assert.match(mounted.container.textContent, /edited copy will be kept in the Hermes skill archive/)
@@ -1207,52 +1580,55 @@ test('update re-review binds warning partial sensitive and preservation acknowle
   assert.doesNotMatch(mounted.container.textContent, /update-after-acks/)
   assert.equal(button(mounted, 'Acknowledge and update').disabled, false)
   await click(button(mounted, 'Acknowledge and update'))
-  assert.equal(loaded.calls.notify.at(-1)?.message, '✅ one updated')
+  assert.equal(loaded.calls.rest.filter(([path]) => path === '/update/confirm').length, 1)
+  assert.equal(loaded.calls.notify.at(-1)?.message, '✅ One updated')
   await mounted.cleanup()
 })
 
 test('uninstall requires the exact installed snapshot and confirms its review id', async () => {
   const installation = { skill_id: 'skill-1', slug: 'one', version: 1, content_hash: hash('0'), target_path: '/tmp/managed/one' }
   const loaded = await loadPlugin((path, options, owner) => {
-    if (path === '/views') return { view_id: `view-${owner.connectionId}-${owner.profile}` }
-    if (path === '/bootstrap') return { ...bootstrap, installations: [installation] }
-    if (path.startsWith('/catalog?')) return { skills: [] }
-    if (path === '/uninstall/review') return { review_id: 'uninstall-review', installation }
+    if (path === '/team') return teamListing(teamRow({ latest_version: 1, installation_status: installedStatus(1, 1) }))
+    if (path === '/uninstall/review') {
+      assert.deepEqual(structuredClone(options.body), { view_id: 'view-remote-a-A', skill_id: 'skill-1' })
+      return { review_id: 'uninstall-review', installation }
+    }
     if (path === '/uninstall/confirm') {
       assert.deepEqual(structuredClone(options.body), { view_id: 'view-remote-a-A', review_id: 'uninstall-review' })
       return { uninstalled: true, skill_id: 'skill-1' }
     }
-    throw new Error(`unexpected ${path}`)
+    return baseHandler(path, options, owner)
   })
   const mounted = await renderPage(loaded)
   await click(button(mounted, 'Installed'))
   await click(button(mounted, 'Uninstall'))
-  assert.match(mounted.container.textContent, /Installed copy to remove/)
+  assert.equal(loaded.calls.rest.some(([path]) => path === '/uninstall/confirm'), false)
+  assert.match(sheet(mounted).textContent, /Installed copy to remove/)
   assert.doesNotMatch(mounted.container.textContent, new RegExp(hash('0')))
   await click(button(mounted, 'Remove'))
-  assert.equal(loaded.calls.notify.at(-1)?.message, '✅ one removed')
+  assert.equal(loaded.calls.rest.filter(([path]) => path === '/uninstall/confirm').length, 1)
+  assert.equal(loaded.calls.notify.at(-1)?.message, '✅ One removed')
   await mounted.cleanup()
 })
 
 test('uninstall review says a skill removed outside Wisdom is already gone', async () => {
+  // The listing still showed it installed; the files went away before the removal review.
   const installation = {
     skill_id: 'skill-1', slug: 'one', version: 1, state: 'removed', modified: false,
     removed_outside_wisdom: true, status_text: 'Removed from this computer outside Wisdom'
   }
   const loaded = await loadPlugin((path, options, owner) => {
-    if (path === '/views') return { view_id: `view-${owner.connectionId}-${owner.profile}` }
-    if (path === '/bootstrap') return { ...bootstrap, installations: [installation] }
-    if (path.startsWith('/catalog?')) return { skills: [] }
+    if (path === '/team') return teamListing(teamRow({ latest_version: 1, installation_status: installedStatus(1, 1) }))
     if (path === '/uninstall/review') return { review_id: 'uninstall-review', installation }
     if (path === '/uninstall/confirm') return { uninstalled: true, skill_id: 'skill-1', already_removed: true, recoverable_path: null }
-    throw new Error(`unexpected ${path}`)
+    return baseHandler(path, options, owner)
   })
   const mounted = await renderPage(loaded)
   await click(button(mounted, 'Installed'))
   await click(button(mounted, 'Uninstall'))
-  assert.match(mounted.container.textContent, /Already removed from this computer\. Remove takes it off your installed skills\./)
+  assert.match(sheet(mounted).textContent, /Already removed from this computer\. Remove takes it off your installed skills\./)
   await click(button(mounted, 'Remove'))
-  assert.equal(loaded.calls.notify.at(-1)?.message, '✅ one removed')
+  assert.equal(loaded.calls.notify.at(-1)?.message, '✅ One removed')
   await mounted.cleanup()
 })
 
@@ -1271,9 +1647,9 @@ test('pending install outcome keeps operation identity and is never announced as
 })
 
 test('desktop success notifications use the reviewed human name for completed removal', async () => {
-  const installation = { skill_id: 'skill-1', slug: 'one', version: 1, content_hash: hash('0'), target_path: '/tmp/managed/one' }
+  const installation = { skill_id: 'skill-1', slug: 'friendly-helper', version: 1, content_hash: hash('0'), target_path: '/tmp/managed/friendly-helper' }
   const loaded = await loadPlugin((path, options, owner) => {
-    if (path === '/bootstrap') return { ...bootstrap, installations: [installation] }
+    if (path === '/team') return teamListing(teamRow({ slug: 'friendly-helper', latest_version: 1, installation_status: installedStatus(1, 1) }))
     if (path === '/uninstall/review') return { review_id: 'uninstall-review', installation }
     if (path === '/uninstall/confirm') return { uninstalled: true, skill_id: 'skill-1' }
     return baseHandler(path, options, owner)
@@ -1282,9 +1658,10 @@ test('desktop success notifications use the reviewed human name for completed re
 
   await click(button(mounted, 'Installed'))
   await click(button(mounted, 'Uninstall'))
+  assert.match(sheet(mounted).textContent, /skillFriendly Helper/)
   await click(button(mounted, 'Remove'))
 
-  assert.equal(loaded.calls.notify.at(-1)?.message, '✅ one removed')
+  assert.equal(loaded.calls.notify.at(-1)?.message, '✅ Friendly Helper removed')
   await mounted.cleanup()
 })
 
@@ -1292,7 +1669,7 @@ for (const state of ['team_disabled', 'unavailable', 'signed_out']) test(`Wisdom
   const loaded = await loadPlugin((path, options, owner) => {
     if (path === '/views') return { view_id: `view-${owner.connectionId}-${owner.profile}` }
     if (path === '/bootstrap') return { ...bootstrap, status: { configured: false, state } }
-    if (path.startsWith('/catalog?')) return { skills: [] }
+    if (path === '/team') return teamListing()
     throw new Error(`unexpected ${path}`)
   })
   const mounted = await renderPage(loaded)
@@ -1302,9 +1679,9 @@ for (const state of ['team_disabled', 'unavailable', 'signed_out']) test(`Wisdom
     assert.deepEqual(loaded.calls.navigate, ['/settings?tab=providers&pview=accounts'])
   } else {
     assert.doesNotMatch(mounted.container.textContent, /Connect with Nous|login/)
-    assert.match(mounted.container.textContent, state === 'team_disabled' ? /Your team does not have Collective Wisdom enabled\./ : /unavailable/)
+    assert.match(mounted.container.textContent, state === 'team_disabled' ? /Your team does not have Team Skills enabled\./ : /unavailable/)
   }
-  assert.ok(!loaded.calls.rest.some(([path]) => /^\/(enrollment|catalog)/.test(path)))
+  assert.ok(!loaded.calls.rest.some(([path]) => /^\/(enrollment|catalog|team)/.test(path)))
   await mounted.cleanup()
   loaded.dispose()
 })
@@ -1317,12 +1694,12 @@ for (const [kind, diagnostic] of [
     const loaded = await loadPlugin((path, options, owner) => {
       if (path === '/views') return { view_id: `view-${owner.connectionId}-${owner.profile}` }
       if (path === '/bootstrap') return bootstrap
-      if (path.startsWith('/catalog?')) return { skills: [] }
+      if (path === '/team') return teamListing()
       if (path === '/drafts/prepare') throw new Error(diagnostic)
       throw new Error(`unexpected ${path}`)
     })
     const mounted = await renderPage(loaded)
-    await click(button(mounted, 'Contribute'))
+    await click(button(mounted, 'Share skill'))
     await enter(mounted.container.querySelector('input[aria-label="Local skill name"]'), 'local-skill')
     await click(button(mounted, 'Prepare draft'))
     const notification = loaded.calls.notify.at(-1)
@@ -1344,12 +1721,12 @@ test('publication inspects full bytes, renders checks/hashes/author copy, and re
   const loaded = await loadPlugin((path, options, owner) => {
     if (path === '/views') return { view_id: `view-${owner.connectionId}-${owner.profile}` }
     if (path === '/bootstrap') return bootstrap
-    if (path.startsWith('/catalog?')) return { skills: [] }
+    if (path === '/team') return teamListing()
     if (path === '/drafts/prepare') return { draft_id: 'local:1', skill_id: 'local-skill', files: [{ path: 'SKILL.md' }] }
     if (path === '/drafts/local%3A1?view_id=view-remote-a-A') return { draft_id: 'local:1', author_description: 'Exact author copy for teammates.', files, expected_hashes: hashes }
     if (path === '/drafts/local%3A1/review') return { draft_id: 'local:1', drafted_description: 'Exact author copy for teammates.', files, hashes, local_scan: { allowed: true, findings: [] }, security_check: { upload_allowed: true, local_status: 'pass', findings: [] }, professionalism_check: { state: 'unavailable' } }
     if (path === '/publication/review') return {
-      receipt: 'publication-receipt', draft_id: 'local:1', skill_id: 'local-skill', hashes,
+      receipt: 'publication-receipt', category: 'product-design', draft_id: 'local:1', skill_id: 'local-skill', hashes,
       description: 'Exact author copy for teammates.',
       copy_provenance_line: 'Description written by Hermes from your SKILL.md.',
       security_check: { upload_allowed: true, summary: 'Exact local security gate allows upload.', findings: [] },
@@ -1363,11 +1740,15 @@ test('publication inspects full bytes, renders checks/hashes/author copy, and re
     throw new Error(`unexpected ${path}`)
   })
   const mounted = await renderPage(loaded)
-  await click(button(mounted, 'Contribute'))
+  await click(button(mounted, 'Share skill'))
   await enter(mounted.container.querySelector('input[aria-label="Local skill name"]'), 'local-skill')
   await click(button(mounted, 'Prepare draft'))
   assert.match(mounted.container.textContent, /Nothing has been uploaded/)
+  const category = mounted.container.querySelector('input[aria-label="Shared category"]')
+  assert.equal(category.value, '')
+  await enter(category, 'Product Design')
   await click(button(mounted, 'Continue to sharing review'))
+  assert.match(mounted.container.textContent, /Shared categoryproduct-design/)
   assert.match(mounted.container.textContent, /Exact author copy for teammates/)
   assert.match(mounted.container.textContent, /copy sourceDescription written by Hermes from your SKILL\.md\./)
   assert.match(mounted.container.textContent, /# Exact reviewed bytes/)
@@ -1402,7 +1783,7 @@ for (const linked of [true, false]) {
     const loaded = await loadPlugin((path, options, owner) => {
       if (path === '/views') return { view_id: `view-${owner.connectionId}-${owner.profile}` }
       if (path === '/bootstrap') return bootstrap
-      if (path.startsWith('/catalog?')) return { skills: [] }
+      if (path === '/team') return teamListing()
       if (path === '/drafts/prepare') return { draft_id: 'local:ordered', skill_id: 'local-skill' }
       if (path === '/drafts/local%3Aordered?view_id=view-remote-a-A') return {
         author_description: 'Exact author copy.', files, expected_hashes: expectedHashes
@@ -1424,7 +1805,7 @@ for (const linked of [true, false]) {
       throw new Error(`unexpected ${path}`)
     })
     const mounted = await renderPage(loaded)
-    await click(button(mounted, 'Contribute'))
+    await click(button(mounted, 'Share skill'))
     await enter(mounted.container.querySelector('input[aria-label="Local skill name"]'), 'local-skill')
     await click(button(mounted, 'Prepare draft'))
     await click(button(mounted, 'Continue to sharing review'))
@@ -1451,7 +1832,7 @@ test('publication without an explicit security upload gate fails closed', async 
   const loaded = await loadPlugin((path, options, owner) => {
     if (path === '/views') return { view_id: `view-${owner.connectionId}-${owner.profile}` }
     if (path === '/bootstrap') return bootstrap
-    if (path.startsWith('/catalog?')) return { skills: [] }
+    if (path === '/team') return teamListing()
     if (path === '/drafts/prepare') return { draft_id: 'local:1', skill_id: 'local-skill' }
     if (path === '/drafts/local%3A1?view_id=view-remote-a-A') return { author_description: 'Copy', files: [{ path: 'SKILL.md', content_utf8: '# bytes' }], expected_hashes: hashes }
     if (path === '/drafts/local%3A1/review') return { drafted_description: 'Copy', files: [{ path: 'SKILL.md', content_utf8: '# bytes' }], hashes, local_scan: { allowed: true, findings: [] }, security_check: { upload_allowed: true, local_status: 'pass', findings: [] }, professionalism_check: { state: 'unavailable' } }
@@ -1459,7 +1840,7 @@ test('publication without an explicit security upload gate fails closed', async 
     throw new Error(`unexpected ${path}`)
   })
   const mounted = await renderPage(loaded)
-  await click(button(mounted, 'Contribute'))
+  await click(button(mounted, 'Share skill'))
   await enter(mounted.container.querySelector('input[aria-label="Local skill name"]'), 'local-skill')
   await click(button(mounted, 'Prepare draft'))
   await click(button(mounted, 'Continue to sharing review'))
@@ -1482,7 +1863,7 @@ test('contribution review exposes complete files and warnings before a separate 
   const loaded = await loadPlugin((path, options, owner) => {
     if (path === '/views') return { view_id: `view-${owner.connectionId}-${owner.profile}` }
     if (path === '/bootstrap') return bootstrap
-    if (path.startsWith('/catalog?')) return { skills: [] }
+    if (path === '/team') return teamListing()
     if (path === '/drafts/prepare') return { draft_id: 'local:warning', skill_id: 'local-skill' }
     if (path === '/drafts/local%3Awarning?view_id=view-remote-a-A') return inspected
     if (path === '/drafts/local%3Awarning/review') return { ...inspected, drafted_description: inspected.author_description, hashes, professionalism_check: { state: 'unavailable' } }
@@ -1499,7 +1880,7 @@ test('contribution review exposes complete files and warnings before a separate 
     throw new Error(`unexpected ${path}`)
   })
   const mounted = await renderPage(loaded)
-  await click(button(mounted, 'Contribute'))
+  await click(button(mounted, 'Share skill'))
   await enter(mounted.container.querySelector('input[aria-label="Local skill name"]'), 'local-skill')
   await click(button(mounted, 'Prepare draft'))
   assert.ok(button(mounted, 'Review and edit exact files'))
@@ -1539,7 +1920,7 @@ test('changed scanner warning provenance requires a fresh acknowledgement', asyn
   const loaded = await loadPlugin((path, options, owner) => {
     if (path === '/views') return { view_id: `view-${owner.connectionId}-${owner.profile}` }
     if (path === '/bootstrap') return bootstrap
-    if (path.startsWith('/catalog?')) return { skills: [] }
+    if (path === '/team') return teamListing()
     if (path === '/drafts/prepare') return { draft_id: 'local:changed-warning', skill_id: 'local-skill' }
     if (path === '/drafts/local%3Achanged-warning?view_id=view-remote-a-A') return inspected
     if (path === '/drafts/local%3Achanged-warning/review') return { ...inspected, drafted_description: inspected.author_description, hashes, professionalism_check: { state: 'unavailable' } }
@@ -1553,7 +1934,7 @@ test('changed scanner warning provenance requires a fresh acknowledgement', asyn
   })
   const mounted = await renderPage(loaded)
   t.after(() => mounted.cleanup())
-  await click(button(mounted, 'Contribute'))
+  await click(button(mounted, 'Share skill'))
   await enter(mounted.container.querySelector('input[aria-label="Local skill name"]'), 'local-skill')
   await click(button(mounted, 'Prepare draft'))
   await click(button(mounted, 'Review and edit exact files'))
@@ -1589,7 +1970,7 @@ test('prepared editor saves and re-reviews exact add remove rename text and opaq
   const loaded = await loadPlugin((path, options, owner) => {
     if (path === '/views') return { view_id: `view-${owner.connectionId}-${owner.profile}` }
     if (path === '/bootstrap') return bootstrap
-    if (path.startsWith('/catalog?')) return { skills: [] }
+    if (path === '/team') return teamListing()
     if (path.startsWith('/candidates?')) return { candidates: [{ event_id: 'candidate-1', skill_name: 'another-skill' }] }
     if (path === '/drafts/prepare') return { draft_id: 'local:edit', skill_id: 'local-skill' }
     if (path === '/drafts/local%3Aedit?view_id=view-remote-a-A') return inspected
@@ -1614,7 +1995,7 @@ test('prepared editor saves and re-reviews exact add remove rename text and opaq
     throw new Error(`unexpected ${path}`)
   })
   const mounted = await renderPage(loaded)
-  await click(button(mounted, 'Contribute'))
+  await click(button(mounted, 'Share skill'))
   await enter(mounted.container.querySelector('input[aria-label="Local skill name"]'), 'local-skill')
   await click(button(mounted, 'Prepare draft'))
   await click(button(mounted, 'Review and edit exact files'))
@@ -1668,7 +2049,7 @@ test('hostile markup and control-like text stays inert in exact draft review', a
   const loaded = await loadPlugin((path, options, owner) => {
     if (path === '/views') return { view_id: `view-${owner.connectionId}-${owner.profile}` }
     if (path === '/bootstrap') return bootstrap
-    if (path.startsWith('/catalog?')) return { skills: [] }
+    if (path === '/team') return teamListing()
     if (path === '/drafts/prepare') return { draft_id: 'local:hostile', skill_id: 'local-skill' }
     if (path === '/drafts/local%3Ahostile?view_id=view-remote-a-A') return inspected
     if (path === '/drafts/local%3Ahostile/review') return {
@@ -1680,7 +2061,7 @@ test('hostile markup and control-like text stays inert in exact draft review', a
     throw new Error(`unexpected ${path}`)
   })
   const mounted = await renderPage(loaded)
-  await click(button(mounted, 'Contribute'))
+  await click(button(mounted, 'Share skill'))
   await enter(mounted.container.querySelector('input[aria-label="Local skill name"]'), 'local-skill')
   await click(button(mounted, 'Prepare draft'))
   await click(button(mounted, 'Review and edit exact files'))
@@ -1696,14 +2077,14 @@ test('manual sharing release hides Settings and never requests sharing suggestio
   const loaded = await loadPlugin((path, options, owner) => {
     if (path === '/views') return { view_id: `view-${owner.connectionId}-${owner.profile}` }
     if (path === '/bootstrap') return bootstrap
-    if (path.startsWith('/catalog?')) return { skills: [] }
+    if (path === '/team') return teamListing()
     if (path.startsWith('/drafts?')) return { drafts: [] }
     throw new Error(`unexpected ${path}`)
   })
   const mounted = await renderPage(loaded)
   t.after(mounted.cleanup)
   assert.equal(button(mounted, 'Settings'), undefined)
-  await click(button(mounted, 'Contribute'))
+  await click(button(mounted, 'Share skill'))
   assert.ok(button(mounted, 'Share'))
   assert.doesNotMatch(mounted.container.textContent, /Worth sharing|Sharing suggestions/)
   assert.ok(!loaded.calls.rest.some(([path]) => path.startsWith('/candidates') || path.startsWith('/settings')))
@@ -1713,7 +2094,7 @@ test('Settings keeps simple notification controls without an Activity diagnostic
   const loaded = await loadPlugin((path, options, owner) => {
     if (path === '/views') return { view_id: `view-${owner.connectionId}-${owner.profile}` }
     if (path === '/bootstrap') return fullBootstrap
-    if (path.startsWith('/catalog?')) return { skills: [] }
+    if (path === '/team') return teamListing()
     if (path === '/settings?view_id=view-remote-a-A') return {
       delivery_mode: 'agent', mode_writable: true,
       mode_meanings: {
@@ -1754,7 +2135,7 @@ test('Contribute lists share candidates and persists Not now through the backend
   const loaded = await loadPlugin((path, options, owner) => {
     if (path === '/views') return { view_id: `view-${owner.connectionId}-${owner.profile}` }
     if (path === '/bootstrap') return fullBootstrap
-    if (path.startsWith('/catalog?')) return { skills: [] }
+    if (path === '/team') return teamListing()
     if (path === '/candidates?view_id=view-remote-a-A') return { candidates }
     if (path === '/candidates/candidate-1/prepare') {
       assert.deepEqual(structuredClone(options.body), { view_id: 'view-remote-a-A' })
@@ -1769,7 +2150,7 @@ test('Contribute lists share candidates and persists Not now through the backend
   })
   const mounted = await renderPage(loaded)
   t.after(mounted.cleanup)
-  await click(button(mounted, 'Contribute'))
+  await click(button(mounted, 'Share skill'))
 
   assert.match(mounted.container.textContent, /Worth sharing with your team/)
   assert.match(mounted.container.textContent, /incident-helper/)
@@ -1795,19 +2176,18 @@ test('pending actions remain visible in their own view after reopening', async t
   })
   const mounted = await renderPage(loaded)
   t.after(() => mounted.cleanup())
-  await click(button(mounted, 'Installed'))
   assert.match(mounted.container.textContent, /Install requires attention for Name unavailable/)
   assert.doesNotMatch(mounted.container.textContent, /op-share/)
   assert.match(mounted.container.textContent, /Check its status before trying again/)
-  await click(button(mounted, 'Contribute'))
+  await click(button(mounted, 'Share skill'))
   assert.match(mounted.container.textContent, /Publication requires attention for Name unavailable/)
   assert.match(mounted.container.textContent, /hermes wisdom publication reopen op-share/)
   assert.match(mounted.container.textContent, /may finish publishing/i)
   assert.doesNotMatch(mounted.container.textContent, /op-install/)
   assert.ok([...mounted.container.querySelectorAll('h3')].every(node => !node.textContent.includes('opaque-')))
-  await click(button(mounted, 'Catalog'))
-  await click(button(mounted, 'Installed'))
+  await click(button(mounted, 'Back to Team Skills'))
   assert.match(mounted.container.textContent, /Install requires attention/)
+  assert.doesNotMatch(mounted.container.textContent, /op-share/)
 })
 
 test('A-B-A profile changes suppress a late review and open a fresh generation', async () => {
@@ -1818,7 +2198,6 @@ test('A-B-A profile changes suppress a late review and open a fresh generation',
     return baseHandler(path, options, owner)
   })
   const mounted = await renderPage(loaded)
-  const firstGeneration = mounted.container.textContent.match(/generation (\d+)/)[1]
   await click(button(mounted, 'Install'))
   await act(async () => loaded.profile.set('B'))
   await settle()
@@ -1828,9 +2207,9 @@ test('A-B-A profile changes suppress a late review and open a fresh generation',
   await settle()
   assert.doesNotMatch(mounted.container.textContent, /stale-A-review/)
   assert.equal(loaded.calls.rest.some(([path]) => path === '/install/confirm'), false)
-  const currentGeneration = mounted.container.textContent.match(/generation (\d+)/)[1]
-  assert.ok(Number(currentGeneration) > Number(firstGeneration))
-  assert.ok(loaded.calls.rest.filter(([path]) => path === '/views').length >= 3)
+  assert.ok(!sheet(mounted), 'the sheet is closed')
+  assert.deepEqual(loaded.calls.rest.filter(([path]) => path === '/views').map(([, , owner]) => owner.profile), ['A', 'B', 'A'])
+  assert.deepEqual(loaded.calls.rest.filter(([path]) => path === '/team').map(([, , owner]) => owner.profile), ['A', 'B', 'A'])
   await mounted.cleanup()
 })
 
@@ -1850,7 +2229,9 @@ test('profile replacement clears an already-visible exceptional review', async (
   await settle()
 
   assert.doesNotMatch(mounted.container.textContent, /confirmation blocked/)
-  assert.match(mounted.container.textContent, /profile B/)
+  assert.ok(!sheet(mounted), 'the sheet is closed')
+  assert.ok(loaded.calls.rest.some(([path, , owner]) => path === '/team' && owner.profile === 'B'))
+  assert.ok(card(mounted, 'One'))
   await mounted.cleanup()
 })
 
@@ -1896,7 +2277,7 @@ test('401 drops the old view and offers a fresh ownership recheck', async () => 
     if (path === '/views') return { view_id: `view-${owner.connectionId}-${owner.profile}` }
     if (path === '/bootstrap' && rejected) throw Object.assign(new Error('401 owner changed'), { status: 401 })
     if (path === '/bootstrap') return bootstrap
-    if (path.startsWith('/catalog?')) return { skills: [] }
+    if (path === '/team') return teamListing()
     throw new Error(`unexpected ${path}`)
   })
   const mounted = await renderPage(loaded)
@@ -1904,12 +2285,10 @@ test('401 drops the old view and offers a fresh ownership recheck', async () => 
   assert.match(mounted.container.textContent, /Cached data was dropped/)
   rejected = false
   await click(button(mounted, 'Reload with a fresh review'))
-  assert.match(mounted.container.textContent, /No shared skills/)
+  assert.match(mounted.container.textContent, /No Team Skills yet/)
   assert.ok(loaded.calls.rest.filter(([path]) => path === '/views').length >= 2)
   await mounted.cleanup()
 })
-
-const transient = () => new Error('Error invoking remote method: 503: {"detail":"Collective Wisdom is temporarily unavailable."}')
 
 test('page Retry refetches only failed bootstrap data, not a fresh view or effect', async () => {
   let failing = true
@@ -1918,7 +2297,7 @@ test('page Retry refetches only failed bootstrap data, not a fresh view or effec
     return baseHandler(path, options, owner)
   })
   const mounted = await renderPage(loaded)
-  assert.match(mounted.container.textContent, /Collective Wisdom is temporarily unavailable\./)
+  assert.match(mounted.container.textContent, /Team Skills is temporarily unavailable\./)
   assert.doesNotMatch(mounted.container.textContent, /upstream credentials|Reload with a fresh review/)
   assert.equal(loaded.calls.rest.filter(([path]) => path === '/bootstrap').length, 1)
   failing = false
@@ -1938,7 +2317,7 @@ test('slash catalog Retry refetches read-only catalog and never invokes install'
   })
   const mounted = await renderComposerContribution(loaded)
   await submitComposer(loaded, { text: '/wisdom browse helper' })
-  assert.match(mounted.container.textContent, /Collective Wisdom is temporarily unavailable\./)
+  assert.match(mounted.container.textContent, /Team Skills is temporarily unavailable\./)
   assert.equal(button(mounted, 'Install'), undefined)
   failing = false
   await click(button(mounted, 'Retry'))
@@ -1958,7 +2337,7 @@ test('failed detail read hides approval and Retry only reads detail', async () =
   const mounted = await renderComposerContribution(loaded)
   await submitComposer(loaded, { text: '/wisdom show skill-1' })
   assert.equal(button(mounted, 'Install'), undefined)
-  assert.match(mounted.container.textContent, /Collective Wisdom is temporarily unavailable\./)
+  assert.match(mounted.container.textContent, /Team Skills is temporarily unavailable\./)
   failing = false
   await click(button(mounted, 'Retry'))
   assert.ok(button(mounted, 'Install'))
@@ -1977,8 +2356,8 @@ test('transient effect failure never replays an Install confirmation or offers r
   await click(button(mounted, 'Install'))
   assert.equal(loaded.calls.rest.filter(([path]) => path === '/install/confirm').length, 1)
   assert.equal(button(mounted, 'Retry'), undefined)
-  assert.equal(loaded.calls.notify.at(-1)?.message, 'Collective Wisdom is temporarily unavailable.')
-  assert.equal(loaded.calls.notify.at(-1)?.detail, 'Collective Wisdom is temporarily unavailable.')
+  assert.equal(loaded.calls.notify.at(-1)?.message, 'Team Skills is temporarily unavailable.')
+  assert.equal(loaded.calls.notify.at(-1)?.detail, 'Team Skills is temporarily unavailable.')
   assert.equal(loaded.calls.notify.some(item => item.kind === 'success'), false)
   await mounted.cleanup()
 })
@@ -1991,7 +2370,7 @@ test('slash dialog retries failed view creation only while its origin remains cu
   })
   const mounted = await renderComposerContribution(loaded)
   await submitComposer(loaded, { text: '/wisdom' })
-  assert.match(mounted.container.textContent, /Collective Wisdom is temporarily unavailable\./)
+  assert.match(mounted.container.textContent, /Team Skills is temporarily unavailable\./)
   failing = false
   await click(button(mounted, 'Retry'))
   assert.match(mounted.container.textContent, /Useful skill/)
@@ -2010,31 +2389,6 @@ test('auth failure in slash catalog is not treated as transient Retry', async ()
   assert.match(mounted.container.textContent, /401 owner changed/)
   assert.ok(!button(mounted, 'Retry'), 'an owner-auth failure must not offer Retry')
   assert.equal(loaded.calls.rest.filter(([path]) => path.startsWith('/catalog?')).length, 1)
-  await mounted.cleanup()
-})
-
-test('update-check Retry repeats only the owner-bound read, never update review or apply', async () => {
-  let failing = true
-  const installed = { skill_id: 'skill-1', name: 'one', version: 1 }
-  const path = '/updates/skill-1?view_id=view-remote-a-A'
-  const loaded = await loadPlugin((request, options, owner) => {
-    if (request === '/bootstrap') return { ...bootstrap, installations: [installed] }
-    if (request === path) {
-      if (failing) throw transient()
-      return { skill_id: 'skill-1', state: 'update_available', latest_version: 2 }
-    }
-    return baseHandler(request, options, owner)
-  })
-  const mounted = await renderPage(loaded)
-  await click(button(mounted, 'Installed'))
-  await click(button(mounted, 'Check for updates'))
-  assert.match(mounted.container.textContent, /Collective Wisdom is temporarily unavailable\./)
-  assert.equal(loaded.calls.rest.filter(([request]) => request === path).length, 1)
-  failing = false
-  await click(button(mounted, 'Retry'))
-  assert.match(mounted.container.textContent, /v2 is available/)
-  assert.equal(loaded.calls.rest.filter(([request]) => request === path).length, 2)
-  assert.equal(loaded.calls.rest.some(([request]) => request.startsWith('/update/review') || request.startsWith('/update/confirm')), false)
   await mounted.cleanup()
 })
 

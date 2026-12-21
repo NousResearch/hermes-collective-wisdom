@@ -110,7 +110,7 @@ def test_external_source_runs_one_shot_share_without_copying(tmp_path, monkeypat
     from hermes_wisdom_plugin.commands import build_parser, run_cli  # pylint: disable=import-outside-toplevel
 
     service = ShareCli(tmp_path)
-    source = tmp_path / "external" / "category" / service.source.name
+    source = tmp_path / "external" / "private-client-name" / service.source.name
     source.parent.mkdir(parents=True)
     service.source.rename(source)
     _roots(monkeypatch, service.reviewer.host, [
@@ -120,6 +120,7 @@ def test_external_source_runs_one_shot_share_without_copying(tmp_path, monkeypat
     assert run_cli(parser.parse_args(["share", source.name, "--yes", "--json"]), service) == 0
     assert json.loads(capsys.readouterr().out)["outcome"] == "shared"
     assert service.client.state.calls["publish"] == 1
+    assert "category" not in service.client.state.submitted
     assert (source / "SKILL.md").is_file()
     assert not service.source.exists()
 

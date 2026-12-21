@@ -6,10 +6,12 @@
     "node": ">=22.22.0"
   },
   "scripts": {
+    "build": "esbuild desktop/src/plugin.jsx --bundle --format=esm --jsx=automatic --loader:.css=text --external:@hermes/plugin-sdk --external:react --external:react/jsx-runtime --outfile=desktop/plugin.js --log-level=warning",
     "test": "node --experimental-vm-modules --test tests/desktop/*.test.mjs"
   },
   "devDependencies": {
     "@tanstack/react-query": "5.101.2",
+    "esbuild": "0.28.2",
     "jsdom": "29.1.1",
     "react": "19.2.7",
     "react-dom": "19.2.7"

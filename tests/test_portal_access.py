@@ -218,7 +218,7 @@ def test_fresh_inspect_has_metadata_only_and_disabled_is_not_login(portal, libra
     portal.claims.pop("wisdom_scopes")
     error = library.catalog.search(request(query=""))["error"]
     assert error["code"] != "sign_in_required"
-    assert error["message"] == "Your team does not have Collective Wisdom enabled."
+    assert error["message"] == "Your team does not have Team Skills enabled."
 
 
 def test_fresh_update_check_is_an_empty_inventory_without_registration(library):

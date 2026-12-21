@@ -4,6 +4,7 @@ recursive-include docs *.md
 recursive-include tests *.py
 recursive-include tests/desktop *.mjs
 include desktop/plugin.js
+recursive-include desktop/src *.jsx *.js *.css
 include package.json package-lock.json
 include dashboard/manifest.json dashboard/plugin_api.py
 include scripts/check_complexity.py scripts/install_complexity_hook.py scripts/complexity-baseline.json

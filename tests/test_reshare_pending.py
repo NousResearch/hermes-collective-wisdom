@@ -96,7 +96,7 @@ def test_second_native_share_shows_status_for_other_unfinished_phase(tmp_path):
 
     assert record["operation"] == "share_status"
     view = controller.view(record)
-    assert view.title == "Hermes Collective Wisdom"
+    assert view.title == "Hermes Team Skills"
     assert "hasn't finished" in view.to_text()
     assert f'hermes wisdom publication reopen {operation_id}' in view.to_text()
     assert not any(a.primary for a in view.actions)

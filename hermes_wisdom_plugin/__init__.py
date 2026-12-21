@@ -68,7 +68,7 @@ def _local_candidate_text(plan, owner):
         return None
     complete = facts.get("editorial_status") == "complete"
     _safe_checks, checks = sharing_checks(plan)
-    return "\n\nCollective Wisdom — local sharing suggestion (not shared)\n" + "\n".join((
+    return "\n\nTeam Skills — local sharing suggestion (not shared)\n" + "\n".join((
         f"Skill: {_safe(editorial.get('editorial_name') or facts.get('name'))}",
         "What it does: " + _safe(editorial.get("editorial_description"),
                                 "Editorial description pending"),
@@ -238,7 +238,7 @@ def _register_fork_task(ctx, runtime, scope) -> str | None:
         return None
     try:
         runtime.registrations.append(ctx.register_auxiliary_task(
-            FORK_TASK, display_name="Collective Wisdom share suggestions",
+            FORK_TASK, display_name="Team Skills share suggestions",
             description=("Background check after a turn: is a skill just created, improved "
                          "or used worth sharing with the team?"),
             inherit_from="background_review",
@@ -285,6 +285,17 @@ def _register_auto_suggest(ctx, runtime, profile, scope, config_value) -> None:
                 name=name, schema=schema, toolset="skills", handler=handler,
                 check_fn=controller.available, is_async=False,
             ))
+
+
+def _register_usage_reporting(ctx, runtime, scope, config_value) -> None:
+    """Team usage counts register only after the owner opted in; off by default."""
+    from .usage_reporting import SETTING, UsageReporter  # pylint: disable=import-outside-toplevel
+
+    if "on_skill_lifecycle" not in scope.hooks or config_value(SETTING, False) is not True:
+        return
+    runtime.usage_reporter = UsageReporter(runtime, config_value)
+    runtime.registrations.append(ctx.register_hook(
+        "on_skill_lifecycle", runtime.usage_reporter.on_skill_lifecycle))
 
 
 def register(ctx: Any) -> None:
@@ -343,7 +354,7 @@ def register(ctx: Any) -> None:
     if "hermes_collective_wisdom_refinement" in scope.auxiliary_tasks:
         runtime.registrations.append(ctx.register_auxiliary_task(
             "hermes_collective_wisdom_refinement",
-            display_name="Collective Wisdom refinement review",
+            display_name="Team Skills refinement review",
             description=(
                 "Classify only ambiguous local skill refinements after an owning human turn."
             ),
@@ -355,6 +366,8 @@ def register(ctx: Any) -> None:
             offer_turns.clear()
         if runtime.auto_suggest is not None:
             runtime.auto_suggest.close()
+        if runtime.usage_reporter is not None:
+            runtime.usage_reporter.close()
         lifecycle.close()
         runtime.close()
 
@@ -376,6 +389,7 @@ def register(ctx: Any) -> None:
                             if name not in {AUTO_SUGGEST_TOOL, INSTALL_TOOL}),
     ))
     _register_auto_suggest(ctx, runtime, profile, scope, config_value)
+    _register_usage_reporting(ctx, runtime, scope, config_value)
     runtime.registrations.append(ctx.register_cli_command(
         "wisdom", "Share and install team skills", build_parser, runtime.cli
     ))
