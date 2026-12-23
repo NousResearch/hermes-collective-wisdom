@@ -475,6 +475,8 @@ def test_over_limit_description_requests_only_the_description(tmp_path):
     assert call["json_schema"]["required"] == ["editorial_description"]
     assert "editorial_description" in call["instructions"]
     assert "editorial_name" not in call["instructions"]
+    assert "manual step" in call["instructions"]
+    assert "concrete outcome" not in call["instructions"]
 
 
 def test_missing_name_requests_only_the_name(tmp_path):
@@ -484,6 +486,8 @@ def test_missing_name_requests_only_the_name(tmp_path):
     assert set(call["json_schema"]["properties"]) == {"editorial_name"}
     assert "editorial_name" in call["instructions"]
     assert "editorial_description" not in call["instructions"]
+    assert "concrete outcome" in call["instructions"]
+    assert "manual step" not in call["instructions"]
 
 
 def test_a_field_that_was_not_requested_is_refused(tmp_path):
@@ -500,6 +504,10 @@ def test_missing_name_and_description_requests_both(tmp_path):
     prepared = kernel.suggest("reviewed-skill")
     [call] = kernel.reviewer.llm.calls
     assert set(call["json_schema"]["properties"]) == {"editorial_name", "editorial_description"}
+    prompt = call["instructions"]
+    assert "teammate" in prompt and "concrete outcome" in prompt and "manual step" in prompt
+    assert "endorsements" in prompt and "time savings" in prompt
+    assert "coworker_benefit" not in prompt
     assert sorted(prepared["copy_written_by_hermes"]) == [
         "editorial_description", "editorial_name"]
 
