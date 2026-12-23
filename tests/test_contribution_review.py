@@ -219,6 +219,9 @@ def test_manual_editorial_is_model_backed_and_bound_to_exact_overlay(tmp_path: P
     assert [call["schema_name"] for call in llm.calls] == [
         "wisdom_editorial_metadata", "wisdom_professionalism_review"
     ]
+    prompt = llm.calls[0]["instructions"]
+    assert "concrete outcome" in prompt and "manual step" in prompt
+    assert "coworker_benefit" in prompt and "endorsements" in prompt
     assert "coworker_benefit" not in (source / "SKILL.md").read_text()
     assert value.reopen(result["draft_id"])["editorial_status"] == "complete"
     (Path(result["overlay_path"]) / "SKILL.md").write_text("changed")
