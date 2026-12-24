@@ -30,9 +30,14 @@ PYTHONDONTWRITEBYTECODE=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 PYTHONPATH="$PWD" \
 PYTHONPATH="$PWD:$PWD/tests" python -m pylint hermes_wisdom_plugin tests
 python scripts/check_complexity.py
 git diff --check
-npm ci --ignore-scripts
-npm test
+npm --prefix tests/desktop ci --ignore-scripts
+npm --prefix tests/desktop test
 ```
+
+The Desktop test toolchain's `package.json` and lock live in `tests/desktop`,
+not the plugin root. Hermes reads a root `package.json` as a runtime Node
+dependency declaration and offers or reruns `npm ci` on install and update; the
+plugin has no runtime Node dependencies.
 
 Preserve pytest's configured import mode; clearing `addopts` can cause nested
 test-basename collisions. Renderer tests use pinned React/SDK fixtures, not an

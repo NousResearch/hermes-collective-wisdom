@@ -40,8 +40,8 @@ jobs:
 
       - name: Test Desktop management workflows
         run: |
-          npm ci --ignore-scripts
-          npm test
+          npm --prefix tests/desktop ci --ignore-scripts
+          npm --prefix tests/desktop test
 
       - name: Build distributions
         run: python -m build
