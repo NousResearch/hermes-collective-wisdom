@@ -469,6 +469,11 @@ def _why(candidate: Mapping[str, Any]) -> str:
                                                "is one of my most used")
 
 
+# How the owner's share card explains a suggestion: the lesson, not generic usefulness.
+SHARE_REASON = ("the concrete lesson or method it captures and what it saves them working out "
+                "from scratch, in plain words, not the skill name or general praise")
+
+
 def verdict_prompt(candidate: Mapping[str, Any]) -> str:
     """A short structured question about one skill, from its local facts only."""
     return "\n".join((
@@ -479,6 +484,7 @@ def verdict_prompt(candidate: Mapping[str, Any]) -> str:
         f"Skill: {_name(candidate.get('name'))}",
         f"Description: {clean_text(candidate.get('description')) or '(none)'}",
         f"Usage: {int(candidate.get('uses') or 0)} uses, {int(candidate.get('edits') or 0)} edits",
+        f"If you answer true, write the reason for a teammate: {SHARE_REASON}.",
         'Reply with exactly: {"share": true or false, "reason": "<one short line>"}',
     ))
 
@@ -514,7 +520,8 @@ def fork_prompt(candidates: Sequence[Mapping[str, Any]],
             "look personal, specific to this machine or project, unfinished, or likely to contain "
             "secrets.",
             f"If one clearly qualifies, call {TOOL} once with its exact name as skill and a "
-            "one-line reason. Call it at most once and for at most one skill; if none qualifies, "
+            f"one-line reason written for a teammate: {SHARE_REASON}. "
+            "Call it at most once and for at most one skill; if none qualifies, "
             "call no tool. The tool only shows me a card to choose from; it never shares anything.",
         ))
     if installs:
@@ -1270,6 +1277,8 @@ class AutoSuggest:  # pylint: disable=too-many-instance-attributes
         suggestion = {
             "id": secrets.token_urlsafe(12), "skill": name,
             "description": clean_text(chosen.get("description")), "reason": reason,
+            # Display-only usage evidence for the card; the model-visible text card omits it.
+            "action": str(chosen.get("action") or ""), "uses": int(chosen.get("uses") or 0),
             "content_hash": content_hash, "session_id": session_id, "route": route,
             **({"owner": chosen["owner"]} if chosen.get("owner") is not None else {}),
             "state": "pending", "created_at": self.clock(), "reserved_day": reserved_day,

@@ -175,10 +175,15 @@ def test_pending_card_carries_the_messaging_card_copy(tmp_path):
     service = _Service(tmp_path)
     _pending(service)
     card = _card(_app(service)).json()
-    assert card["state"] == "pending" and card["title"] == "📤 Share this skill?"
-    assert card["summary"] == "Hermes thinks incident could help your team."
-    assert card["items"] == [{"title": "incident", "detail": (
-        "Review incident notes.\nHermes's reason: Teams run incident reviews often.")}]
+    assert card["state"] == "pending"
+    assert card["title"] == "📤 Something that could help your team"
+    assert card["summary"] == (
+        "Your teammates could reuse this approach instead of starting from scratch.")
+    # A row without recorded usage shows no "Why now"; the raw name is not in the story.
+    assert card["items"] == [
+        {"title": "What it does", "detail": "Review incident notes."},
+        {"title": "Why Hermes suggests it",
+         "detail": "Teams run incident reviews often."}]
     assert [(row["label"], row["choice"], row["primary"], row["link"])
             for row in card["actions"]] == [
         ("Not now", "dismiss", False, False), ("Share", "share", True, False),

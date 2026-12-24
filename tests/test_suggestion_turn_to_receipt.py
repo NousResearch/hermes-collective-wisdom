@@ -218,7 +218,8 @@ def test_a_declined_share_suggestion_is_not_sent_again_while_others_still_are(
         assert isinstance(chat.host.fork_results[-2], PermissionError), (
             "a fork that names the declined skill anyway is refused")
         [received] = chat.received(after_choice)
-        assert "deploy" in received and SHARE_ASK in received, "the control is delivered"
+        assert "Ship a release." in received and "Releases happen weekly." in received
+        assert SHARE_ASK in received and "deploy" not in received, "show the benefit, not the slug"
         assert "incident" not in received
         assert _shown(chat.host.store) == ["incident", "deploy"]
         chat.close()
@@ -241,7 +242,8 @@ def test_a_second_eligible_share_waits_for_the_next_day(tmp_path, surface, by_ca
         chat.host.clock.now += DAY
         await chat.turn()
         [received] = chat.received(1)
-        assert "deploy" in received and SHARE_ASK in received
+        assert "Ship a release." in received and SHARE_ASK in received
+        assert _shown(chat.host.store) == ["incident", "deploy"]
         chat.close()
     asyncio.run(scenario())
 
