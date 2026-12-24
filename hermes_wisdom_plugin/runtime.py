@@ -471,6 +471,23 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         self.check_owner()
         return result
 
+    def device_summary(self):
+        """Counts this profile already recorded; reads local state only, needs no sign-in."""
+        from .device_summary import summarize  # pylint: disable=import-outside-toplevel
+        from .install_suggest import INSTALL_STATE_KEY  # pylint: disable=import-outside-toplevel
+
+        def fence():
+            if self._closed:
+                raise WisdomError("Collective Wisdom plugin is unloaded")
+            if current_profile() != self.profile:
+                raise WisdomAuthError("Hermes profile changed; reload the plugin")
+
+        fence()
+        stores = [self._state.get(key) for key in (
+            "wisdom-auto-suggest", INSTALL_STATE_KEY, "installed-core")]
+        fence()
+        return summarize(*stores)
+
     def _pending_operations(self, device):
         """A reserved publication owner is not a registered installation."""
         owner = self._open().owner(active=False)

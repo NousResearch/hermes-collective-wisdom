@@ -411,6 +411,8 @@ Scripts in a package are never run during sharing, review or install.
   metadata to the service. Suggestions alone never upload a package.
 - **Local records:** `top` reads skill usage from your Hermes profile. Suggestions can include counts
   in the model input. A pending share review can reserve an identifier and save a local draft.
+  `hermes wisdom status --json` includes `device_summary`, counts of the suggestions and installs
+  this profile already recorded. It stays on your machine and names no skill.
 - **Models:** `/wisdom share-suggest` sends the names, descriptions and usage counts of up to 30 of
   your skills to the model of the conversation you run it in, and that model may read those skills'
   files. When a skill you share has a name or description that cannot be shared as written, share

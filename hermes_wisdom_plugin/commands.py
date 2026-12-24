@@ -487,12 +487,21 @@ def _emit_injection(result: Any, service: Any, *, as_json: bool) -> None:
     print("\n" + injection_text(status, name))
 
 
+def _status_cli(args: argparse.Namespace, service: Any) -> dict[str, Any]:
+    """Access and pending work; JSON alone adds the local counts, so the text is unchanged."""
+    result = access_status(service, operations=True)
+    summary = getattr(service, "device_summary", None)
+    if args.json and callable(summary):
+        result["device_summary"] = summary()
+    return result
+
+
 def _run_noninteractive_cli(  # pylint: disable=too-many-return-statements,too-many-branches
     args: argparse.Namespace, service: Any, command: str,
 ) -> Any:
     """Dispatch commands that never own a prompt or cancellation exit."""
     if command == "status":
-        return access_status(service, operations=True)
+        return _status_cli(args, service)
     if command == "settings":
         service.require_setup()
         if args.notification_mode != "status":
