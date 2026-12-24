@@ -14,7 +14,9 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, cast
 
+from .catalog_table import AUTHOR_KEY, author_cell, published_at, readable_title, updated_cell
 from .package import LEFT_OUT_LABEL, MAX_METADATA_BYTES, MAX_TREE_BYTES, PackagePolicyError
+from .professionalism import is_placeholder
 
 _SAFE_FINDING_FIELDS = (
     "severity", "category", "pattern_id", "file", "line", "description"
@@ -297,13 +299,17 @@ def _compatibility_lines(data: dict[str, Any]) -> list[str]:
         manifest = data.get("manifest") if isinstance(data.get("manifest"), dict) else {}
         requirements = manifest.get("requirements")
     if isinstance(requirements, dict) and requirements:
-        lines.append("Needed to use this skill: " + _requirements_summary(requirements))
+        lines.extend(_requirement_lines(requirements, " (Compatibility shows which apply)"
+                                        if isinstance(compatibility, dict) and compatibility
+                                        else RECORDED_HINT))
     return lines
 
 
 def _review_check_lines(data: dict[str, Any]) -> list[str]:
     lines: list[str] = []
     server = data.get("server_checks")
+    server = {name: check for name, check in server.items()
+              if not professionalism_placeholder(name, check)} if isinstance(server, dict) else None
     if isinstance(server, dict) and server:
         lines.append("Server checks:")
         for name, check in server.items():
@@ -450,7 +456,7 @@ def _compact_server_lines(data: dict[str, Any]) -> list[str]:
     server = data.get("server_checks")
     if isinstance(server, dict):
         for name, check in server.items():
-            if isinstance(check, dict):
+            if isinstance(check, dict) and not professionalism_placeholder(name, check):
                 state = check.get("status") or check.get("state") or "available"
                 findings = check.get("findings")
                 suffix = (f" ({len(findings)} findings)"
@@ -589,7 +595,21 @@ def render_operation_outcome(
     )
 
 
-def _requirements_summary(requirements: dict[str, Any]) -> str:
+RECORDED_WHEN_SHARED = "Recorded when shared"
+RECORDED_HINT = " (install review checks which apply)"
+
+
+def professionalism_placeholder(key: object, check: object) -> bool:
+    """The optional professionalism review that never ran and found nothing."""
+    return key == "professionalism_check" and is_placeholder(check)
+
+
+def recorded_environment(requirements: dict[str, Any]) -> str:
+    """The Hermes floor, OS and CPU a share recorded; older releases pinned the sharer's.
+
+    Only the skill's own SKILL.md declarations gate install, so these are never
+    presented as a requirement.
+    """
     parts: list[str] = []
     hermes = requirements.get("hermes")
     if isinstance(hermes, dict) and isinstance(hermes.get("minimum_version"), str):
@@ -600,6 +620,17 @@ def _requirements_summary(requirements: dict[str, Any]) -> str:
             safe = [text(item) for item in values if isinstance(item, str)]
             if safe:
                 parts.append(f"{label}: {', '.join(safe)}")
+    return "; ".join(parts)
+
+
+def _requirement_lines(requirements: dict[str, Any], hint: str = RECORDED_HINT) -> list[str]:
+    recorded = recorded_environment(requirements)
+    return ["Needed to use this skill: " + _requirements_summary(requirements), *(
+        (f"{RECORDED_WHEN_SHARED}: {recorded}{hint}",) if recorded else ())]
+
+
+def _requirements_summary(requirements: dict[str, Any]) -> str:
+    parts: list[str] = []
     runtime = requirements.get("runtime")
     if isinstance(runtime, dict):
         active = [text(key) for key, enabled in runtime.items() if enabled is True]
@@ -631,6 +662,29 @@ def removed_install_hint(status: object, slug: object) -> str:
     return ""
 
 
+def _browse_row_lines(row: dict[str, Any]) -> list[str]:
+    """One plain listing entry, then ``By <author> · Updated <when>`` when either is known."""
+    name = row.get("slug") or "Unnamed skill"
+    version = row.get("latest_version")
+    suffix = (
+        f" (v{version})"
+        if isinstance(version, int) and not isinstance(version, bool) else ""
+    )
+    description = text(row.get("author_description") or "No description")
+    lines = [f"  - {text(name)}{suffix}: {description}", "    " + _installation_status_text(row)]
+    updated = updated_cell(published_at(row))
+    byline = [*((f"By {author_cell(row)}",) if row.get(AUTHOR_KEY) else ()),
+              *((f"Updated {updated}",) if updated != "-" else ())]
+    return [*lines, *(("    " + " · ".join(byline),) if byline else ())]
+
+
+def _credit_lines(skill: dict[str, Any], latest: dict[str, Any]) -> list[str]:
+    """Who shared a shown skill and when its newest version was published."""
+    updated = updated_cell(latest.get("published_at"))
+    author = author_cell(skill) if skill.get(AUTHOR_KEY) else "Author name unavailable"
+    return [f"Author: {author}", f"Updated: {'Unknown' if updated == '-' else updated}"]
+
+
 def _render_skill_detail(data: dict[str, Any]) -> str:
     """Show named catalog metadata and current installation state."""
     skill = cast(dict[str, Any], data["skill"]) if isinstance(data.get("skill"), dict) else {}
@@ -638,13 +692,16 @@ def _render_skill_detail(data: dict[str, Any]) -> str:
     latest_detail = cast(dict[str, Any], raw_detail) if isinstance(raw_detail, dict) else {}
     latest = (cast(dict[str, Any], latest_detail["version"])
               if isinstance(latest_detail.get("version"), dict) else {})
-    lines = [text(skill.get("slug") or "Shared skill")]
+    slug = text(skill.get("slug") or "Shared skill")
+    title = readable_title(skill)
+    lines = [f"{title} ({slug})" if title else slug]
     description = (
         latest.get("author_description")
         or skill.get("author_description")
         or "No description"
     )
     lines.append(text(description, limit=4096))
+    lines.extend(_credit_lines(skill, latest))
     versions = cast(list[Any], data["versions"]) if isinstance(data.get("versions"), list) else []
     numbers = [row.get("version") for row in versions if isinstance(row, dict)]
     numbers = [
@@ -656,11 +713,11 @@ def _render_skill_detail(data: dict[str, Any]) -> str:
     for key, label in (("security_check", "Security"),
                        ("professionalism_check", "Professionalism")):
         check = latest.get(key)
-        if isinstance(check, dict):
+        if isinstance(check, dict) and not professionalism_placeholder(key, check):
             lines.append(f"{label}: {text(check.get('status') or 'unavailable')}")
     requirements = latest.get("system_spec")
     if isinstance(requirements, dict):
-        lines.append("Needed to use this skill: " + _requirements_summary(requirements))
+        lines.extend(_requirement_lines(requirements))
     return "\n".join(lines)
 
 
@@ -674,17 +731,8 @@ def render_read_command(  # pylint: disable=too-many-locals,too-many-branches,to
         rows = data.get("skills") if isinstance(data.get("skills"), list) else []
         lines = ["Shared skills", f"Results: {len(rows)}"]
         for row in rows:
-            if not isinstance(row, dict):
-                continue
-            name = row.get("slug") or "Unnamed skill"
-            version = row.get("latest_version")
-            suffix = (
-                f" (v{version})"
-                if isinstance(version, int) and not isinstance(version, bool) else ""
-            )
-            description = text(row.get("author_description") or "No description")
-            lines.append(f"  - {text(name)}{suffix}: {description}")
-            lines.append("    " + _installation_status_text(row))
+            if isinstance(row, dict):
+                lines.extend(_browse_row_lines(row))
         if not rows:
             lines.append("No matching shared skills.")
         return "\n".join(lines)
@@ -714,7 +762,8 @@ def render_read_command(  # pylint: disable=too-many-locals,too-many-branches,to
             checks = [f"{label}: {text(row[key].get('status') or 'unavailable')}"
                       for key, label in (("security_check", "Security"),
                                          ("professionalism_check", "Professionalism"))
-                      if isinstance(row.get(key), dict)]
+                      if isinstance(row.get(key), dict)
+                      and not professionalism_placeholder(key, row[key])]
             lines.extend(checks)
         if not valid:
             lines.append("No published versions.")

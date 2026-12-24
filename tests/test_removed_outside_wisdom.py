@@ -137,7 +137,7 @@ def _cells(rendered):
 def test_slack_browse_renders_removed_and_offers_reinstall(invocation_executor):
     rendered = blocks(_browse(_catalog_row(invocation_executor)), "card-1")
 
-    assert _cells(rendered)[1][:3] == ["managed-skill", "v2", "Removed"]
+    assert _cells(rendered)[1][:5] == ["Managed Skill", "-", "-", "v2", "Removed"]
     buttons = [element for block in rendered if block["type"] == "actions"
                for element in block["elements"]]
     install = [button for button in buttons
@@ -150,7 +150,8 @@ def test_telegram_browse_renders_removed_and_offers_reinstall(invocation_executo
     view = _browse(_catalog_row(invocation_executor))
     rendered = rich_html(view, "card-1")
 
-    assert "<td>managed-skill</td><td>v2</td><td>Removed</td>" in rendered
+    assert ("<td>Managed Skill</td><td>-</td><td>-</td><td>v2</td><td>Removed</td>"
+            in rendered)
     assert 'data="wi:agent:catalog.install.0:card-1"' in rendered
     pytest.importorskip("telegram")
     data = [button.callback_data for line in keyboard(view, "card-1").inline_keyboard

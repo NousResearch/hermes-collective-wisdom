@@ -18,8 +18,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
+from .catalog_table import AUTHOR_KEY, author_cell, published_at, readable_title, updated_cell
 from .catalog_table import COLUMNS as CATALOG_COLUMNS
-from .catalog_table import installed_cell, one_line, page_bounds, version_cell
+from .catalog_table import installed_cell, one_line, page_bounds, version_cell, with_authors
 from .catalog_table import PAGE_SIZE as CATALOG_PAGE_SIZE
 from .enrollment_review import pin_login, record_owner
 from .connection import authority_lost
@@ -518,16 +519,58 @@ def _catalog_table(rows: list[NativeTableRow], items: list[NativeItem]) -> Nativ
     return NativeTable(CATALOG_COLUMNS, rows, [*installs, *links])
 
 
-def _catalog_facts(row: dict[str, Any], version: Any, detail: Any) -> list[str]:
+def _without_author(row: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in row.items() if key != AUTHOR_KEY}
+
+
+def _page_authors(service: Any, rows: list[dict[str, Any]], page: object) -> list[dict[str, Any]]:
+    """Resolve the authors on one browse page in one bounded read; other rows stay as they are."""
+    start = page_bounds(len(rows), page)[0] * CATALOG_PAGE_SIZE
+    end = start + CATALOG_PAGE_SIZE
+    return [*rows[:start], *with_authors(service, rows[start:end]), *rows[end:]]
+
+
+def catalog_authors(service: Any, data: Any, page: object = 0) -> Any:
+    """Credit the authors a fresh browse page or shown skill lists.
+
+    Any author value already in the listing is dropped first: only the plugin's own
+    Portal resolution is ever presented as an author. Versions stay as read.
+    """
+    if isinstance(data, list):
+        return _page_authors(service, [_without_author(row) for row in _catalog_rows(data)], page)
+    if not isinstance(data, dict) or not isinstance(data.get("skill"), dict):
+        return data
+    skill = _without_author(data["skill"])
+    latest = data.get("latest_version_detail")
+    latest = latest.get("version") if isinstance(latest, dict) else None
+    version = latest.get("version") if isinstance(latest, dict) else None
+    resolved = with_authors(service, [{**skill, "latest_version": version}])[0]
+    if AUTHOR_KEY in resolved:
+        skill[AUTHOR_KEY] = resolved[AUTHOR_KEY]
+    return {**data, "skill": skill}
+
+
+def _catalog_title(row: dict[str, Any]) -> str:
+    title = readable_title(row)
+    return _safe(title) if title else _skill_name(row)
+
+
+def _catalog_facts(row: dict[str, Any], version: Any, detail: Any, command: str) -> list[str]:
     facts = []
     if version is not None:
         facts.append(f"Version: v{_safe(version)}")
     if detail:
         facts.append(_safe(" ".join(str(detail).split())))
     facts.append(_installed_label(row))
-    for label, key in (("Status", "state"), ("Author", "created_by_display_name")):
-        if row.get(key):
-            facts.append(f"{label}: {_safe(row[key])}")
+    if row.get("state"):
+        facts.append(f"Status: {_safe(row['state'])}")
+    if row.get(AUTHOR_KEY):
+        facts.append(f"Author: {_safe(author_cell(row))}")
+    updated = updated_cell(published_at(row))
+    if updated != "-":
+        facts.append(f"{'Published' if command == 'Versions' else 'Updated'}: {updated}")
+    if command == "Show" and row.get("slug"):
+        facts.append(f"Skill: {_safe(row['slug'])}")
     return facts
 
 
@@ -538,9 +581,9 @@ def _catalog_entry(
     row: dict[str, Any], index: int, command: str, plan: dict[str, Any],
 ) -> tuple[NativeItem, NativeTableRow]:
     """One listing row; Install carries the row's index into the whole listing."""
-    title = _skill_name(row)
+    title = _catalog_title(row)
     if title == "Name unavailable" and command == "Versions":
-        title = _skill_name(plan)
+        title = _catalog_title(plan)
     detail = row.get("author_description") or row.get("description") or ""
     version = row.get("version", row.get("latest_version"))
     actions = []
@@ -552,12 +595,17 @@ def _catalog_entry(
         actions.append(NativeAction(label, f"catalog.install.{index}", primary=True))
     if row.get("portal_url"):
         actions.append(NativeAction("Open in Portal", url=_safe(row["portal_url"])))
-    item = NativeItem(title, "\n".join(_catalog_facts(row, version, detail)) or "Published skill",
-                      actions)
+    item = NativeItem(title, "\n".join(_catalog_facts(row, version, detail, command))
+                      or "Published skill", actions)
+    updated = updated_cell(published_at(row))
+    compact = " · ".join((
+        version_cell(version), _installed_label(row),
+        *((f"by {author_cell(row)}",) if row.get(AUTHOR_KEY) else ()),
+        *((f"updated {updated}",) if updated != "-" else ()),
+    ))
     return item, NativeTableRow(
-        (title, version_cell(version), installed_cell(status),
-         one_line(detail) or "No description"), title,
-        f"{version_cell(version)} · {_installed_label(row)}",
+        (title, author_cell(row), updated, version_cell(version), installed_cell(status),
+         one_line(detail) or "No description"), title, compact,
         one_line(detail) or "No description",
     )
 
@@ -1883,10 +1931,14 @@ class NativeReviewController:
         return self._insert(service, invocation, "settings", plan)
 
     def request_catalog(self, service: Any, invocation: NativeInvocation, command: str, target: str = "") -> dict[str, Any]:
+        # Colleagues' names are looked up only for a private chat's owner; elsewhere a
+        # reader that resolves nobody still drops any listing value under the author key.
+        private = str(invocation.chat_type or "").casefold() in {"dm", "private", "im"}
+        reader = service if private else object()
         if command == "browse":
-            data = service.search_skills(target or None)
+            data = catalog_authors(reader, service.search_skills(target or None), 0)
         elif command == "show":
-            data = service.show(target)
+            data = catalog_authors(reader, service.show(target))
         elif command == "versions":
             data = service.versions(target)
         else:
@@ -1901,6 +1953,8 @@ class NativeReviewController:
         return self._insert(service, invocation, "catalog", {
             "operation": "catalog", "command": command, "target": target,
             "data": data, "slug": name, "allowed": False,
+            # Later browse pages credit their authors when first shown, one read each.
+            **({"author_pages": [0]} if command == "browse" and private else {}),
         })
 
     def request_candidate(self, service: Any, invocation: NativeInvocation, event_id: str) -> dict[str, Any]:
@@ -2253,17 +2307,28 @@ class NativeReviewController:
             raise WisdomConflict("Collective Wisdom review changed; open it again")
         return copy.deepcopy(result)
 
-    def _turn_catalog_page(self, record: dict[str, Any], action: str) -> dict[str, Any]:
+    def _turn_catalog_page(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+        self, record: dict[str, Any], action: str, service: Any = None,
+        invocation: NativeInvocation | None = None, authority: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
         """Show one offered browse page; Install keeps its index into the whole listing."""
         try:
             target = int(action[len(_CATALOG_PAGE_ACTION):])
         except ValueError as exc:
             raise WisdomValidationError("Invalid catalog page") from exc
-        total = len(_catalog_rows(record["plan"].get("data")))
-        if page_bounds(total, target)[0] != target:
+        rows = _catalog_rows(record["plan"].get("data"))
+        if page_bounds(len(rows), target)[0] != target:
             raise WisdomValidationError("Invalid catalog page")
         result = {**record, "catalog_page": target, "display_ready": False,
                   "updated_at": self.clock()}
+        pages = record["plan"].get("author_pages")
+        if (isinstance(pages, list) and target not in pages
+                and service is not None and invocation is not None and authority is not None):
+            data = _page_authors(service, rows, target)
+            if authority() is not True or not _owner_matches(record, service, invocation):
+                raise WisdomAuthError("Collective Wisdom review owner changed")
+            result["plan"] = {**record["plan"], "data": data,
+                              "author_pages": sorted({*pages, target})}
         if not self.state.compare_replace(record, result):
             raise WisdomConflict("Collective Wisdom review changed; open it again")
         return copy.deepcopy(result)
@@ -2421,7 +2486,7 @@ class NativeReviewController:
         if action.startswith(_PAGE_ACTION):
             return self._turn_page(record, action)
         if action.startswith(_CATALOG_PAGE_ACTION) and record.get("operation") == "catalog":
-            return self._turn_catalog_page(record, action)
+            return self._turn_catalog_page(record, action, service, invocation, authority)
         if action == "defer" or action.startswith(("suggest.", "catalog.install.")):
             return self._act_special(
                 action, record, service, invocation, authority,

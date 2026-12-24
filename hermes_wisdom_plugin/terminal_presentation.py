@@ -10,7 +10,11 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
-from .terminal_ui import removed_install_hint, without_controls, _requirements_summary
+from .catalog_table import AUTHOR_KEY, author_cell, published_at, readable_title, updated_cell
+from .terminal_ui import (
+    RECORDED_WHEN_SHARED, professionalism_placeholder, recorded_environment,
+    removed_install_hint, without_controls, _requirements_summary,
+)
 
 
 _SUPPORTED_COMMANDS = frozenset({
@@ -67,6 +71,25 @@ def _installation_status(row: dict[str, Any], slug: object = None) -> tuple[str,
     return label, _STATUS_STYLES.get(state)
 
 
+def _title_text(item: dict[str, Any], name: object) -> Text:
+    """The readable title above the exact name commands take, then author and update.
+
+    Kept in one cell so a narrow terminal keeps its four readable columns.
+    """
+    title = readable_title(item)
+    result = _safe_text(title or name, style="bold")
+    if title:
+        result.append("\n")
+        result.append_text(_safe_text(name, style="dim"))
+    updated = updated_cell(published_at(item))
+    byline = [*((f"by {author_cell(item)}",) if item.get(AUTHOR_KEY) else ()),
+              *((f"updated {updated}",) if updated != "-" else ())]
+    if byline:
+        result.append("\n")
+        result.append_text(_safe_text(" · ".join(byline), style="dim"))
+    return result
+
+
 def _catalog_table(value: object) -> Table:
     data = value if isinstance(value, dict) else {}
     rows = data.get("skills") if isinstance(data.get("skills"), list) else []
@@ -88,7 +111,7 @@ def _catalog_table(value: object) -> Table:
         status, status_style = _installation_status(item)
         description = item.get("author_description") or "No description"
         table.add_row(
-            _safe_text(name, style="bold"),
+            _title_text(item, name),
             _safe_text(status, style=status_style),
             _safe_text(version_label, style="dim"),
             _safe_text(description),
@@ -115,6 +138,8 @@ def _review_checks(row: dict[str, Any]) -> Text:
         ("security_check", "Security"),
         ("professionalism_check", "Professionalism"),
     ):
+        if professionalism_placeholder(key, row.get(key)):
+            continue  # The optional review never ran and found nothing.
         if result:
             result.append(" · ", style="dim")
         check = row.get(key) if isinstance(row.get(key), dict) else {}
@@ -126,7 +151,11 @@ def _review_checks(row: dict[str, Any]) -> Text:
 
 
 def _requirements(value: object) -> str:
-    return _requirements_summary(value) if isinstance(value, dict) else "Unavailable"
+    if not isinstance(value, dict):
+        return "Unavailable"
+    recorded = recorded_environment(value)
+    return _requirements_summary(value) + (
+        f"\n{RECORDED_WHEN_SHARED}: {recorded}" if recorded else "")
 
 
 def _versions_table(value: object) -> Table:
@@ -175,11 +204,17 @@ def _show_table(value: object) -> Table:
         if isinstance(latest_detail.get("version"), dict) else {}
     )
     name = skill.get("slug") or skill.get("id") or "Shared skill"
-    table = Table(title=_safe_text(name, style="bold"), show_header=False, expand=True)
+    table = Table(title=_safe_text(readable_title(skill) or name, style="bold"),
+                  show_header=False, expand=True)
     table.add_column("Field", style="bold", width=13, no_wrap=True)
     table.add_column("Value", ratio=1, overflow="fold")
     description = latest.get("author_description") or skill.get("author_description")
     table.add_row("Description", _safe_text(description or "No description"))
+    table.add_row("Skill", _safe_text(name, style="dim"))
+    table.add_row("Author", _safe_text(
+        author_cell(skill) if skill.get(AUTHOR_KEY) else "Author name unavailable"))
+    updated = updated_cell(latest.get("published_at"))
+    table.add_row("Updated", _safe_text("Unknown" if updated == "-" else updated, style="dim"))
     versions = data.get("versions") if isinstance(data.get("versions"), list) else []
     numbers = [
         row["version"] for row in versions

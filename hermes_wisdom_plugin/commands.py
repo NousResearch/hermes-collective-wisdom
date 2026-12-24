@@ -33,10 +33,16 @@ from .package import (
 from .release_scope import active as _release_scope
 from .share_command import run_share
 from .share_suggest import run_share_suggest
+from .catalog_table import AUTHOR_KEY as _AUTHOR_KEY
 from .catalog_table import COLUMNS as _CATALOG_COLUMNS
+from .catalog_table import author_cell as _author_cell
 from .catalog_table import installed_cell as _installed_cell
 from .catalog_table import one_line as _one_line
+from .catalog_table import published_at as _published_at
+from .catalog_table import readable_title as _readable_title
+from .catalog_table import updated_cell as _updated_cell
 from .catalog_table import version_cell as _version_cell
+from .catalog_table import with_authors as _with_authors
 from .top_command import markdown_cell as _markdown_cell
 from .top_command import markdown_code_cell as _markdown_code_cell
 from .top_command import page_size as _page_size
@@ -48,8 +54,11 @@ from .portal_urls import safe_portal_url as _safe_url
 from .access import APPROVAL, message as access_message, status as access_status
 from .install_review import confirmed_file_install as _confirmed_file_install
 from .terminal_ui import (
+    RECORDED_HINT as _RECORDED_HINT,
+    RECORDED_WHEN_SHARED as _RECORDED_WHEN_SHARED,
     edit_prepared as _edit_prepared,
     has_reviewable_warnings as _has_reviewable_warnings,
+    professionalism_placeholder as _professionalism_placeholder,
     render_action_review as _render_action_review,
     render_file_preview as _render_file_preview,
     render_findings as _render_findings,
@@ -514,13 +523,7 @@ def _run_noninteractive_cli(  # pylint: disable=too-many-return-statements,too-m
             apply_automatic=bool(args.apply_automatic),
         )
     if command in {"list", "browse", "show", "versions"}:
-        if command == "list":
-            return service.list_skills()
-        if command == "browse":
-            return {"skills": service.search_skills(args.query)}
-        if command == "show":
-            return service.show(args.skill_id)
-        return {"versions": service.versions(args.skill_id)}
+        return _catalog_read_cli(args, service, command)
 
     if command == "publication":
         return _publication_cli(args, service)
@@ -533,10 +536,53 @@ def _run_noninteractive_cli(  # pylint: disable=too-many-return-statements,too-m
     raise AssertionError(f"unhandled noninteractive command: {command}")
 
 
+def _interactive_local_reader() -> bool:
+    """Whether a person reads this terminal in their own or a private session.
+
+    Teammates' names are only fetched for that person: piped or agent-run output,
+    a shared chat's session or an unknown surface gets none.
+    """
+    from .top_command import private_route  # pylint: disable=import-outside-toplevel
+    from .top_skills import session_surface  # pylint: disable=import-outside-toplevel
+
+    try:
+        interactive = sys.stdin.isatty()
+    except (AttributeError, ValueError):
+        return False
+    return interactive and private_route(None, False, session_surface()) is not None
+
+
+def _without_author(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{key: value for key, value in row.items() if key != _AUTHOR_KEY} for row in rows]
+
+
+def _catalog_read_cli(args, service, command):
+    """Read the catalog; a person also sees authors, automation keeps the unchanged JSON."""
+    if command == "list":
+        return service.list_skills()
+    if command == "browse":
+        skills = service.search_skills(args.query)
+        if not args.json and isinstance(skills, list):
+            rows = [row for row in skills if isinstance(row, dict)]
+            skills = (_with_authors(service, rows, batches=_TERMINAL_AUTHOR_BATCHES)
+                      if _interactive_local_reader() else _without_author(rows))
+        return {"skills": skills}
+    if command == "show":
+        detail = service.show(args.skill_id)
+        if args.json:
+            return detail
+        return _with_show_author(service, detail, lookup=_interactive_local_reader())
+    return {"versions": service.versions(args.skill_id)}
+
+
 def run_slash(  # pylint: disable=too-many-branches,too-many-return-statements
-    parsed: tuple[str, list[str]] | None, service: object
+    parsed: tuple[str, list[str]] | None, service: object, *, authors: bool = False,
 ) -> str:
-    """Synchronously render one mutation-free, shared-chat-safe slash view."""
+    """Synchronously render one mutation-free, shared-chat-safe slash view.
+
+    ``authors`` is set only by the runtime for a private or local session; without
+    it nobody is looked up and no author is named.
+    """
 
     if parsed is None:
         return "Could not parse /wisdom arguments."
@@ -585,11 +631,13 @@ def run_slash(  # pylint: disable=too-many-branches,too-many-return-statements
             query, page = _paged_arguments(
                 args, "Usage: /wisdom browse [query] [--page N]"
             )
-            return _render_browse(service.search_skills(query or None), query, page)
+            return _render_browse(service.search_skills(query or None), query, page, service,
+                                  authors=authors)
         if command == "show":
             if len(args) != 1:
                 raise _SlashUsageError("Usage: /wisdom show <skill>")
-            return _render_show(service.resolve_skill(args[0]))
+            return _render_show(_with_show_author(service, service.resolve_skill(args[0]),
+                                                  lookup=authors), authors=authors)
         if command == "versions":
             reference, page = _version_arguments(args)
             return _render_versions(service.resolve_skill(reference), page)
@@ -1346,36 +1394,85 @@ def _render_status(value: object) -> str:
 _BROWSE_COLUMNS = ("#", "Skill", *_CATALOG_COLUMNS[1:])
 
 
-def _browse_cells(item: dict[str, Any]) -> tuple[str, str, str, str]:
+# A human terminal browse lists every skill: credit at most this many Portal reads.
+_TERMINAL_AUTHOR_BATCHES = 4
+
+
+def _skill_cell(item: dict[str, Any]) -> str:
+    """The readable title with the exact name ``/wisdom show`` takes."""
+    name = _text(item.get("slug") or item.get("id") or "Unnamed skill")
+    title = _readable_title(item)
+    return f"{title} ({name})" if title else name
+
+
+def _with_show_author(service: object, detail: object, *, lookup: bool = True) -> object:
+    """Credit the creator of a shown skill's newest version when the Portal names them.
+
+    Any listing value under the author key is dropped; without ``lookup`` nobody is read.
+    """
+    if not isinstance(detail, dict) or not isinstance(detail.get("skill"), dict):
+        return detail
+    skill = {key: value for key, value in detail["skill"].items() if key != _AUTHOR_KEY}
+    versions = detail.get("versions") if isinstance(detail.get("versions"), list) else []
+    numbers = [number for item in versions if isinstance(item, dict)
+               if (number := _positive_version(item.get("version"))) is not None
+               and item.get("state") in (None, "published")]
+    if numbers and lookup:
+        resolved = _with_authors(service, [{**skill, "latest_version": max(numbers)}])[0]
+        if _AUTHOR_KEY in resolved:
+            skill[_AUTHOR_KEY] = resolved[_AUTHOR_KEY]
+    return {**detail, "skill": skill}
+
+
+def _browse_cells(item: dict[str, Any]) -> tuple[str, ...]:
     return (
-        _text(item.get("slug") or item.get("id") or "Unnamed skill"),
+        _skill_cell(item),
+        _author_cell(item),
+        _updated_cell(_published_at(item)),
         _version_cell(item.get("latest_version")),
         _installed_cell(item.get("installation_status")),
         _one_line(item.get("author_description") or "No description"),
     )
 
 
-def _render_browse(rows: object, query: str, page: int) -> str:
-    """One GFM table per page, matching ``/wisdom top``; details stay in show."""
+def _browse_line(number: int, item: dict[str, Any], authors: bool) -> str:
+    skill, author, updated, version, installed, description = _browse_cells(item)
+    # Catalog and Portal text is shown as typed: free text is a literal code span.
+    author = _markdown_code_cell(author) if _AUTHOR_KEY in item else author
+    return (
+        f"| {number} | {_markdown_code_cell(skill)} |"
+        + (f" {author} |" if authors else "")
+        + f" {_markdown_cell(updated)} | {_markdown_cell(version)}"
+        f" | {_markdown_cell(installed)} | {_markdown_code_cell(description)} |"
+    )
+
+
+def _render_browse(
+    rows: object, query: str, page: int, service: object = None, *, authors: bool = False,
+) -> str:
+    """One GFM table per page, matching ``/wisdom top``; details stay in show.
+
+    With ``authors`` (a private or local session) the shown page's authors are read
+    from the Portal in one bounded batch. Otherwise nobody is looked up or named.
+    """
     skills = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
     start = (page - 1) * PAGE_SIZE
-    selected = skills[start : start + PAGE_SIZE]
+    selected = (_with_authors(service, skills[start : start + PAGE_SIZE]) if authors
+                else [{key: value for key, value in row.items() if key != _AUTHOR_KEY}
+                      for row in skills[start : start + PAGE_SIZE]])
+    columns = _BROWSE_COLUMNS if authors else tuple(
+        column for column in _BROWSE_COLUMNS if column != "Author")
     heading = f'Results for "{_text(query)}"' if query else "Skills published by your team"
     lines = [f"**Shared skills · {_markdown_cell(heading)} · page {page}**", ""]
     if not selected:
         lines.append("No matching shared skills.")
     else:
         lines.extend((
-            "| " + " | ".join(_BROWSE_COLUMNS) + " |",
-            "|---:|:---|:---|:---|:---|",
+            "| " + " | ".join(columns) + " |",
+            "|---:|" + ":---|" * (len(columns) - 1),
         ))
-        for number, item in enumerate(selected, start=start + 1):
-            slug, version, installed, description = _browse_cells(item)
-            # Catalog text is shown as typed: free text is a literal code span.
-            lines.append(
-                f"| {number} | {_markdown_code_cell(slug)} | {_markdown_cell(version)}"
-                f" | {_markdown_cell(installed)} | {_markdown_code_cell(description)} |"
-            )
+        lines.extend(_browse_line(number, item, authors)
+                     for number, item in enumerate(selected, start=start + 1))
         lines.extend(("", "Details: `/wisdom show <skill>`"))
     navigation = _browse_navigation(query, page, start + PAGE_SIZE < len(skills))
     if navigation:
@@ -1400,7 +1497,7 @@ def _installation_status_text(value: object) -> str:
     return "Installation status unavailable"
 
 
-def _render_show(detail: object) -> str:
+def _render_show(detail: object, *, authors: bool = False) -> str:
     data = detail if isinstance(detail, dict) else {}
     skill = data.get("skill") if isinstance(data.get("skill"), dict) else {}
     latest_detail = data.get("latest_version_detail")
@@ -1421,13 +1518,19 @@ def _render_show(detail: object) -> str:
         or skill.get("author_description")
         or "No description"
     )
+    updated = _updated_cell(latest.get("published_at"))
+    author = ("Author: " + (_text(skill[_AUTHOR_KEY], limit=200) if _AUTHOR_KEY in skill
+                            else "Author name unavailable"),) if authors else ()
     lines = [
-        slug,
+        _readable_title(skill) or slug,
         "",
         description,
+        f"Skill: {slug}",
+        *author,
+        f"Updated: {'Unknown' if updated == '-' else updated}",
         f"Latest: v{max(version_numbers) if version_numbers else '?'}",
         _installation_status_text(data),
-        f"Requirements: {_requirements_summary(latest.get('system_spec'))}",
+        *_requirement_lines(latest.get("system_spec")),
         _review_states(latest),
     ]
     portal_url = _safe_url(data.get("portal_url"))
@@ -1472,7 +1575,7 @@ def _render_versions(  # pylint: disable=too-many-locals
         )
         lines.extend(("", f"Version {number}", published, _review_states(item)))
         if isinstance(item.get("system_spec"), dict):
-            lines.append(f"Requirements: {_requirements_summary(item['system_spec'])}")
+            lines.extend(_requirement_lines(item["system_spec"]))
         version_url = _version_url(base_url, number)
         if version_url:
             lines.append(f"View in Portal: {version_url}")
@@ -1487,14 +1590,27 @@ def _render_versions(  # pylint: disable=too-many-locals
     return "\n".join(lines)
 
 
-def _requirements_summary(value: object) -> str:
+def _requirement_specification(value: object) -> dict[str, Any]:
     specification = value if isinstance(value, dict) else {}
     requirements = specification.get("requirements")
-    requirements = requirements if isinstance(requirements, dict) else specification
+    return requirements if isinstance(requirements, dict) else specification
+
+
+def _requirement_lines(value: object) -> list[str]:
+    """What a version needs, then the sharing facts it merely recorded.
+
+    The recorded Hermes floor, OS and CPU may only describe the sharer's machine
+    (older releases pinned them), so they are never shown as a requirement.
+    """
+    recorded = _recorded_environment(value)
+    return [f"Requirements: {_requirements_summary(value)}", *(
+        (f"{_RECORDED_WHEN_SHARED}: {recorded}{_RECORDED_HINT}",) if recorded else ())]
+
+
+def _recorded_environment(value: object) -> str:
+    requirements = _requirement_specification(value)
     hermes = requirements.get("hermes")
     hermes = hermes if isinstance(hermes, dict) else {}
-    runtime = requirements.get("runtime")
-    runtime = runtime if isinstance(runtime, dict) else {}
     parts: list[str] = []
     minimum = hermes.get("minimum_version")
     if isinstance(minimum, str) and minimum:
@@ -1505,6 +1621,14 @@ def _requirements_summary(value: object) -> str:
             safe_values = [_text(item) for item in values if isinstance(item, str)]
             if safe_values:
                 parts.append(f"{label}: {', '.join(safe_values)}")
+    return "; ".join(parts)
+
+
+def _requirements_summary(value: object) -> str:
+    requirements = _requirement_specification(value)
+    runtime = requirements.get("runtime")
+    runtime = runtime if isinstance(runtime, dict) else {}
+    parts: list[str] = []
     enabled_runtime = _enabled_runtime(runtime)
     if enabled_runtime:
         parts.append("runtime: " + ", ".join(enabled_runtime))
@@ -1583,6 +1707,8 @@ def _review_states(value: object) -> str:
     lines = []
     for key, label in _CHECK_LABELS:
         check = data.get(key)
+        if _professionalism_placeholder(key, check):
+            continue  # The optional review never ran and found nothing.
         check = check if isinstance(check, dict) else {}
         state = _CHECK_STATES.get(str(check.get("status") or "").casefold(), "Unavailable")
         lines.append(f"{label}: {state}")

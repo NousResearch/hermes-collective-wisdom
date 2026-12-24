@@ -47,12 +47,13 @@ def test_browse_catalog_text_cells_render_literally(markup):
     lines = run_slash("browse --page 1", service).splitlines()
     row = lines[4]
     cells = row.removeprefix("| ").removesuffix(" |").split(" | ")
-    assert len(cells) == 5, row
+    assert len(cells) == 6, row
     # Free catalog text is a single code span: no link, emphasis, autolink,
     # HTML or mention is interpreted on any Markdown surface.
-    assert cells[1] == "`*bold*_skill_[x](https://evil.example)`"
-    assert cells[4] == f"`{markup.replace('|', chr(92) + '|')}`"
-    for cell in (cells[1], cells[4]):
+    assert cells[1] == (
+        "`*bold* Skill [x](https://evil.example) (*bold*_skill_[x](https://evil.example))`")
+    assert cells[5] == f"`{markup.replace('|', chr(92) + '|')}`"
+    for cell in (cells[1], cells[5]):
         assert cell.count("`") == 2 and cell.startswith("`") and cell.endswith("`")
 
 
