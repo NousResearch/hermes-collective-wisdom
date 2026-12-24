@@ -2050,6 +2050,7 @@ test('v0 Desktop offers no Portal draft review path anywhere in the plugin', asy
 globalThis.__wisdomHarness = { React, QueryClient, QueryClientProvider, createRoot, act, settle, click, loadPlugin, baseHandler }
 await import('./share-card.cases.mjs')
 await import('./install-card.cases.mjs')
-// Browser Back/Forward on the Wisdom page, on the same harness.
-Object.assign(globalThis.__wisdomHarness, { button, installReview, renderComposerContribution, renderPage, submitComposer })
+// Library navigation and install feedback share the page and dialog renderers.
+Object.assign(globalThis.__wisdomHarness, { bootstrap, button, hash, installReview, renderComposerContribution, renderPage, submitComposer })
 await import('./browse-history.cases.mjs')
+await import('./install-feedback.cases.mjs')

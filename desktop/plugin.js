@@ -648,7 +648,7 @@ function useCurrentMutation(client, lifecycle, operation, onSuccess, failureMess
       onFailure?.(error, variables)
       if (!error?.stale && isCurrent(lifecycle)) host.notifyError(
         isUnavailable(error) ? new Error(UNAVAILABLE_MESSAGE) : error,
-        isUnavailable(error) ? UNAVAILABLE_MESSAGE : failureMessage
+        isUnavailable(error) ? UNAVAILABLE_MESSAGE : typeof failureMessage === 'function' ? failureMessage(error) : failureMessage
       )
     }
   })
@@ -695,6 +695,56 @@ function describeCandidate(item) {
   return 'qualified from local use and refinement signals'
 }
 
+// Fixed lines for a failed catalog request, chosen by HTTP status only. The thrown message, which
+// can carry service text, HTML or local paths, is never shown.
+const CATALOG_FAILURE_LINES = {
+  400: 'The service did not accept this request.',
+  401: 'Your Collective Wisdom sign-in needs renewing.',
+  403: 'Your account does not have access to this skill.',
+  404: 'This skill or version is no longer in the catalog.',
+  409: 'This skill changed since it was listed.',
+  422: 'The service did not accept this request.',
+  429: 'The service is busy right now.'
+}
+const CATALOG_FAILURE_FALLBACK = 'The service could not complete this request.'
+
+function failureStatus(error) {
+  const direct = Number(error?.status || error?.statusCode)
+  if (Number.isInteger(direct) && direct >= 100 && direct < 600) return direct
+  const match = /(?:^|Error:\s*)(\d{3}):/.exec(text(error?.message))
+  return match ? Number(match[1]) : null
+}
+
+function actionFailureDetail(error) {
+  if (isUnavailable(error)) return UNAVAILABLE_MESSAGE
+  return CATALOG_FAILURE_LINES[failureStatus(error)] || CATALOG_FAILURE_FALLBACK
+}
+
+// Progress, a confirmed result, or a failed request for one catalog Install or Update.
+function CatalogActionFeedback({ entry }) {
+  if (!entry) return null
+  const updating = entry.operation === 'update'
+  const name = entry.name && entry.name !== 'Name unavailable' ? entry.name : 'this skill'
+  if (entry.kind === 'progress') {
+    const line = entry.stage === 'apply'
+      ? `${updating ? 'Updating' : 'Installing'} ${name}…`
+      : `Checking ${name} before ${updating ? 'updating' : 'installing'}…`
+    return jsx('p', { 'aria-live': 'polite', className: 'mt-2 text-xs text-(--ui-text-secondary)', role: 'status', children: line })
+  }
+  const subject = name === 'this skill' ? 'This skill' : name
+  const title = entry.kind === 'done' ? `✅ ${name} ${updating ? 'updated' : 'installed'}`
+    : entry.kind === 'failed' ? `${subject} was not ${updating ? 'updated' : 'installed'}`
+      : `${updating ? 'Update' : 'Install'} result unknown for ${name}`
+  const guidance = entry.kind === 'done' ? 'To update or remove it, open Installed in Collective Wisdom.'
+    : entry.kind === 'failed' ? `Nothing was ${updating ? 'updated' : 'installed'}. You can try again.`
+      : 'It may have finished. Check Installed before trying again. This action will not retry automatically.'
+  return jsxs('section', { 'aria-live': 'polite', className: 'mt-3 space-y-1 rounded-[4px] border border-(--ui-stroke-secondary) p-3', role: entry.kind === 'done' ? 'status' : 'alert', children: [
+    jsx('h3', { className: 'text-xs font-semibold', children: title }),
+    entry.detail ? jsx('p', { className: 'text-xs text-(--ui-text-secondary)', children: entry.detail }) : null,
+    jsx('p', { className: 'text-xs text-(--ui-text-tertiary)', children: guidance })
+  ] })
+}
+
 function Catalog({ client, dialog = false, initialSearch = '', initialSelected = null, lifecycle, routed = null, viewId }) {
   const queryClient = useQueryClient()
   const [search, setSearch] = useState(initialSearch)
@@ -706,13 +756,37 @@ function Catalog({ client, dialog = false, initialSearch = '', initialSelected =
   const [setupPermission, setSetupPermission] = useState(null)
   const [acknowledgements, setAcknowledgements] = useState({ warnings: false, partial: false, sensitive: false })
   const [outcome, setOutcome] = useState(null)
+  // One Install or Update's visible progress and result, bound to the lifecycle that started it.
+  const [feedback, setFeedback] = useState(null)
+  const inFlight = useRef(null)
+  const confirming = useRef(null)
+  const reviewRef = useRef(null)
   const catalog = useQuery(queryOptions(['catalog', lifecycle.key, search], () => client.rest(`/catalog?q=${encodeURIComponent(search.trim())}`)))
   const detail = useQuery(queryOptions(['detail', lifecycle.key, selected], () => client.rest(`/catalog/${encodeURIComponent(selected)}`), Boolean(selected)))
   const versions = useQuery(queryOptions(['versions', lifecycle.key, selected], () => client.rest(`/catalog/${encodeURIComponent(selected)}/versions`), Boolean(selected)))
+  const refreshStatus = async () => {
+    await queryClient.invalidateQueries({ queryKey: [...ROOT_KEY, 'catalog', lifecycle.key] })
+    await queryClient.invalidateQueries({ queryKey: [...ROOT_KEY, 'detail', lifecycle.key] })
+    await queryClient.invalidateQueries({ exact: true, queryKey: [...ROOT_KEY, 'bootstrap', lifecycle.key] })
+  }
+  // A request that failed after confirmation was sent has an unknown result: say so and reread status.
+  const showFailure = (error, entry) => {
+    if (error?.stale || !entry) return
+    const unknown = entry.stage === 'apply'
+    setFeedback({ ...entry, kind: unknown ? 'unknown' : 'failed', detail: actionFailureDetail(error) })
+    if (unknown) refreshStatus().catch(() => undefined)
+  }
   const prepare = useCurrentMutation(client, lifecycle, async (selection, token, isCurrent) => {
     const item = selection.item || selection
     const version = selection.version || versionOf(item)
     const action = selection.action || catalogAction(item)
+    const progress = { key: token.key, skillId: item.id, name: label(item), operation: action, kind: 'progress', stage: 'review' }
+    inFlight.current = progress
+    // A new attempt replaces the previous attempt's result before anything is requested.
+    if (isCurrent(token)) {
+      setFeedback(progress)
+      setOutcome(null)
+    }
     const prepared = await (action === 'update'
       ? client.rest('/update/review', { method: 'POST', body: requestBody(viewId, { skill_id: item.id, preserve_modified: true, accept_sensitive: false, accept_partial: false, accept_warnings: false }) })
       : client.rest('/install/review', { method: 'POST', body: requestBody(viewId, { reference: version ? `${item.id}@v${version}` : item.id, accept_warnings: false }) }))
@@ -722,13 +796,27 @@ function Catalog({ client, dialog = false, initialSearch = '', initialSelected =
         (action === 'install' && Array.isArray(review.setup_commands) && review.setup_commands.length)) {
       return { review }
     }
-    const result = await client.rest(action === 'update' ? '/update/confirm' : '/install/confirm', {
-      method: 'POST', body: action === 'update'
-        ? requestBody(viewId, { receipt: review.receipt })
-        : requestBody(viewId, { receipt: review.receipt, accept_partial: false })
-    })
-    return { operation: action, result: { ...result, name: label(review) }, reviewed: review }
+    const applying = { ...progress, stage: 'apply' }
+    inFlight.current = applying
+    setFeedback(applying)
+    let result
+    try {
+      result = await client.rest(action === 'update' ? '/update/confirm' : '/install/confirm', {
+        method: 'POST', body: action === 'update'
+          ? requestBody(viewId, { receipt: review.receipt })
+          : requestBody(viewId, { receipt: review.receipt, accept_partial: false })
+      })
+    } catch (error) {
+      throw Object.assign(isObject(error) ? error : new Error(text(error)), { catalogStage: 'apply' })
+    }
+    // Keep the outcome on this skill's row and details even when the service omits its identity.
+    const scoped = { ...result, name: label(review) }
+    if (!text(scoped.skill_id)) scoped.skill_id = item.id
+    return { operation: action, result: scoped, reviewed: review }
   }, async (payload, token, isCurrent) => {
+    const entry = inFlight.current
+    inFlight.current = null
+    setFeedback(null)
     setOutcome(null)
     setAcknowledgements({ warnings: false, partial: false, sensitive: false })
     if (payload.review) {
@@ -747,6 +835,7 @@ function Catalog({ client, dialog = false, initialSearch = '', initialSelected =
       return
     }
     if (operationSucceeded(operation, result, result?.name)) {
+      setFeedback({ key: token.key, skillId: entry?.skillId ?? result.skill_id, name: result.name, operation, kind: 'done' })
       await queryClient.invalidateQueries({ queryKey: [...ROOT_KEY, 'catalog', lifecycle.key] })
       await queryClient.invalidateQueries({ queryKey: [...ROOT_KEY, 'detail', lifecycle.key] })
       await queryClient.invalidateQueries({ exact: true, queryKey: [...ROOT_KEY, 'bootstrap', lifecycle.key] })
@@ -754,7 +843,14 @@ function Catalog({ client, dialog = false, initialSearch = '', initialSelected =
     } else {
       setOutcome({ operation, result: result || { state: 'unknown' } })
     }
-  }, 'Could not prepare the package review')
+  }, error => error?.catalogStage === 'apply'
+    ? 'The reviewed package action may not have finished. Check Installed before trying again.'
+    : 'Could not prepare the package review', error => {
+    if (error?.stale) return
+    const entry = inFlight.current
+    inFlight.current = null
+    showFailure(error, entry)
+  })
   const reReview = useCurrentMutation(client, lifecycle, async current => {
     const updating = current.operation === 'update'
     const next = await client.rest(updating ? '/update/review' : '/install/review', {
@@ -767,19 +863,29 @@ function Catalog({ client, dialog = false, initialSearch = '', initialSelected =
     }
     return { ...next, name: label(current), operation: updating ? 'update' : 'install' }
   }, setReview, 'Could not bind the package acknowledgements')
-  const confirm = useCurrentMutation(client, lifecycle, async current => ({
-    operation: current.operation,
-    reviewed: current,
-    skillName: label(current),
-    result: await client.rest(current.operation === 'update' ? '/update/confirm' : '/install/confirm', {
-      method: 'POST', body: current.operation === 'update'
-        ? requestBody(viewId, { receipt: current.receipt })
-        : requestBody(viewId, { receipt: current.receipt, accept_partial: acknowledgements.partial })
-    })
-  }), async (payload, token, isCurrent) => {
-    const { operation, result, skillName, reviewed } = payload
-    const name = skillName !== 'Name unavailable' ? skillName : label(result)
+  const confirm = useCurrentMutation(client, lifecycle, async (current, token, isCurrent) => {
+    confirming.current = { key: token.key, skillId: current.skill_id, name: label(current), operation: current.operation, stage: 'apply' }
+    if (isCurrent(token)) {
+      setFeedback({ ...confirming.current, kind: 'progress' })
+      setOutcome(null)
+    }
+    return {
+      operation: current.operation,
+      reviewed: current,
+      skillName: label(current),
+      result: await client.rest(current.operation === 'update' ? '/update/confirm' : '/install/confirm', {
+        method: 'POST', body: current.operation === 'update'
+          ? requestBody(viewId, { receipt: current.receipt })
+          : requestBody(viewId, { receipt: current.receipt, accept_partial: acknowledgements.partial })
+      })
+    }
+  }, async (payload, token, isCurrent) => {
+    confirming.current = null
+    const { operation, reviewed } = payload
+    const result = isObject(payload.result) && text(payload.result.skill_id) ? payload.result : { ...payload.result, skill_id: reviewed.skill_id }
+    const name = payload.skillName !== 'Name unavailable' ? payload.skillName : label(result)
     setReview(null)
+    setFeedback(null)
     if (['install', 'update'].includes(operation) && Array.isArray(reviewed.setup_commands) && reviewed.setup_commands.length &&
         completedFileChange(operation, result)) {
       setSetupPermission({ receipt: reviewed.receipt, commands: reviewed.setup_commands, name, operation })
@@ -789,6 +895,7 @@ function Catalog({ client, dialog = false, initialSearch = '', initialSelected =
       return
     }
     if (operationSucceeded(operation, result, name)) {
+      setFeedback({ key: token.key, skillId: reviewed.skill_id, name, operation, kind: 'done' })
       await queryClient.invalidateQueries({ queryKey: [...ROOT_KEY, 'catalog', lifecycle.key] })
       await queryClient.invalidateQueries({ queryKey: [...ROOT_KEY, 'detail', lifecycle.key] })
       await queryClient.invalidateQueries({ exact: true, queryKey: [...ROOT_KEY, 'bootstrap', lifecycle.key] })
@@ -796,9 +903,19 @@ function Catalog({ client, dialog = false, initialSearch = '', initialSelected =
         host.notify({ kind: 'success', message: operation === 'update' ? `✅ ${name} updated` : `✅ ${name} installed` })
       }
     } else {
-      setOutcome({ operation, result: { ...(result || { state: 'unknown' }), name } })
+      setOutcome({ operation, result: { ...(payload.result || { state: 'unknown' }), skill_id: result.skill_id, name } })
     }
-  }, 'The reviewed package action was not applied')
+  }, 'The reviewed package action may not have finished. Check Installed before trying again.', error => {
+    if (error?.stale) return
+    const entry = confirming.current
+    confirming.current = null
+    // The receipt was sent, so the review cannot be submitted again: a retry starts a fresh review.
+    if (entry) {
+      setReview(null)
+      setAcknowledgements({ warnings: false, partial: false, sensitive: false })
+    }
+    showFailure(error, entry)
+  })
   const runSetup = useCurrentMutation(client, lifecycle, async pending => ({
     pending,
     result: await client.rest(pending.operation === 'update' ? '/update/setup' : '/install/setup', {
@@ -821,6 +938,11 @@ function Catalog({ client, dialog = false, initialSearch = '', initialSelected =
   const catalogFailure = catalog.error || (selected && (detail.error || versions.error))
   const pageCount = Math.max(1, Math.ceil(skills.length / 5))
   const visibleSkills = dialog ? skills.slice(page * 5, page * 5 + 5) : skills
+  const rowsShown = !catalogFailure && !selected && (!dialog || !review)
+  // While a review or a confirmation is in flight no other Install or Update can start.
+  const actionBusy = prepare.isPending || confirm.isPending
+  const currentFeedback = feedback?.key === lifecycle.key && (feedback.kind !== 'progress' || actionBusy) ? feedback : null
+  const reviewOpen = Boolean(review)
   useEffect(() => { setPage(0) }, [search])
   // History travel leaves any open review behind; a receipt is never reopened from the URL.
   useEffect(() => {
@@ -829,6 +951,8 @@ function Catalog({ client, dialog = false, initialSearch = '', initialSelected =
     setAcknowledgements({ warnings: false, partial: false, sensitive: false })
   }, [Boolean(routed), selected])
   useEffect(() => { if (page >= pageCount) setPage(pageCount - 1) }, [page, pageCount])
+  // An opened review takes focus, which also brings it into view below a long list.
+  useEffect(() => { if (reviewOpen) reviewRef.current?.focus?.() }, [reviewOpen])
 
   const back = () => {
     if (review) setReview(null)
@@ -853,12 +977,13 @@ function Catalog({ client, dialog = false, initialSearch = '', initialSelected =
           jsx('div', { className: 'text-sm font-medium', children: label(item) }),
           jsx('p', { className: 'text-xs text-(--ui-text-tertiary)', style: { display: '-webkit-box', maxWidth: '100%', overflow: 'hidden', overflowWrap: 'anywhere', WebkitBoxOrient: 'vertical', WebkitLineClamp: 2 }, children: item.author_description || 'No publisher description.' }),
           jsx('p', { className: 'text-xs text-(--ui-text-secondary)', children: text(status.text || 'Installation status unavailable') }),
-          jsx(OperationOutcome, { kind: outcome?.operation === 'update' ? 'Update' : 'Install', result: outcome?.result?.skill_id === item.id ? outcome.result : null })
+          jsx(OperationOutcome, { kind: outcome?.operation === 'update' ? 'Update' : 'Install', result: outcome?.result?.skill_id === item.id ? outcome.result : null }),
+          jsx(CatalogActionFeedback, { entry: !review && currentFeedback?.skillId === item.id ? currentFeedback : null })
         ] }),
         jsxs('div', { 'data-testid': `catalog-actions-${item.id}`, className: 'flex items-center justify-end gap-2', style: { flexWrap: 'wrap' }, children: [
           versionOf(item) ? jsx(Badge, { children: `v${versionOf(item)}` }) : null,
           jsx(Button, { onClick: () => setSelected(item.id), size: 'sm', type: 'button', variant: 'secondary', children: 'View' }),
-          action ? jsx(Button, { disabled: prepare.isPending, onClick: () => prepare.mutate({ item, action }), size: 'sm', type: 'button', children: action === 'update' ? 'Update' : status.state === 'removed' ? 'Reinstall' : 'Install' }) : null
+          action ? jsx(Button, { disabled: actionBusy, loading: actionBusy && currentFeedback?.skillId === item.id, onClick: () => prepare.mutate({ item, action }), size: 'sm', type: 'button', children: action === 'update' ? 'Update' : status.state === 'removed' ? 'Reinstall' : 'Install' }) : null
         ] })
       ] }, item.id)
       )
@@ -876,17 +1001,21 @@ function Catalog({ client, dialog = false, initialSearch = '', initialSelected =
       jsx('ul', { className: 'flex flex-wrap gap-2', children: (versions.data?.versions || []).map(item => jsx('li', { children: item.state && item.state !== 'published'
         ? jsx(Badge, { children: `v${item.version} · ${item.state}` })
         : detailAction === 'install'
-          ? jsx(Button, { disabled: prepare.isPending, onClick: () => prepare.mutate({ item: detailItem, version: item.version, action: 'install' }), size: 'sm', type: 'button', variant: 'secondary', children: `Install v${item.version}` })
+          ? jsx(Button, { disabled: actionBusy, onClick: () => prepare.mutate({ item: detailItem, version: item.version, action: 'install' }), size: 'sm', type: 'button', variant: 'secondary', children: `Install v${item.version}` })
           : jsx(Badge, { children: `v${item.version}` })
       }, `${item.version}-${item.state}`)) }),
       jsxs('div', { className: 'flex justify-between gap-2', children: [
-        detailAction ? jsx(Button, { disabled: prepare.isPending, loading: prepare.isPending, onClick: () => prepare.mutate({ item: detailItem, action: detailAction }), size: 'sm', type: 'button', children: detailAction === 'update' ? 'Update' : 'Install' }) : null
+        detailAction ? jsx(Button, { disabled: actionBusy, loading: prepare.isPending, onClick: () => prepare.mutate({ item: detailItem, action: detailAction }), size: 'sm', type: 'button', children: detailAction === 'update' ? 'Update' : 'Install' }) : null
       ] })
     ] }) : null,
-    review ? jsx(ReviewAcknowledgements, { busy: reReview.isPending, kind: review.operation, onChange: setAcknowledgements, onReview: () => reReview.mutate(review), review, value: acknowledgements }) : null,
-    review ? jsx(ReviewPanel, { acknowledgements, busy: confirm.isPending, cancelLabel: dialog ? 'Back' : undefined, kind: review.operation, onCancel: back, onConfirm: () => confirm.mutate(review), review }) : null,
+    review ? jsxs('div', { 'aria-label': `${review.operation === 'update' ? 'Update' : 'Install'} review for ${label(review)}`, className: 'space-y-5 outline-none', ref: reviewRef, role: 'region', tabIndex: -1, children: [
+      jsx(ReviewAcknowledgements, { busy: reReview.isPending, kind: review.operation, onChange: setAcknowledgements, onReview: () => reReview.mutate(review), review, value: acknowledgements }),
+      jsx(ReviewPanel, { acknowledgements, busy: confirm.isPending, cancelLabel: dialog ? 'Back' : undefined, kind: review.operation, onCancel: back, onConfirm: () => confirm.mutate(review), review }),
+      jsx(CatalogActionFeedback, { entry: currentFeedback })
+    ] }) : null,
     jsx(SetupPermission, { pending: setupPermission, busy: runSetup.isPending, onDefer: () => setSetupPermission(null), onRun: () => runSetup.mutate(setupPermission) }),
-    jsx(OperationOutcome, { kind: outcome?.operation === 'update' ? 'Update' : 'Install', result: outcome && (selected ? outcome.result?.skill_id === selected : dialog || !skills.some(item => item.id === outcome.result?.skill_id)) ? outcome.result : null })
+    jsx(OperationOutcome, { kind: outcome?.operation === 'update' ? 'Update' : 'Install', result: outcome && (selected ? outcome.result?.skill_id === selected : dialog || !skills.some(item => item.id === outcome.result?.skill_id)) ? outcome.result : null }),
+    jsx(CatalogActionFeedback, { entry: !review && currentFeedback && (selected ? currentFeedback.skillId === selected : !(rowsShown && visibleSkills.some(item => item.id === currentFeedback.skillId))) ? currentFeedback : null })
   ] })
 }
 
