@@ -951,8 +951,13 @@ function Catalog({ client, dialog = false, initialSearch = '', initialSelected =
     setAcknowledgements({ warnings: false, partial: false, sensitive: false })
   }, [Boolean(routed), selected])
   useEffect(() => { if (page >= pageCount) setPage(pageCount - 1) }, [page, pageCount])
-  // An opened review takes focus, which also brings it into view below a long list.
-  useEffect(() => { if (reviewOpen) reviewRef.current?.focus?.() }, [reviewOpen])
+  // Focus alone can center a tall review and hide its first acknowledgement.
+  useEffect(() => {
+    const region = reviewRef.current
+    if (!reviewOpen || !region) return
+    region.focus({ preventScroll: true })
+    region.scrollIntoView?.({ block: 'start', inline: 'nearest' })
+  }, [reviewOpen])
 
   const back = () => {
     if (review) setReview(null)

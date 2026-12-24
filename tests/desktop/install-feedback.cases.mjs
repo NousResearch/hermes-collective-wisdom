@@ -174,7 +174,18 @@ test('install feedback: a review needing attention takes focus instead of openin
   const mounted = await renderPage(loaded)
   t.after(() => mounted.cleanup())
 
-  await click(rowButton(mounted, 'Install'))
+  // A browser can center a tall focused region with its first warning off screen.
+  const proto = mounted.container.ownerDocument.defaultView.HTMLElement.prototype
+  const original = Object.getOwnPropertyDescriptor(proto, 'scrollIntoView')
+  const scrolls = []
+  Object.defineProperty(proto, 'scrollIntoView', { configurable: true, value(options) { scrolls.push([this, options?.block]) } })
+  try {
+    await click(rowButton(mounted, 'Install'))
+  } finally {
+    if (original) Object.defineProperty(proto, 'scrollIntoView', original)
+    else delete proto.scrollIntoView
+  }
+  assert.ok(scrolls.some(([node, block]) => node === document.activeElement && block === 'start'), 'show the start of the focused review')
   const review = mounted.container.querySelector('aside[aria-label="Exact action review"]')
   assert.ok(review)
   assert.notEqual(document.activeElement, document.body)
