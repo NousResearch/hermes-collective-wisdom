@@ -311,6 +311,30 @@ def test_skill_md_platform_declaration_blocks_on_another_os(tmp_path: Path):
         reviewer.verify(plan)
 
 
+def test_older_client_mac_share_installs_on_older_linux_hermes(tmp_path: Path):
+    """An older client pinned the sharer's OS, CPU and newer Hermes; none was declared.
+
+    The SKILL.md has ordinary frontmatter (Hermes metadata, no ``platforms`` or
+    ``minimum_version``), so no pin blocks; each stays a note, at plan and verify.
+    """
+    skill_md = (b"---\nname: managed-skill\ndescription: Portable.\n"
+                b"metadata:\n  hermes:\n    tags: [ops]\n---\n# Managed\n")
+    pinned = _spec(hermes={"minimum_version": "9.9.9"}, platforms=["macOS"],
+                   architectures=["arm64"])
+    reviewer = _reviewer(tmp_path, client=_legacy_client(pinned, skill_md),
+                         host=LinuxHost(tmp_path))
+    plan = reviewer.plan("skill-1@v1")
+    assert plan["allowed"] is True
+    assert (plan["compatibility"]["outcome"], plan["compatibility"]["blocked"]) == (
+        "compatible", [])
+    assert plan["compatibility"]["notes"] == [
+        "Shared with Hermes >= 9.9.9; this machine runs Hermes 1.0.0",
+        "Shared with platforms: macOS; this machine is Linux",
+        "Shared with architectures: arm64; this machine is x86_64",
+    ]
+    assert reviewer.verify(plan).plan == plan
+
+
 def test_plan_preserves_exact_version_url_and_complete_review(tmp_path: Path):
     reviewer = _reviewer(tmp_path)
     plan = reviewer.plan(
