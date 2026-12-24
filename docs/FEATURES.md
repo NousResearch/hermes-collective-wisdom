@@ -63,6 +63,10 @@ those records or rotate a device automatically after a conflict or revocation.
 ## Supported workflows
 
 - Use the Hermes Nous account and inspect access. `setup` is an alias for `status`.
+  `hermes wisdom status --json` also carries a read-only `device_summary`: counts of the
+  suggestions and install, update and uninstall operations this profile already recorded
+  locally. It sends nothing, writes nothing and names no skill (see
+  [Local device summary](#local-device-summary)).
 - Browse and inspect the organization catalog.
 - Install a checked exact version with one explicit Install action; inspect details
   optionally, choose whether to run separately disclosed setup commands when present,
@@ -366,6 +370,34 @@ small JSON record:
 Shared timestamps use one short aggregate read-modify-write lock. No network call,
 rendering wait, or package operation occurs while that lock is held. The plugin has no
 SQLite schema, migration, importer, compatibility store, or dual-write path.
+
+## Local device summary
+
+`hermes wisdom status --json` adds `device_summary`, read from the three records above
+without a lock, a write, a sign-in or a network call. The human `status` text is
+unchanged. It is scoped to this profile on this device (`scope`, `sent: false`) and holds
+counts only: no skill names, IDs, sessions, accounts or operation IDs.
+
+- `share_suggestions` and `install_suggestions` split each log into `delivery` (`shown`,
+  of which `shown_uncertain`; `chat_turns_started`, a request for a model turn, whose card
+  is counted under `shown` only if it appears; `not_shown` by reason), the owner's
+  `choices` (`share`/`install`, `dismiss`, `never`, `allow`) and `outcomes` (install only:
+  `installed`, `not_installed` by reason; `null` for shares, whose result lives with the
+  publication). Every record is counted once, so the groups add up to `window.records`.
+- `window` gives the record count, the retention `limit` (200 per suggestion log), the
+  first and last timestamps, and `complete: false` once the log is full and older records
+  may have been dropped. Counts are recorded events, not distinct suggestions or people.
+- `operations` counts the install, update and uninstall journal per kind as `pending`,
+  `succeeded`, `refused` (a terminal Gateway refusal) or `other`, plus `other_kinds`. A
+  `pending` row may be in progress or abandoned; the recovery command is in
+  `pending_operations`. The journal is not pruned (`limit: null`). It includes records of
+  every account that used this profile.
+- `checks` counts Hermes's own steps before a suggestion (`candidate`, `asked`,
+  `not_asked`, `verdict`); unrecognized records go under `other_events`.
+- A record that cannot be parsed is reported as `{"state": "unknown"}` rather than guessed.
+
+Nothing here detects anything remotely. Team-wide adoption, failure or uninstall counts need
+Gateway, Portal or Hermes changes.
 
 ## Surface boundaries
 
