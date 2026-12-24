@@ -155,6 +155,24 @@ class _Review:  # pylint: disable=too-many-instance-attributes
     setup_claimed: bool = False
 
 
+def _cached_team_name(service: Any, owner: dict[str, str]) -> str | None:
+    """Display-only label from the service cache; any doubt shows the generic heading."""
+    read = getattr(service, "cached_team_name", None)
+    if not callable(read):
+        return None
+    try:
+        name = read()
+    except Exception:  # pylint: disable=broad-exception-caught
+        return None
+    if not isinstance(name, str):
+        return None
+    name = name.strip()
+    if (not name or len(name) > 200 or name == owner.get("organization_id")
+            or any(ord(char) < 32 or ord(char) == 127 for char in name)):
+        return None
+    return name
+
+
 class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
     """Map UI gestures to the shared workflow without duplicating its kernels."""
 
@@ -189,12 +207,17 @@ class DesktopWorkflowApi:  # pylint: disable=too-many-public-methods
         with self._lock:
             self._purge(now)
             self._views[view_id] = view
-        return {
+        state = view.owner.get('access_only', 'ready')
+        result = {
             "view_id": view_id,
-            "access": view.owner.get('access_only', 'ready'),
+            "access": state,
             "profile": view.profile[0],
             "expires_at_monotonic": view.expires_at,
         }
+        name = _cached_team_name(service, view.owner) if state == "ready" else None
+        if name is not None:
+            result["team_name"] = name
+        return result
 
     def close_view(self, service: Any, view_id: str) -> dict[str, bool]:
         """Revoke this owner’s page and pending removal reviews."""

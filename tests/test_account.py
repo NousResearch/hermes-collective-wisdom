@@ -72,7 +72,7 @@ def test_team_name_reads_authenticated_portal_organisation_and_fences_identity(
     ))
     assert adapter.team_name() == expected
     assert calls == [("secret-token", "https://portal.example")]
-    assert reader.calls == 3
+    assert reader.calls == 4  # bind, before and after the fetch, and the cache-store recheck
     reader.value = replace(reader.value, account_id="other")
     assert adapter.team_name() is None
     assert len(calls) == 1

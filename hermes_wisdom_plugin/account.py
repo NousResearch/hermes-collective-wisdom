@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import threading
 import time
 from collections.abc import Callable, Mapping
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path
@@ -20,6 +22,13 @@ from .gateway_endpoint import host_config_loader, resolve_gateway_base_url
 _UNAVAILABLE = "Collective Wisdom credentials are unavailable"
 TEAM_DISABLED = "Your team does not have Collective Wisdom enabled."
 _SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+_TEAM_NAME_TTL = 15 * 60.0
+_TEAM_NAME_MISS_TTL = 60.0
+_TEAM_NAME_LIMIT = 32
+
+
+def _start_daemon(work: Callable[[], None]) -> None:
+    threading.Thread(target=work, name="wisdom-team-name", daemon=True).start()
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,7 +50,7 @@ class _HostAccountSnapshot:  # pylint: disable=too-many-instance-attributes
 
 @dataclass(frozen=True, slots=True)
 class _AccountBinding:
-    """Non-secret ownership and destination retained for the adapter lifetime."""
+    """Non-secret ownership, login and service destinations."""
 
     profile_name: str
     profile_home: str
@@ -50,6 +59,55 @@ class _AccountBinding:
     base_url: str
     portal_base_url: str
     session_key: str
+
+
+class _TeamNameCache:
+    """Share display metadata across requests, never adapters or credentials."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[_AccountBinding, tuple[str | None, float]] = {}
+        self._pending: set[_AccountBinding] = set()
+
+    def put(self, key: _AccountBinding, name: str | None, now: float) -> None:
+        """Keep the most recent reads, retrying failed or unnamed reads sooner."""
+        with self._lock:
+            self._entries.pop(key, None)
+            if len(self._entries) >= _TEAM_NAME_LIMIT:
+                del self._entries[next(iter(self._entries))]
+            ttl = _TEAM_NAME_TTL if name else _TEAM_NAME_MISS_TTL
+            self._entries[key] = (name, now + ttl)
+
+    def _fresh(self, key: _AccountBinding, now: float) -> tuple[str | None, float] | None:
+        entry = self._entries.get(key)
+        if entry is not None and entry[1] <= now:
+            del self._entries[key]
+            return None
+        return entry
+
+    def get(self, key: _AccountBinding, now: float) -> str | None:
+        """Return only a fresh name."""
+        with self._lock:
+            entry = self._fresh(key, now)
+            return entry[0] if entry else None
+
+    def reserve(self, key: _AccountBinding, now: float) -> bool:
+        """Admit one background lookup per binding, with a global ceiling."""
+        with self._lock:
+            if (key in self._pending or len(self._pending) >= _TEAM_NAME_LIMIT
+                    or self._fresh(key, now) is not None):
+                return False
+            self._pending.add(key)
+            return True
+
+    def release(self, key: _AccountBinding) -> None:
+        """Release the reservation on completion or failed start."""
+        with self._lock:
+            self._pending.discard(key)
+
+
+# Desktop loads one backend module but creates a fresh adapter per request.
+_TEAM_NAMES = _TeamNameCache()
 
 
 SnapshotReader = Callable[[], _HostAccountSnapshot]
@@ -176,14 +234,70 @@ class HermesAccountAdapter:
             return None
 
     def team_name(self) -> str | None:
-        """Read the authenticated Portal name for this bound destination, never an ID fallback."""
+        """Read the authenticated Portal name for this bound destination, never an ID fallback.
+
+        A verified result (including "no usable name") is remembered for this
+        exact binding so display-only readers can use :meth:`cached_team_name`
+        without a Portal round trip.
+        """
         organisation = self._organisation()
         name = organisation.get("name") if organisation is not None else None
         if (not isinstance(name, str) or not name.strip()
                 or name.strip() == self._binding.organization_id
-                or any(ord(char) < 32 for char in name)):
+                or any(ord(char) < 32 or ord(char) == 127 for char in name)):
+            name = None
+        else:
+            name = name.strip()[:200]
+        key = self._read_key()
+        if key is None:
+            return None  # the login changed or lost read access during the Portal read
+        _TEAM_NAMES.put(key, name, self._clock())
+        return name
+
+    def _read_key(self) -> _AccountBinding | None:
+        """Exact current binding that still holds read scope, or None."""
+        try:
+            snapshot = self._current_bound_snapshot()
+        except Exception:  # pylint: disable=broad-exception-caught
             return None
-        return name.strip()[:200]
+        if DEFAULT_SCOPE not in snapshot.scopes:
+            return None
+        return self._binding
+
+    def cached_team_name(self) -> str | None:
+        """Return a fresh verified name for the current binding without any network read.
+
+        Display only. A switched profile, account, organisation or login, a lost
+        read scope, or an expired entry returns None so callers fall back to a
+        generic label rather than a previous team's name.
+        """
+        key = self._read_key()
+        if key is None:
+            return None
+        return _TEAM_NAMES.get(key, self._clock())
+
+    def refresh_team_name(self, start: Callable[[Callable[[], None]], None] | None = None) -> bool:
+        """Schedule a background Portal read unless one is fresh or running."""
+        key = self._read_key()
+        if key is None or not _TEAM_NAMES.reserve(key, self._clock()):
+            return False
+
+        def work() -> None:
+            try:
+                self.team_name()
+            except Exception:  # pylint: disable=broad-exception-caught
+                pass
+            finally:
+                _TEAM_NAMES.release(key)
+
+        try:
+            # The host selects the request's profile through context-local state.
+            context = copy_context()
+            (start or _start_daemon)(lambda: context.run(work))
+        except Exception:  # pylint: disable=broad-exception-caught
+            _TEAM_NAMES.release(key)
+            return False
+        return True
 
     def organization_slug(self) -> str | None:
         """Read the bound organisation's Portal route slug; None selects the redirect route.

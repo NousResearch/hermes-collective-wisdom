@@ -745,7 +745,13 @@ function CatalogActionFeedback({ entry }) {
   ] })
 }
 
-function Catalog({ client, dialog = false, initialSearch = '', initialSelected = null, lifecycle, routed = null, viewId }) {
+// A Portal team name when the view carries a safe one, never an ID or a guess.
+function teamLibraryTitle(value) {
+  const name = typeof value === 'string' ? value.trim() : ''
+  return name && name.length <= 200 && !/[\u0000-\u001f\u007f]/.test(name) ? `${name} skills` : 'Team library'
+}
+
+function Catalog({ client, dialog = false, heading = 'Team library', initialSearch = '', initialSelected = null, lifecycle, routed = null, viewId }) {
   const queryClient = useQueryClient()
   const [search, setSearch] = useState(initialSearch)
   const [localSelected, setLocalSelected] = useState(initialSelected)
@@ -961,8 +967,13 @@ function Catalog({ client, dialog = false, initialSearch = '', initialSelected =
   }
 
   return jsxs('div', { className: 'space-y-5', children: [
+    !selected && (!dialog || !review) ? jsxs('div', { className: 'space-y-1', children: [
+      jsx(dialog ? 'h3' : 'h2', { className: 'text-sm font-semibold text-(--ui-text-primary)', children: heading }),
+      dialog ? null : jsx('p', { className: 'text-xs leading-5 text-(--ui-text-tertiary)', children: 'Skills your team shares. Open one to see what it does before you install it.' }),
+      catalog.isLoading ? jsx('p', { 'aria-live': 'polite', className: 'text-xs text-(--ui-text-tertiary)', role: 'status', children: 'Loading skills…' }) : null
+    ] }) : null,
     !selected && (!dialog || !review) ? jsx(Input, { 'aria-label': 'Search shared skills', onChange: event => setSearch(event.target.value), placeholder: 'Search shared skills', type: 'search', value: search }) : null,
-    catalogFailure ? jsx(ReadFailure, { error: catalogFailure, title: 'Catalog unavailable', onRetry: () => {
+    catalogFailure ? jsx(ReadFailure, { error: catalogFailure, title: 'Team library unavailable', onRetry: () => {
       if (catalog.error) catalog.refetch()
       if (detail.error) detail.refetch()
       if (versions.error) versions.refetch()
@@ -1113,7 +1124,7 @@ function Installed({ bootstrap, client, lifecycle, viewId }) {
         ] }, item.skill_id)
       }) })
     }) : null,
-    installations.length === 0 ? jsx(EmptyState, { title: 'Nothing installed', description: 'Install a shared skill from Catalog.' }) : null,
+    installations.length === 0 ? jsx(EmptyState, { title: 'Nothing installed', description: 'Install a shared skill from the team library.' }) : null,
     jsx('ul', { className: 'divide-y divide-(--ui-stroke-secondary)', children: installations.map(item => {
       const checked = checks[item.skill_id]
       const updateAvailable = checked?.result?.state === 'update_available'
@@ -1134,7 +1145,7 @@ function Installed({ bootstrap, client, lifecycle, viewId }) {
           jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: removed
             ? `${text(item.status_text || 'Removed from this computer outside Wisdom')} · v${item.version || '?'} was installed`
             : `Installed v${item.version || '?'}${item.modified ? ' · local edits detected · preservation required' : ''}` }),
-          jsx('p', { 'aria-live': 'polite', className: 'text-xs text-(--ui-text-tertiary)', style: { overflowWrap: 'anywhere' }, children: removed ? 'Install it again from Catalog.' : preservationBlocked ? 'Update review unavailable: enable preservation to protect local edits.' : checkStatus }),
+          jsx('p', { 'aria-live': 'polite', className: 'text-xs text-(--ui-text-tertiary)', style: { overflowWrap: 'anywhere' }, children: removed ? 'Install it again from the team library.' : preservationBlocked ? 'Update review unavailable: enable preservation to protect local edits.' : checkStatus }),
           jsx(OperationOutcome, { kind: outcome?.kind === 'uninstall' ? 'Uninstall' : 'Update', result: outcome?.skill_id === item.skill_id ? outcome : null })
         ] }),
         jsxs('div', { className: 'flex items-center justify-end gap-2', style: { flexWrap: 'wrap' }, children: [
@@ -1830,17 +1841,26 @@ function useAccountReturn(waiting, refresh) {
   }, [waiting, refresh])
 }
 
-function AccountAccess({ client, lifecycle, state, onCancel }) {
-  if (state !== 'signed_out') return jsx(EmptyState, { title: state === 'team_disabled'
+// The library (Wisdom page and /wisdom popup) explains each access state; the share card keeps its copy.
+function AccountAccess({ client, library = false, lifecycle, state, onCancel, onRetry }) {
+  if (state !== 'signed_out' && !library) return jsx(EmptyState, { title: state === 'team_disabled'
     ? 'Your team does not have Collective Wisdom enabled.' : 'Collective Wisdom is temporarily unavailable.' })
+  if (state === 'team_disabled') return jsx(EmptyState, { title: 'Your team does not have Collective Wisdom enabled.',
+    description: "You're signed in to Nous, but the team library is not turned on for this account." })
+  if (state !== 'signed_out') return jsxs('div', { className: 'space-y-3', children: [
+    jsx(EmptyState, { title: UNAVAILABLE_MESSAGE, description: "Hermes couldn't check your Nous account just now. This is usually temporary." }),
+    onRetry ? jsx(Button, { onClick: onRetry, type: 'button', variant: 'secondary', children: 'Try again' }) : null
+  ] })
   const connect = () => {
     if (client.active() && lifecycle.mounted() && host.state.connectionId.get() === lifecycle.connectionId &&
         host.state.profile.get() === lifecycle.profile && host.state.gateway.get() === 'open') {
       host.navigate('/settings?tab=providers&pview=accounts')
     }
   }
-  return jsx(Section, { title: 'Sign in to Nous in Accounts, then return here.',
-    description: 'Nothing is shared with your team or installed without your approval.',
+  return jsx(Section, { title: library ? 'Sign in to see your team library' : 'Sign in to Nous in Accounts, then return here.',
+    description: library
+      ? "You're not signed in to Nous on this profile. Connect your Nous account in Settings, then return here. Nothing is shared with your team or installed without your approval."
+      : 'Nothing is shared with your team or installed without your approval.',
     children: jsxs('div', { className: 'flex gap-2', children: [
       onCancel ? jsx(Button, { onClick: onCancel, type: 'button', variant: 'secondary', children: 'Cancel' }) : null,
       jsx(Button, { onClick: connect, type: 'button', children: 'Connect with Nous' })
@@ -1883,12 +1903,15 @@ function WisdomDialogCatalog({ client, request }) {
   }, [current, request.id, tracker])
 
   if (!current) return null
-  if (view.error) return jsx(ReadFailure, { error: view.error, onRetry: () => { if (current) view.refetch() }, title: 'Shared skills unavailable' })
-  if (!view.data) return jsx('p', { className: 'text-sm text-(--ui-text-tertiary)', children: 'Loading Shared skills…' })
-  if (view.data.access && view.data.access !== 'ready') return jsx(AccountAccess, { client: boundClient, lifecycle, state: view.data.access })
+  if (view.error) return jsx(ReadFailure, { error: view.error, onRetry: () => { if (current) view.refetch() }, title: 'Team library unavailable' })
+  if (!view.data) return jsx('p', { 'aria-live': 'polite', className: 'text-sm text-(--ui-text-tertiary)', role: 'status', children: 'Loading your team library…' })
+  if (view.data.access && view.data.access !== 'ready') {
+    return jsx(AccountAccess, { client: boundClient, library: true, lifecycle, onRetry: () => { if (current) view.refetch() }, state: view.data.access })
+  }
   return jsx(Catalog, {
     client: boundClient,
     dialog: true,
+    heading: teamLibraryTitle(view.data.team_name),
     initialSearch: request.query,
     initialSelected: request.skillId,
     lifecycle,
@@ -1912,13 +1935,14 @@ function WisdomDialogHost({ client }) {
   return jsx(Dialog, {
     open: true,
     onOpenChange: open => { if (!open) slashDialog.close(request.id) },
-    children: jsxs(DialogContent, { className: 'max-w-[48rem] text-(--ui-text-primary)', children: [
+    // Plugin-owned inset: about 100px on each side of wide windows, 1rem on narrow ones.
+    children: jsxs(DialogContent, { className: 'text-(--ui-text-primary)', style: { maxWidth: '48rem', minWidth: 'min(28rem, calc(100vw - 2rem))', width: 'calc(100vw - 200px)' }, children: [
       jsxs(DialogHeader, { children: [
-        jsx(DialogTitle, { children: 'Shared skills' }),
-        jsx(DialogDescription, { className: 'text-(--ui-text-tertiary)', children: 'Browse shared skills and check what Install or Update will do. Declared setup commands run with Install; other setup may need your attention.' })
+        jsx(DialogTitle, { children: 'Collective Wisdom' }),
+        jsx(DialogDescription, { className: 'text-(--ui-text-tertiary)', children: 'View the skills your team shares and install the ones that help you.' })
       ] }),
       jsx('div', { className: 'max-h-[min(70vh,44rem)] overflow-y-auto border-t border-(--ui-stroke-secondary) pt-4', children: request.error
-        ? jsx(EmptyState, { title: 'Shared skills unavailable', description: request.error })
+        ? jsx(EmptyState, { title: 'Team library unavailable', description: request.error })
         : jsx(WisdomDialogCatalog, { client, request }) })
     ] })
   })
@@ -1972,9 +1996,9 @@ function WisdomPage({ client }) {
       } : () => setManualGeneration(value => value + 1), type: 'button', variant: 'secondary', children: isUnavailable(error) ? 'Retry' : 'Reload with a fresh review' })
     ] })
   } else if (!bootstrap.data || !view.data) {
-    content = jsx('p', { className: 'p-5 text-sm text-(--ui-text-tertiary)', children: 'Loading owner-bound Wisdom data…' })
+    content = jsx('p', { 'aria-live': 'polite', className: 'p-5 text-sm text-(--ui-text-tertiary)', role: 'status', children: 'Loading Collective Wisdom…' })
   } else if (bootstrap.data.status?.configured !== true) {
-    content = jsx(AccountAccess, { client, lifecycle, state: bootstrap.data.status?.state })
+    content = jsx(AccountAccess, { client, library: true, lifecycle, onRetry: () => setManualGeneration(value => value + 1), state: bootstrap.data.status?.state })
   } else if (tab === 'installed' && bootstrap.data.inventory_unavailable) {
     content = jsx(EmptyState, { title: 'Installation status unavailable' })
   } else if (tab === 'installed') {
@@ -1984,7 +2008,7 @@ function WisdomPage({ client }) {
   } else if (tab === 'contribute') {
     content = jsx(Contributions, { client, lifecycle, viewId: view.data.view_id, shareSuggestions: surfaces.share_suggestions === true })
   } else {
-    content = jsx(Catalog, { client, lifecycle, routed, viewId: view.data.view_id })
+    content = jsx(Catalog, { client, heading: teamLibraryTitle(view.data.team_name), lifecycle, routed, viewId: view.data.view_id })
   }
 
   if (available && !bootstrap.error && !view.error && view.data && bootstrap.data?.status?.configured === true && ['installed', 'contribute'].includes(tab)) {
@@ -2000,7 +2024,7 @@ function WisdomPage({ client }) {
     ] })
   }
 
-  const tabs = [['catalog', 'Catalog'], ['installed', 'Installed'], ['contribute', 'Contribute']]
+  const tabs = [['catalog', 'Team library'], ['installed', 'Installed'], ['contribute', 'Contribute']]
   return jsxs('div', { className: 'flex h-full min-h-0 flex-col', children: [
     jsxs('header', { className: 'shrink-0 space-y-3 border-b border-(--ui-stroke-secondary) px-5 py-4', children: [
       jsxs('div', { className: 'flex flex-wrap items-center justify-between gap-2', children: [

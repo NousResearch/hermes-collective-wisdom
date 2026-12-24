@@ -314,7 +314,7 @@ shows the skill's new state.
 |---|---|
 | Terminal | Every `hermes wisdom` command. |
 | Hermes CLI chat and TUI | Reads (`browse`, `show`, `versions`, `status`, `help`), `top` and `share-suggest` answer in place. Commands that change something reply with the terminal command to run. |
-| Hermes Desktop | A Collective Wisdom page with **Catalog**, **Installed** and **Contribute** tabs. In chat, `/wisdom browse` and `/wisdom show` open the catalog in a dialog with Install, and suggestion cards walk the share review in place. On hosts with the plugin Skills API, **Team skills** also appears in Capabilities → Skills. |
+| Hermes Desktop | A Collective Wisdom page with **Team library**, **Installed** and **Contribute** tabs; the library heading shows your team's Portal name once Hermes has read it. In chat, `/wisdom browse` and `/wisdom show` open the team library in a dialog with Install, and suggestion cards walk the share review in place. On hosts with the plugin Skills API, **Team skills** also appears in Capabilities → Skills. |
 | Telegram private chat, Slack DM | Review and confirmation cards for share, install, update and uninstall, catalog cards, `top` and `share-suggest`. Every card is bound to the person who started it. |
 | Group chats and channels | Private actions are refused with a pointer to a private chat. No skill names or files are shown. |
 | Other platforms | Use the terminal. |
