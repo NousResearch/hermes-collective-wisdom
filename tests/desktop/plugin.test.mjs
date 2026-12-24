@@ -811,6 +811,140 @@ test('catalog page scopes a pending install outcome to the selected skill', asyn
   assert.match(mounted.container.textContent, /pending-one/)
 })
 
+test('catalog details preview shows exact inert SKILL.md and files only on request', async t => {
+  const skillMd = '# One\n<script>window.previewRan = true</script>\n<img src=x onerror="window.previewRan = true">\n[link](javascript:alert(1))'
+  const files = [{ path: 'SKILL.md', size: skillMd.length, change: 'add' }, { path: 'references/notes.md', size: 12, change: 'add' }]
+  const loaded = await loadPlugin((path, options, owner) => {
+    if (path.startsWith('/catalog/skill-1/preview')) {
+      return { skill_id: 'skill-1', version: 2, skill_md: skillMd, preview_complete: true, files, content_hash: hash('a') }
+    }
+    return baseHandler(path, options, owner)
+  })
+  const mounted = await renderPage(loaded)
+  t.after(() => mounted.cleanup())
+  await click(button(mounted, 'View'))
+  const previewCalls = () => loaded.calls.rest.filter(([path]) => path.includes('/preview'))
+  assert.equal(previewCalls().length, 0, 'opening details must not download package bytes')
+  await click(button(mounted, 'Preview files'))
+  assert.deepEqual(previewCalls().map(([path]) => path), ['/catalog/skill-1/preview?version=2'])
+  const pre = mounted.container.querySelector('[data-testid="skill-preview-skill-md"]')
+  assert.equal(pre.tagName, 'PRE')
+  assert.equal(pre.textContent, skillMd)
+  assert.equal(pre.children.length, 0, 'SKILL.md is text, never markup')
+  assert.match(pre.className, /overflow-auto/)
+  const section = mounted.container.querySelector('section[aria-label="Skill file preview"]')
+  assert.equal(section.querySelector('script, img, a'), null)
+  assert.equal(window.previewRan, undefined)
+  const list = mounted.container.querySelector('[data-testid="skill-preview-files"]')
+  assert.match(list.className, /overflow-auto/)
+  assert.deepEqual([...list.querySelectorAll('li')].map(item => item.textContent), [`SKILL.md${skillMd.length} bytes`, 'references/notes.md12 bytes'])
+  assert.equal(loaded.calls.rest.some(([path]) => path.includes('/install/') || path.includes('/update/')), false)
+  assert.doesNotMatch(section.textContent, /\u2014/)
+  await click(button(mounted, 'Back'))
+  await click(button(mounted, 'View'))
+  assert.equal(mounted.container.querySelector('[data-testid="skill-preview-skill-md"]'), null, 'a new details view starts closed')
+  assert.ok(button(mounted, 'Preview files'))
+})
+
+for (const timing of ['before', 'after']) test(`catalog details preview discards v2 arriving ${timing} delayed v3 detail`, async t => {
+  const detail = Promise.withResolvers()
+  const old = Promise.withResolvers()
+  const loaded = await loadPlugin((path, options, owner) => {
+    if (path === '/catalog/skill-1') return detail.promise
+    if (path === '/catalog/skill-1/preview?version=2') return old.promise
+    if (path === '/catalog/skill-1/preview?version=3') return { skill_id: 'skill-1', version: 3, skill_md: 'New body', preview_complete: true }
+    return baseHandler(path, options, owner)
+  })
+  const mounted = await renderPage(loaded)
+  t.after(() => mounted.cleanup())
+  const reads = () => loaded.calls.rest.map(([path]) => path).filter(path => path.includes('/preview'))
+  const oldAnswer = { skill_id: 'skill-1', version: 2, skill_md: 'Old body', preview_complete: true, files: [{ path: 'old.txt', size: 5 }] }
+  await click(button(mounted, 'View'))
+  await click(button(mounted, 'Preview files'))
+  if (timing === 'before') {
+    old.resolve(oldAnswer)
+    await settle()
+    assert.match(mounted.container.textContent, /Files in v2Old bodyold.txt/)
+  }
+  detail.resolve({ skill: { id: 'skill-1', latest_version: 3 } })
+  await settle()
+  assert.match(mounted.container.textContent, /Files in v3/)
+  assert.doesNotMatch(mounted.container.textContent, /Old body|old.txt|Loading files/)
+  assert.deepEqual(reads(), ['/catalog/skill-1/preview?version=2'])
+  await click(button(mounted, 'Preview files'))
+  old.resolve(oldAnswer)
+  await settle()
+  assert.deepEqual(reads(), ['/catalog/skill-1/preview?version=2', '/catalog/skill-1/preview?version=3'])
+  assert.match(mounted.container.textContent, /Files in v3New body/)
+  assert.doesNotMatch(mounted.container.textContent, /Old body|old.txt/)
+})
+
+test('catalog details preview requests the nested published version instead of the listing', async t => {
+  const loaded = await loadPlugin((path, options, owner) => {
+    if (path === '/catalog/skill-1') return {
+      skill: { id: 'skill-1', slug: 'one', latest_version: 2 },
+      latest_version_detail: { version: { version: 3, state: 'published' } }
+    }
+    if (path.includes('/preview')) return { skill_id: 'skill-1', version: 3, skill_md: 'Third version', preview_complete: true }
+    if (path === '/install/review') return installReview({ version: 3, setup_commands: ['printf safe'] })
+    return baseHandler(path, options, owner)
+  })
+  const mounted = await renderPage(loaded)
+  t.after(() => mounted.cleanup())
+  await click(button(mounted, 'View'))
+  await click(button(mounted, 'Preview files'))
+  assert.deepEqual(loaded.calls.rest.map(([path]) => path).filter(path => path.includes('/preview')), ['/catalog/skill-1/preview?version=3'])
+  assert.match(mounted.container.textContent, /Files in v3Third version/)
+  assert.equal(loaded.calls.rest.some(([path]) => path.startsWith('/install/')), false)
+  await click(button(mounted, 'Install'))
+  assert.equal(loaded.calls.rest.find(([path]) => path === '/install/review')[1].body.reference, 'skill-1@v3')
+})
+
+for (const version of [undefined, null, true, '3', 0, 1.5, Number.MAX_SAFE_INTEGER + 1]) test(`catalog details preview disables stale listing for invalid version ${version}`, async t => {
+  const detail = Promise.withResolvers()
+  const loaded = await loadPlugin((path, options, owner) => {
+    if (path === '/catalog/skill-1') return detail.promise
+    if (path.includes('/preview')) return { skill_id: 'skill-1', version: 2, skill_md: 'Old body', preview_complete: true }
+    return baseHandler(path, options, owner)
+  })
+  const mounted = await renderPage(loaded)
+  t.after(() => mounted.cleanup())
+  await click(button(mounted, 'View'))
+  await click(button(mounted, 'Preview files'))
+  assert.match(mounted.container.textContent, /Old body/)
+  const skill = { id: 'skill-1', slug: 'one' }
+  detail.resolve(version === undefined ? { skill } : {
+    skill: { ...skill, latest_version: 2 }, latest_version_detail: { version: { version } }
+  })
+  await settle()
+  assert.doesNotMatch(mounted.container.textContent, /Old body|Files in v/)
+  assert.match(mounted.container.textContent, /published version is unavailable/)
+  assert.equal(button(mounted, 'Preview files').disabled, true)
+  assert.equal(loaded.calls.rest.filter(([path]) => path.includes('/preview')).length, 1)
+})
+
+for (const variant of ['mismatched', 'unavailable', 'incomplete']) test(`catalog details preview handles a ${variant} answer without showing content`, async t => {
+  const answers = {
+    mismatched: { skill_id: 'skill-1', version: 1, skill_md: 'old version text', preview_complete: true, files: [{ path: 'SKILL.md', size: 16 }] },
+    unavailable: { skill_id: 'skill-1', version: 2, skill_md: '', preview_complete: false, files: [], unavailable: 'File preview needs install access on this device. Install the skill to review its files.' },
+    incomplete: { skill_id: 'skill-1', version: 2, skill_md: '', preview_complete: false, files: [{ path: 'SKILL.md', size: 300000 }] }
+  }
+  const loaded = await loadPlugin((path, options, owner) => {
+    if (path.startsWith('/catalog/skill-1/preview')) return answers[variant]
+    return baseHandler(path, options, owner)
+  })
+  const mounted = await renderPage(loaded)
+  t.after(() => mounted.cleanup())
+  await click(button(mounted, 'View'))
+  await click(button(mounted, 'Preview files'))
+  assert.equal(mounted.container.querySelector('[data-testid="skill-preview-skill-md"]'), null)
+  assert.doesNotMatch(mounted.container.textContent, /old version text/)
+  const expected = { mismatched: /no longer matches this skill version/, unavailable: /needs install access/, incomplete: /too large to preview/ }[variant]
+  assert.match(mounted.container.textContent, expected)
+  assert.doesNotMatch(mounted.container.textContent, /Install (the skill )?to review/i)
+  assert.ok(button(mounted, 'Install'), 'the preview never replaces the normal install review')
+})
+
 for (const failingRead of ['detail', 'versions']) test(`catalog page keeps Back and Retry after a ${failingRead} read failure`, async t => {
   let failed = true
   const loaded = await loadPlugin((path, options, owner) => {

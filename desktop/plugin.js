@@ -979,6 +979,55 @@ function teamLibraryTitle(value) {
   return name && name.length <= 200 && !/[\u0000-\u001f\u007f]/.test(name) ? `${name} skills` : 'Team library'
 }
 
+// Discovery returns latest_version_detail beside skill. Never fill gaps in a resolved
+// detail from the older listing, or coerce malformed metadata to a version number.
+function publishedVersion(detail, listing) {
+  const source = detail === undefined ? listing : detail
+  if (!isObject(source)) return null
+  const skill = source.skill || source
+  const meta = source.latest_version_detail?.version
+  const version = 'latest_version_detail' in source || 'versions' in source
+    ? meta?.version : skill.latest_version ?? skill.version
+  if (meta?.state !== undefined && meta.state !== 'published') return null
+  return Number.isSafeInteger(version) && version > 0 ? version : null
+}
+
+// Keyed by scope, skill and version so even an in-flight preview closes on change.
+function SkillPreview({ client, scope, skillId, version }) {
+  const [open, setOpen] = useState(false)
+  const query = useQuery(queryOptions(['preview', scope, skillId, version], async () => {
+    const result = await client.rest(`/catalog/${encodeURIComponent(skillId)}/preview?version=${version}`)
+    if (!isObject(result) || result.skill_id !== skillId || result.version !== version) {
+      throw new Error('The preview no longer matches this skill version. Try again.')
+    }
+    return result
+  }, open && version !== null))
+  // Disabled queries can still have cached data.
+  const preview = open && version !== null ? query : null
+  const data = preview?.error ? null : preview?.data
+  const files = !data?.unavailable && Array.isArray(data?.files) ? data.files : []
+  return jsxs('section', { 'aria-label': 'Skill file preview', className: 'space-y-2', children: [
+    version === null
+      ? jsx('p', { className: 'text-xs text-(--ui-text-secondary)', children: 'The latest published version is unavailable.' })
+      : jsx('h3', { className: 'text-xs font-semibold', children: `Files in v${version}` }),
+    !preview ? jsx(Button, { disabled: version === null, onClick: () => setOpen(true), size: 'sm', type: 'button', variant: 'secondary', children: 'Preview files' }) : null,
+    preview?.isLoading ? jsx('p', { className: 'text-xs text-(--ui-text-tertiary)', children: 'Loading files...' }) : null,
+    preview?.error ? jsx(ReadFailure, { error: preview.error, title: 'Preview unavailable', onRetry: () => preview.refetch() }) : null,
+    data?.unavailable ? jsx('p', { className: 'text-xs text-(--ui-text-secondary)', children: 'File preview needs install access and a registered device.' }) : null,
+    data && !data.unavailable && data.preview_complete === true
+      ? jsx('pre', { 'data-testid': 'skill-preview-skill-md', className: 'max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-[4px] border border-(--ui-stroke-secondary) p-2 text-xs', children: text(data.skill_md) })
+      : null,
+    data && !data.unavailable && data.preview_complete !== true
+      ? jsx('p', { className: 'text-xs text-(--ui-text-secondary)', children: 'SKILL.md is too large to preview here. The limit is 256 KiB.' })
+      : null,
+    files.length ? jsx('ul', { 'data-testid': 'skill-preview-files', className: 'max-h-48 overflow-auto space-y-1 text-xs', children: files.map((file, index) =>
+      jsxs('li', { className: 'flex justify-between gap-2', children: [
+        jsx('span', { className: 'break-all font-mono', children: text(file?.path) }),
+        jsx('span', { className: 'text-(--ui-text-tertiary)', children: Number.isInteger(file?.size) ? `${file.size} bytes` : '' })
+      ] }, `${text(file?.path)}-${index}`)) }) : null
+  ] })
+}
+
 function Catalog({ client, dialog = false, heading = 'Team library', initialSearch = '', initialSelected = null, lifecycle, routed = null, viewId }) {
   const queryClient = useQueryClient()
   const [search, setSearch] = useState(initialSearch)
@@ -1178,6 +1227,7 @@ function Catalog({ client, dialog = false, heading = 'Team library', initialSear
   const shown = author ? skills.filter(item => authorKey(item) === author.key) : skills
   const chosen = skills.find(item => item.id === selected)
   const detailedSkill = detail.data?.skill || detail.data
+  const version = publishedVersion(detail.data, chosen)
   const detailScope = text(detail.data?.people_scope)
   const detailAsk = peopleRequest(selected && isObject(detailedSkill) && !people.asked.has(text(detailedSkill.created_by_user_id))
     ? [{ ...detailedSkill, latest_version: detail.data?.people_version }] : [])
@@ -1185,6 +1235,7 @@ function Catalog({ client, dialog = false, heading = 'Team library', initialSear
   const detailNames = new Map([...(!detailScope || detailScope === listScope ? people.names : []), ...boundNames(detailPeople.data, detailScope, detailAsk)])
   const detailItem = selected ? withNames([{
     ...(chosen || {}), ...(isObject(detailedSkill) ? detailedSkill : {}),
+    ...(version !== null ? { latest_version: version } : {}),
     installation_status: detail.data?.installation_status || detailedSkill?.installation_status || chosen?.installation_status
   }], detailNames)[0] : null
   const detailAction = catalogAction(detailItem)
@@ -1270,7 +1321,8 @@ function Catalog({ client, dialog = false, heading = 'Team library', initialSear
       }, `${item.version}-${item.state}`)) }),
       jsxs('div', { className: 'flex justify-between gap-2', children: [
         detailAction ? jsx(Button, { disabled: actionBusy, loading: prepare.isPending, onClick: () => prepare.mutate({ item: detailItem, action: detailAction }), size: 'sm', type: 'button', children: detailAction === 'update' ? 'Update' : 'Install' }) : null
-      ] })
+      ] }),
+      jsx(SkillPreview, { client, scope: lifecycle.key, skillId: selected, version }, JSON.stringify([lifecycle.key, selected, version]))
     ] }) : null,
     review ? jsxs('div', { 'aria-label': `${review.operation === 'update' ? 'Update' : 'Install'} review for ${label(review)}`, className: 'space-y-5 outline-none', ref: reviewRef, role: 'region', tabIndex: -1, children: [
       jsx(ReviewAcknowledgements, { busy: reReview.isPending, kind: review.operation, onChange: setAcknowledgements, onReview: () => reReview.mutate(review), review, value: acknowledgements }),

@@ -14,9 +14,9 @@ import time
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Annotated, Any, Callable
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from .auto_suggest import SuggestionStore, suggestion_store
 from .auto_suggest_card import desktop_answer, desktop_card, recovery_card
@@ -939,6 +939,25 @@ def _catalog_people(service, refs, scope):
     return service.catalog_names(parse_references(refs), scope=scope)
 
 
+def _preview_number(value: str) -> int:
+    # Validate the query spelling before Pydantic can coerce e.g. "1.0" to 1.
+    if not (isinstance(value, str) and 1 <= len(value) <= 16 and value.isascii()
+            and value.isdecimal() and not value.startswith("0")):
+        raise ValueError("invalid version")
+    return int(value)
+
+
+PreviewVersion = Annotated[int, Field(ge=1, le=9007199254740991), BeforeValidator(_preview_number)]
+
+
+def _add_preview_route(router, invoke):
+    @router.get("/catalog/{skill_id}/preview")
+    def catalog_preview(skill_id: str, version: PreviewVersion):
+        # Read-only exact files for one published version; no install receipt or record.
+        from .skill_catalog import desktop_preview  # pylint: disable=import-outside-toplevel
+        return invoke(lambda service: desktop_preview(service, skill_id, version))
+
+
 def _add_catalog_read_routes(router, api, invoke):
     from fastapi import Query  # pylint: disable=import-outside-toplevel
 
@@ -989,6 +1008,7 @@ def _add_catalog_read_routes(router, api, invoke):
         methods=["GET"],
         name="catalog_versions",
     )
+    _add_preview_route(router, invoke)
     router.add_api_route(
         "/installed",
         lambda: invoke(
