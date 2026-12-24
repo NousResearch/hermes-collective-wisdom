@@ -1376,7 +1376,7 @@ test('publication inspects full bytes, renders checks/hashes/author copy, and re
   assert.match(mounted.container.textContent, /Gateway security scan/)
   assert.match(mounted.container.textContent, /Gateway: advisory/)
   assert.match(mounted.container.textContent, /Review Gateway finding/)
-  assert.match(mounted.container.textContent, /Assessment: unavailable/)
+  assert.doesNotMatch(mounted.container.textContent, /Assessment: unavailable/)
   assert.match(mounted.container.textContent, /Moderated: confirmation submits for team moderation/)
   assert.equal(mounted.container.querySelector('a[download="logo.bin"]').getAttribute('href'), 'data:application/octet-stream;base64,AAH/')
   assert.equal(button(mounted, 'Share this exact reviewed package').disabled, false)
@@ -1433,7 +1433,8 @@ for (const linked of [true, false]) {
     assert.equal(button(mounted, 'Share this exact reviewed package').disabled, false)
     await click(button(mounted, 'Share this exact reviewed package'))
     if (linked) {
-      assert.equal(loaded.calls.notify.at(-1)?.message, '✅ local-skill shared')
+      assert.equal(loaded.calls.notify.length, 0)
+      assert.match(mounted.container.textContent, /Thank you for contributing to your team's collective wisdom\./)
       assert.doesNotMatch(mounted.container.textContent, /Publication requires attention/)
     } else {
       assert.equal(loaded.calls.notify.length, 0)
@@ -2051,7 +2052,8 @@ globalThis.__wisdomHarness = { React, QueryClient, QueryClientProvider, createRo
 await import('./share-card.cases.mjs')
 await import('./install-card.cases.mjs')
 // Library navigation and install feedback share the page and dialog renderers.
-Object.assign(globalThis.__wisdomHarness, { bootstrap, button, hash, installReview, renderComposerContribution, renderPage, submitComposer })
+Object.assign(globalThis.__wisdomHarness, { bootstrap, button, enter, hash, installReview, renderComposerContribution, renderPage, submitComposer, updateReview })
 await import('./browse-history.cases.mjs')
 await import('./install-feedback.cases.mjs')
 await import('./library-access.cases.mjs')
+await import('./review-copy.cases.mjs')

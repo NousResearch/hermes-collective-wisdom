@@ -22,7 +22,7 @@ from .native_review import (
     _refused_preparation, _safe, _suggest_prepared_view,
 )
 from .package import SkillRefusal
-from .publication_copy import publication_copy
+from .publication_copy import publication_copy, shared_confirmed
 from .top_skills import clean_text
 
 OPERATION = "auto_suggest"
@@ -350,10 +350,12 @@ def _confirmed_card(row: dict[str, Any], publication: dict[str, Any] | None) -> 
                 "operation_id": str(publication.get("operation_id") or ""),
                 **_view_json(NativeView("Hermes Collective Wisdom", name))}
     if isinstance(publication, dict):
+        # Older Desktop clients still need the ordinary Shared item on reload.
+        thanks = {"thanks": True} if shared_confirmed(publication) else {}
         title, detail = publication_copy(publication)
         if title == "Published":
             title = "Shared"
-        return {"state": "settled", "portal_url": publication.get("portal_url"),
+        return {"state": "settled", "portal_url": publication.get("portal_url"), **thanks,
                 **_view_json(NativeView(
                     "Hermes Collective Wisdom", name, [NativeItem(title, detail)]))}
     # The Desktop plugin walks the draft's share review inside this card.

@@ -315,7 +315,8 @@ def test_cancel_on_the_in_card_review_keeps_the_draft_once(tmp_path):
 
 
 @pytest.mark.parametrize(("publication", "title", "detail"), [
-    ({"state": "done", "publication_state": "published"}, "Shared", "Available to your team."),
+    ({"state": "done", "publication_state": "published",
+      "managed_enrollment": {"state": "not_linked"}}, "Shared", "Available to your team."),
     ({"state": "done", "publication_state": "pending_moderation"}, "Waiting for team review",
      "Submitted for review; not available to your team yet. Check publication status for "
      "the decision."),

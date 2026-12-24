@@ -202,6 +202,45 @@ function CheckSummary({ check, title, authority = 'Check', compact = false }) {
   ] })
 }
 
+// The professionalism review is optional. An unavailable or missing one is a placeholder, not a
+// finding, so reviews leave it out; validation still requires the check where it is required.
+// Mirrors professionalism.is_placeholder: any decision, finding or reported row stays visible.
+function professionalismShown(check) {
+  if (!isObject(check)) return false
+  if ((check.upload_allowed ?? check.allowed ?? check.passed ?? null) !== null) return true
+  if (Array.isArray(check.findings) && check.findings.length) return true
+  const rows = Array.isArray(check.checks) ? check.checks : []
+  if (rows.some(row => !isObject(row) || !['', 'unavailable'].includes(text(row.status)) || row.finding_count ||
+    (Array.isArray(row.details) && row.details.length) || (Array.isArray(row.findings) && row.findings.length))) return true
+  const status = text(check.status || check.state || check.verdict)
+  return Boolean(status) && status !== 'unavailable'
+}
+
+// Publisher-supplied copy from the verified package: shown as inert, bounded text, never as a check.
+const PUBLISHER_COPY_LIMIT = 320
+function publisherCopy(...values) {
+  const value = values.find(item => typeof item === 'string' && item.trim())
+  if (!value) return null
+  const trimmed = value.trim()
+  return trimmed.length > PUBLISHER_COPY_LIMIT ? `${trimmed.slice(0, PUBLISHER_COPY_LIMIT)}…` : trimmed
+}
+
+function PublisherCopy({ review }) {
+  const facts = isObject(review?.verified_facts) ? review.verified_facts : {}
+  const does = publisherCopy(review?.editorial_description, review?.author_description)
+  const helps = publisherCopy(review?.coworker_benefit, facts.coworker_benefit, review?.version_explanation)
+  if (!does && !helps) return null
+  return jsxs('section', { 'data-testid': 'wisdom-publisher-copy', className: 'space-y-1 rounded-[4px] border border-(--ui-stroke-secondary) p-3', children: [
+    jsx('h4', { className: 'text-xs font-semibold', children: 'From the publisher (not a safety check)' }),
+    jsx(KeyValue, { name: 'What it does', value: does }),
+    jsx(KeyValue, { name: 'Why it may help', value: helps })
+  ] })
+}
+
+function ProfessionalismSummary({ check, title, authority, compact = false }) {
+  return professionalismShown(check) ? jsx(CheckSummary, { title, check, authority, compact }) : null
+}
+
 function Compatibility({ value }) {
   if (!isObject(value)) {
     return jsx(CheckSummary, { title: 'Compatibility', check: null, authority: 'Local evaluation' })
@@ -371,8 +410,28 @@ async function sharingReview(client, viewId, draft, { warningAccepted = false, s
 // the service did not report a clean published or submitted result.
 function sharedMessage(result, name) {
   if (name === 'Name unavailable' || result?.state !== 'done' || !['published', 'pending_moderation'].includes(result?.publication_state) ||
-    result?.managed_enrollment?.state === 'not_linked') return null
+    result?.managed_enrollment?.state === 'not_linked' || text(result?.phase).endsWith('_unknown')) return null
   return result.publication_state === 'published' ? `✅ ${name} shared` : `${name} submitted for team review`
+}
+
+// Only a clean, confirmed publication earns the thank-you; waiting, unlinked and uncertain
+// outcomes keep their own copy.
+function shareConfirmed(result, name) {
+  return Boolean(sharedMessage(result, name)) && result.publication_state === 'published'
+}
+
+const THANKS_LEAD = "Thank you for contributing to your team's "
+
+// One short thank-you. The words collective wisdom link to a trusted in-app destination when the
+// surface has one; otherwise they stay plain text.
+function SharedThanks({ onOpen }) {
+  return jsxs('p', { 'aria-live': 'polite', 'data-testid': 'wisdom-shared-thanks', className: 'text-sm text-(--ui-text-primary)', children: [
+    THANKS_LEAD,
+    typeof onOpen === 'function'
+      ? jsx('a', { href: WISDOM_ROUTE, className: 'text-(--ui-accent)', onClick: event => { event.preventDefault(); onOpen() }, children: 'collective wisdom' })
+      : 'collective wisdom',
+    '.'
+  ] })
 }
 
 function reviewProblems(review, kind, acknowledgements = {}, preview = false) {
@@ -482,6 +541,7 @@ function ReviewPanel({ acknowledgements, busy, cancelLabel, kind, onCancel, onCo
     jsx(KeyValue, { name: 'version', value: review?.version }),
     jsx(KeyValue, { name: 'from version', value: review?.from_version ?? (kind === 'update' && review?.local_baseline === 'unknown' ? 'Local copy (published version unknown)' : undefined) }),
     jsx(KeyValue, { name: 'files', value: Array.isArray(review?.files) ? review.files.length : null }),
+    kind === 'install' || kind === 'update' ? jsx(PublisherCopy, { review }) : null,
     isPublication ? jsx(KeyValue, { name: 'author copy', value: review?.drafted_description || review?.description || review?.author_description }) : null,
     isPublication ? jsx(KeyValue, { name: 'copy source', value: review?.copy_provenance_line }) : null,
     isPublication ? jsx(KeyValue, { name: 'Gateway outcome', value: review?.publication_mode === 'moderated' ? 'Moderated: confirmation submits for team moderation' : review?.publication_mode === 'open' ? 'Open: confirmation may publish directly' : review?.publication_mode === 'managed' ? 'Managed: confirmation follows organization-managed Gateway handling' : 'Unavailable' }) : null,
@@ -504,10 +564,10 @@ function ReviewPanel({ acknowledgements, busy, cancelLabel, kind, onCancel, onCo
     kind === 'install' || kind === 'update' ? jsx(Compatibility, { value: review?.compatibility }) : null,
     kind === 'install' || kind === 'update' ? jsx(CheckSummary, { title: 'Local scanner', check: review?.local_scan, authority: 'Local scan', compact: kind === 'install' }) : null,
     kind === 'install' || kind === 'update' ? jsx(CheckSummary, { title: 'Server security', check: review?.server_checks?.security_check || review?.server_checks?.scan, authority: 'Server', compact: kind === 'install' }) : null,
-    kind === 'install' || kind === 'update' ? jsx(CheckSummary, { title: 'Server professionalism', check: review?.server_checks?.professionalism_check, authority: 'Server', compact: kind === 'install' }) : null,
+    kind === 'install' || kind === 'update' ? jsx(ProfessionalismSummary, { title: 'Server professionalism', check: review?.server_checks?.professionalism_check, authority: 'Server', compact: kind === 'install' }) : null,
     isPublication ? jsx(CheckSummary, { title: 'Local package scanner', check: review?.local_scan, authority: 'Local scan' }) : null,
     isPublication ? jsx(CheckSummary, { title: 'Local security and upload gate', check: review?.security_check, authority: 'Local security' }) : null,
-    isPublication ? jsx(CheckSummary, { title: 'Professionalism review', check: review?.professionalism_check, authority: 'Assessment' }) : null,
+    isPublication ? jsx(ProfessionalismSummary, { title: 'Professionalism review', check: review?.professionalism_check, authority: 'Assessment' }) : null,
     isPublication && isObject(review?.server_checks) ? jsx(CheckSummary, { title: 'Gateway security scan', check: review.server_checks.security_check || review.server_checks.scan, authority: 'Gateway' }) : null,
     kind === 'update' ? jsxs('section', { className: 'space-y-2', children: [
       jsx('h4', { className: 'text-xs font-semibold', children: 'Local changes' }),
@@ -1217,7 +1277,7 @@ function Settings({ bootstrap, client, lifecycle, viewId }) {
   ] })
 }
 
-function Contributions({ client, lifecycle, viewId, shareSuggestions = false }) {
+function Contributions({ client, lifecycle, viewId, shareSuggestions = false, onOpenCatalog }) {
   const queryClient = useQueryClient()
   const [skillName, setSkillName] = useState('')
   const [draft, setDraft] = useState(null)
@@ -1230,6 +1290,7 @@ function Contributions({ client, lifecycle, viewId, shareSuggestions = false }) 
   const [keptDraft, setKeptDraft] = useState(null)
   const [review, setReview] = useState(null)
   const [outcome, setOutcome] = useState(null)
+  const [thanked, setThanked] = useState(false)
   // Sharing suggestions ship only in a release whose backend exposes them.
   const candidates = useQuery(queryOptions(
     ['candidates', lifecycle.key],
@@ -1249,6 +1310,7 @@ function Contributions({ client, lifecycle, viewId, shareSuggestions = false }) 
     setKeptDraft(null)
     setReview(null)
     setOutcome(null)
+    setThanked(false)
   }
   // A chat card's Confirm share prepared this draft: open it like Resume.
   useShareHandoff(lifecycle, () => {
@@ -1311,7 +1373,7 @@ function Contributions({ client, lifecycle, viewId, shareSuggestions = false }) 
   const publicationReview = useCurrentMutation(client, lifecycle, async () => {
     if (dirty) throw new Error('Save and re-review or discard unsaved edits before continuing.')
     return sharingReview(client, viewId, draft, { warningAccepted })
-  }, value => { setOutcome(null); setReview(value) }, 'Could not prepare the publication review')
+  }, value => { setOutcome(null); setThanked(false); setReview(value) }, 'Could not prepare the publication review')
   const publish = useCurrentMutation(client, lifecycle, async current => ({
     result: await client.rest('/publication/confirm', {
       method: 'POST', body: requestBody(viewId, { receipt: current.receipt })
@@ -1321,7 +1383,9 @@ function Contributions({ client, lifecycle, viewId, shareSuggestions = false }) 
     setReview(null)
     const named = { ...(result || { state: 'unknown' }), name }
     const shared = sharedMessage(result, name)
-    if (shared) {
+    if (shareConfirmed(result, name)) {
+      setThanked(true)
+    } else if (shared) {
       host.notify({ kind: 'success', message: shared })
     } else {
       setOutcome(named)
@@ -1418,6 +1482,7 @@ function Contributions({ client, lifecycle, viewId, shareSuggestions = false }) 
       savedNotice ? jsx('p', { 'aria-live': 'polite', className: 'text-xs text-(--ui-text-secondary)', children: 'Draft saved and re-reviewed. Nothing was uploaded.' }) : null
     ] }) : null,
     review ? jsx(ReviewPanel, { busy: publish.isPending, kind: 'publication', onCancel: keepDraft, onConfirm: () => publish.mutate(review), review }) : null,
+    thanked ? jsx(SharedThanks, { onOpen: onOpenCatalog }) : null,
     jsx(OperationOutcome, { kind: 'Publication', result: outcome })
   ] })
 }
@@ -1451,7 +1516,9 @@ function useShareHandoff(identity, onOffer) {
 }
 
 function SuggestionCardView({ busy, card, children, onChoose, testId = 'wisdom-share-card' }) {
-  const items = Array.isArray(card?.items) ? card.items : []
+  const rawItems = Array.isArray(card?.items) ? card.items : []
+  // The confirmation replaces only the legacy success line, never a warning.
+  const items = card?.thanks === true ? rawItems.filter(item => item?.title !== 'Shared' || item?.detail !== 'Available to your team.') : rawItems
   const actions = Array.isArray(card?.actions) ? card.actions : []
   const control = action => jsx(Button, { disabled: busy, onClick: () => onChoose(action.choice), size: action.link ? 'inline' : 'sm', type: 'button', variant: action.link ? 'link' : action.primary ? 'default' : 'secondary', children: text(action.label) }, action.choice)
   const buttons = actions.filter(action => !action.link)
@@ -1468,7 +1535,7 @@ function SuggestionCardView({ busy, card, children, onChoose, testId = 'wisdom-s
     card?.prompt ? jsx('p', { className: 'text-sm text-(--ui-text-primary)', children: text(card.prompt) }) : null,
     buttons.length ? jsx('div', { className: 'flex flex-wrap justify-end gap-2 pt-1', children: buttons.map(control) }) : null,
     links.length ? jsx('div', { className: 'flex justify-end', children: links.map(control) }) : null,
-    card?.portal_url ? jsx('a', { href: card.portal_url, target: '_blank', rel: 'noreferrer', className: 'text-xs text-(--ui-accent)', children: 'View in team catalog' }) : null,
+    card?.thanks === true ? jsx(SharedThanks, { onOpen: () => host.navigate(WISDOM_ROUTE) }) : null,
     card?.notice ? jsx('p', { className: 'text-xs text-(--ui-text-quaternary)', children: text(card.notice) }) : null
   ] })
 }
@@ -1504,8 +1571,10 @@ function InCardShare({ busy, card, client, freshView, lifecycle, onDone, onFindi
       method: 'POST', body: requestBody(displayed.view_id, { receipt: current.receipt })
     })
   }, async result => {
+    // The reread card reports the outcome; the toast is only a fallback when it could not settle.
     const shared = sharedMessage(result, name)
-    try { await onDone() } finally { if (shared) host.notify({ kind: 'success', message: shared }) }
+    let settled = false
+    try { settled = (await onDone()) === 'settled' } finally { if (shared && !settled) host.notify({ kind: 'success', message: shared }) }
   }, 'Publication was not completed', error => {
     setAccepted(false)
     if (!error?.stale) { review.refetch(); onDone() }
@@ -1534,7 +1603,7 @@ function InCardShare({ busy, card, client, freshView, lifecycle, onDone, onFindi
     jsx(InlineShareFiles, { files: value?.files }),
     jsx(CheckSummary, { title: 'Local package scanner', check: scanGuard(value), authority: 'Local scan', compact: true }),
     jsx(CheckSummary, { title: 'Local security and upload gate', check: value?.security_check, authority: 'Local security', compact: true }),
-    jsx(CheckSummary, { title: 'Professionalism review', check: value?.professionalism_check, authority: 'Assessment', compact: true }),
+    jsx(ProfessionalismSummary, { title: 'Professionalism review', check: value?.professionalism_check, authority: 'Assessment', compact: true }),
     gateway ? jsx(CheckSummary, { title: 'Gateway security scan', check: value?.server_checks?.security_check, authority: 'Gateway' }) : null,
     warningRequired ? jsxs('div', { className: 'space-y-2', children: [
       jsx(FindingList, { items: findings, empty: 'Warning details are unavailable; sharing is blocked.' }),
@@ -1635,6 +1704,7 @@ function useSuggestionCard({ attrs, client, kind, sessionId, streaming }) {
     const next = await card.refetch()
     if (next?.data) setAnswered({ key: readKey, value: next.data })
     else setAnswered(null)
+    return next?.isSuccess ? next.data?.state : undefined
   }
   const loaded = (answered?.key === lifecycle.key ? answered.value : null) || card.data
   // A failed answer says so in the card, which stays answerable.
@@ -2006,7 +2076,7 @@ function WisdomPage({ client }) {
   } else if (tab === 'settings' && surfaces.notification_settings === true) {
     content = jsx(Settings, { bootstrap: bootstrap.data, client, lifecycle, viewId: view.data.view_id })
   } else if (tab === 'contribute') {
-    content = jsx(Contributions, { client, lifecycle, viewId: view.data.view_id, shareSuggestions: surfaces.share_suggestions === true })
+    content = jsx(Contributions, { client, lifecycle, viewId: view.data.view_id, shareSuggestions: surfaces.share_suggestions === true, onOpenCatalog: () => setTab('catalog') })
   } else {
     content = jsx(Catalog, { client, heading: teamLibraryTitle(view.data.team_name), lifecycle, routed, viewId: view.data.view_id })
   }
