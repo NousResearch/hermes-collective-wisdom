@@ -61,6 +61,80 @@ def _can_preview(service, owner):
     return not hasattr(service, "access") or service.access()["can_install"]
 
 
+MAX_PREVIEW_SKILL_MD_BYTES = 256 * 1024
+PREVIEW_UNAVAILABLE = "File preview needs install access and a registered device."
+
+
+def _matches_published_version(meta, version):
+    return (isinstance(meta, dict) and type(meta.get("version")) is int
+            and meta["version"] == version and meta.get("state", "published") == "published")
+
+
+def _verified_files(service, owner, skill_id, version):
+    """Download one exact version for reading and verify it; no receipt, record or write."""
+    from .package import verify_content_files  # pylint: disable=import-outside-toplevel
+    selected = service.client.version(skill_id, version)
+    meta = selected.version
+    if (selected.skill.get("id", skill_id) != skill_id
+            or not _matches_published_version(meta, version)):
+        raise WisdomValidationError("preview content changed")
+    content, files = service.client.content(
+        skill_id, version, installation_id=owner["installation_id"],
+        takedown_generation=selected.skill["takedown_generation"],
+    )
+    _records, content_hash = verify_content_files(files)
+    if content_hash != content.content_hash or content_hash != meta["content_hash"]:
+        raise WisdomValidationError("preview content changed")
+    return files, content_hash
+
+
+def _preview_text(files):
+    """Exact SKILL.md text (UTF-8 by package policy), or nothing when it is too large."""
+    body = next((body for path, _mode, body in files if path == "SKILL.md"), b"")
+    if len(body) > MAX_PREVIEW_SKILL_MD_BYTES:
+        return "", False
+    return body.decode("utf-8"), True
+
+
+def _preview_files(files):
+    return [{"path": path, "size": len(body), "change": "add"} for path, _mode, body in files]
+
+
+def desktop_preview(service, skill_id, version):
+    """Read-only Desktop preview of the latest published version.
+
+    Uses the catalog's own preview rule: no device is registered for browsing, no
+    install receipt or record is written and nothing reaches a model.
+    """
+    if type(skill_id) is not str or not _ID.fullmatch(skill_id):
+        raise WisdomValidationError("invalid team skill id")
+    if type(version) is not int or not 1 <= version <= 9007199254740991:
+        raise WisdomValidationError("invalid version")
+    owner = service.discovery_owner()
+    detail = service.skill_detail(skill_id)
+    skill = detail.get("skill") if isinstance(detail, dict) else None
+    if not isinstance(skill, dict) or skill.get("id") != skill_id:
+        raise WisdomValidationError("catalog identity changed")
+    result = {"skill_id": skill_id, "version": version, "skill_md": "",
+              "preview_complete": False, "files": [], "content_hash": None}
+    if not _can_preview(service, owner):
+        result["unavailable"] = PREVIEW_UNAVAILABLE
+    else:
+        # Only the Wisdom tab targets latest. Provider inspect can request older versions.
+        latest = detail.get("latest_version_detail")
+        meta = latest.get("version") if isinstance(latest, dict) else None
+        if not _matches_published_version(meta, version):
+            raise WisdomValidationError(
+                "The published version changed or is unavailable. Reopen the skill.")
+        files, content_hash = _verified_files(service, owner, skill_id, version)
+        text, complete = _preview_text(files)
+        result.update(skill_md=text, preview_complete=complete,
+                      files=_preview_files(files), content_hash=content_hash)
+    if service.discovery_owner() != owner:
+        raise WisdomAuthError("Catalog owner changed")
+    return result
+
+
 def _actions(state, status):
     """Offer only what the projected facts support; an unknown latest keeps update."""
     if state in {"not_installed", "removed"}:
@@ -273,9 +347,8 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
             return self._page(request, scope, [self.entry(row) for row in rows])
 
     @endpoint("id", "version")
-    def inspect(self, request):  # pylint: disable=too-many-locals
+    def inspect(self, request):
         """Read exact content for preview without preparing or activating an install."""
-        from .package import verify_content_files  # pylint: disable=import-outside-toplevel
         with self.opened(discovery=True) as (service, _owner):
             skill_id = request["id"]
             detail = service.skill_detail(skill_id)
@@ -294,23 +367,12 @@ class WisdomCatalog:  # pylint: disable=too-many-instance-attributes
             if (type(version) is not str or not version.isascii() or not version.isdecimal()
                     or version.startswith("0") or len(version) > 16):
                 raise WisdomValidationError("invalid version")
-            selected = service.client.version(skill_id, int(version))
-            content, files = service.client.content(
-                skill_id, int(version), installation_id=_owner["installation_id"],
-                takedown_generation=selected.skill["takedown_generation"],
-            )
-            _records, content_hash = verify_content_files(files)
-            if (content_hash != content.content_hash
-                    or content_hash != selected.version["content_hash"]):
-                raise WisdomValidationError("preview content changed")
-            text = next((body for path, _mode, body in files if path == "SKILL.md"), b"")
-            complete = len(text) <= 256 * 1024
-            preview = text.decode("utf-8") if complete else ""
+            files, _hash = _verified_files(service, _owner, skill_id, int(version))
+            preview, complete = _preview_text(files)
             entry = self.entry({**skill, "latest_version": int(version),
                                 "installation_status": detail.get("installation_status")})
             return {"entry": entry, "skill_md": preview, "preview_complete": complete,
-                    "files": [{"path": path, "size": len(body), "change": "add"}
-                              for path, _mode, body in files]}
+                    "files": _preview_files(files)}
 
     def installation(self, row, owner):
         """Edited trees stay managed, like bundled and hub skills; only absence changes state.

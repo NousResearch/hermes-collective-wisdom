@@ -42,6 +42,14 @@ Gateway reconciliation runs after the writer hold is released. Pending outcomes 
 revision and no terminal outcome, and completed operations replay without touching reused paths.
 Native Wisdom effects enter the same facade when available.
 
+The Wisdom tab's skill details offer **Preview files** for the latest published version
+(`GET /catalog/{skill_id}/preview?version=N`). It reuses the provider's exact preview read and
+rule: it needs an existing device and install access (browsing never registers a device), checks
+the version, state and content hash, writes no receipt or record, and sends nothing to a model.
+SKILL.md (up to 256 KiB) is shown as inert text with a scrollable file list of paths and sizes.
+Other files are listed, not opened. If the published version changes, open the preview again
+to see the new version. Install can apply a clean package immediately.
+
 Known ineligibility hides the source; Gateway failure reports unavailable. Disable makes installs
 ordinary local skills. Re-enable keeps every owned tree with an active record managed, edited or
 not, as Hermes does for bundled and hub skills; a missing tree reports removed and an unsafe one

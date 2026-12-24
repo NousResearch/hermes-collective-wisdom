@@ -194,7 +194,9 @@ def test_installed_refuses_inner_symlinks_and_file_replacement_instead_of_remove
     assert row["managed_state"] == "unavailable" and row["actions"] == []
 
 
-def test_inspect_uses_exact_downloaded_bytes_but_never_creates_install_receipt(catalog):
+@pytest.mark.parametrize("selection, expected_version", [({"version": "1"}, 1), ({}, 2)])
+def test_inspect_uses_exact_downloaded_bytes_but_never_creates_install_receipt(
+        catalog, selection, expected_version):
     from test_install_review import Client
 
     provider, service, _rows, target, _closed = catalog
@@ -205,17 +207,17 @@ def test_inspect_uses_exact_downloaded_bytes_but_never_creates_install_receipt(c
         "latest_version_detail": {"version": {"version": 2}},
     }
     original = service.installed._read()
-    preview = provider.inspect(request(id="skill-1", version="1"))
+    preview = provider.inspect(request(id="skill-1", **selection))
     assert preview["ok"]
     data = preview["data"]
-    assert data["entry"]["provider"]["version"] == "1"
+    assert data["entry"]["provider"]["version"] == str(expected_version)
     expected = next(body.decode() for path, _mode, body in client.files if path == "SKILL.md")
     assert data["skill_md"] == expected
     assert data["preview_complete"] is True
     assert {row["path"]: row["size"] for row in data["files"]} == {
         path: len(body) for path, _mode, body in client.files
     }
-    assert ("version", "skill-1", 1) in client.calls
+    assert ("version", "skill-1", expected_version) in client.calls
     assert service.installed._read() == original and target.is_dir()
 
 
