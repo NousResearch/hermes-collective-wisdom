@@ -111,6 +111,18 @@ def unavailable_review(
     }
 
 
+def is_placeholder(review: Any) -> bool:
+    """An unavailable review that found nothing: a placeholder, not a result worth showing."""
+    if not isinstance(review, dict) or review.get("status") != "unavailable":
+        return False
+    rows = review.get("checks") if isinstance(review.get("checks"), list) else []
+    return all(
+        isinstance(row, dict) and row.get("status") in {None, "unavailable"}
+        and not row.get("finding_count") and not row.get("details") and not row.get("findings")
+        for row in rows
+    ) and not review.get("findings")
+
+
 def review_package(
     *,
     package: list[dict[str, str]],

@@ -147,8 +147,8 @@ test('rendered card composes real HTTP review, Gateway advisory and publication 
     assert.ok(buttons(mounted).find(item => item.textContent === 'Share').disabled)
     await harness().click(mounted.container.querySelector('[aria-label="Acknowledge displayed Gateway warnings for this exact package"]'))
     await harness().click(buttons(mounted).find(item => item.textContent === 'Share'))
-    await waitFor(() => mounted.container.textContent.includes('View in team catalog'))
-    assert.match(mounted.container.textContent, /Shared/)
+    await waitFor(() => mounted.container.textContent.includes("Thank you for contributing to your team's collective wisdom."))
+    assert.doesNotMatch(mounted.container.textContent, /View in team catalog/)
     assert.deepEqual(loaded.calls.navigate, [])
   } finally {
     if (mounted) await mounted.cleanup()
@@ -356,7 +356,7 @@ test('Share runs the share review and publishes inside the card without leaving 
   let shared = false
   const confirms = []
   const loaded = await harness().loadPlugin(shareHandler({
-    read: () => (shared ? { ...settled('incident'), title: 'Hermes Collective Wisdom', portal_url: 'https://portal.example/orgs/team/wisdom/skills/incident', items: [{ title: 'Shared', detail: 'Available to your team.' }] } : pendingCard),
+    read: () => (shared ? { ...settled('incident'), title: 'Hermes Collective Wisdom', thanks: true, portal_url: 'https://portal.example/orgs/team/wisdom/skills/incident' } : pendingCard),
     choice: body => { assert.equal(body.choice, 'share'); return confirmed },
     confirm: body => { confirms.push(body); shared = true; return { state: 'done', publication_state: 'published', skill_name: 'incident', managed_enrollment: { state: 'managed' } } }
   }), withArea)
@@ -367,7 +367,7 @@ test('Share runs the share review and publishes inside the card without leaving 
   assert.match(card.textContent, /Review incident notes\./)
   assert.match(card.textContent, /Skillincident/)
   assert.match(card.textContent, /Files2 files/)
-  assert.match(card.textContent, /Professionalism reviewAssessment: unavailable/)
+  assert.doesNotMatch(card.textContent, /Professionalism/)
   const files = [...card.querySelectorAll('details')]
   assert.deepEqual(files.map(item => item.querySelector('summary').textContent), FILES.map(file => file.path))
   assert.deepEqual(files.map(item => item.querySelector('pre').textContent), FILES.map(file => file.content_utf8))
@@ -382,10 +382,9 @@ test('Share runs the share review and publishes inside the card without leaving 
   assert.equal(confirms[0].receipt, 'pub-receipt')
   const reviewView = loaded.calls.rest.find(([path]) => path === '/publication/review')[1].body.view_id
   assert.equal(confirms[0].view_id, reviewView, 'confirmed through the view that froze the receipt')
-  assert.equal(loaded.calls.notify.at(-1)?.message, '✅ incident shared')
-  assert.match(mounted.container.textContent, /Shared/)
-  assert.equal(mounted.container.querySelector('a').getAttribute('href'), 'https://portal.example/orgs/team/wisdom/skills/incident')
-  assert.match(mounted.container.textContent, /Available to your team\./)
+  assert.equal(loaded.calls.notify.some(item => item.kind === 'success'), false, 'the card is the only success message')
+  assert.match(mounted.container.textContent, /Thank you for contributing to your team's collective wisdom\./)
+  assert.deepEqual([...mounted.container.querySelectorAll('a')].map(item => [item.textContent, item.getAttribute('href')]), [['collective wisdom', '/collective-wisdom']])
   assert.equal(buttons(mounted).length, 0)
   assert.deepEqual(loaded.calls.navigate, [])
   await mounted.cleanup()
@@ -672,12 +671,12 @@ test('in-card publish never reverts to pending Share this skill while post-publi
   if (shareBtn) assert.equal(shareBtn.disabled, true, 'Share button must stay disabled while settling')
   resolveSettledRead({
     state: 'settled', title: 'Hermes Collective Wisdom', summary: 'incident',
-    items: [{ title: 'Shared', detail: 'Published v1.' }], actions: [], notice: '',
+    thanks: true, items: [], actions: [], notice: '',
     portal_url: 'https://portal.nousresearch.com/orgs/nousresearch-155/wisdom/skills/skill-1'
   })
   await harness().settle()
-  assert.match(mounted.container.textContent, /Shared/)
-  assert.match(mounted.container.textContent, /View in team catalog/)
+  assert.match(mounted.container.textContent, /Thank you for contributing to your team's collective wisdom\./)
+  assert.doesNotMatch(mounted.container.textContent, /View in team catalog/)
   assert.equal(buttons(mounted).length, 0)
   await mounted.cleanup()
   loaded.dispose()

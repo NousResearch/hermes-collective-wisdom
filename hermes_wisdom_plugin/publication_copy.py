@@ -6,6 +6,19 @@ import re
 from typing import Any
 
 
+# The one success line for a confirmed share; surfaces link "collective wisdom" where they can.
+SHARED_THANKS = "Thank you for contributing to your team's collective wisdom."
+
+
+def shared_confirmed(result: Any) -> bool:
+    """A clean, confirmed publication: not waiting, unlinked, uncertain or failed."""
+    if not isinstance(result, dict):
+        return False
+    enrollment = result.get("managed_enrollment")
+    return (publication_copy(result)[0] == "Published"
+            and not (isinstance(enrollment, dict) and enrollment.get("state") == "not_linked"))
+
+
 def recovery_hint(result):
     """Only a retained, uncertain operation can offer this explicit continuation."""
     key = result.get('operation_id')

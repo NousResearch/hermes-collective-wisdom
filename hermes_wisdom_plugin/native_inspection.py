@@ -3,7 +3,7 @@ import html
 import json
 from datetime import datetime, timezone
 
-from .professionalism import CHECK_LABELS
+from .professionalism import CHECK_LABELS, is_placeholder
 from .local_security import safe_scan_findings
 from .package import left_out_line
 from .release_scope import active as release_scope
@@ -206,6 +206,8 @@ def _human_check_rows(plan):
     lines = []
     for group, labels in (("security_check", SECURITY_LABELS),
                           ("professionalism_check", CHECK_LABELS)):
+        if group == "professionalism_check" and is_placeholder(plan.get(group)):
+            continue  # An unavailable optional review is a placeholder, not a finding.
         lines.extend(_check_group_rows(plan.get(group) or {}, labels, group))
     security = plan.get("security_check") or {}
     if security.get("status") == "pending":

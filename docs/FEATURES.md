@@ -174,7 +174,10 @@ call shows the pending card and never proposes. Install rereads the row again, t
 the card into the normal install review in place: files, compatibility, scanner verdict and
 findings, the acknowledgement bound to the exact findings, and the executor behind the
 reviewed receipt (`POST /install/review` and `/install/confirm` on Desktop,
-`request_install` natively). A recommendation that changed since the card was shown closes
+`request_install` natively). When the review carries the package's own copy, the Desktop
+install and update review also shows "What it does" and "Why it may help" under "From the
+publisher (not a safety check)", as inert text capped at 320 characters; it never replaces
+or changes a check. A recommendation that changed since the card was shown closes
 it with "Nothing was installed". No path installs without the review. Only a shown card
 marks `(skill id, version)` asked; a card that could not be sent blocks the install day
 and marks nothing. Every step is recorded in the install suggestion log
@@ -288,8 +291,10 @@ Cadence:
    suggestion was made in (`GET /suggestions/{id}`, `POST /suggestions/{id}/choice`, route
    group `suggestions`; the candidates tab stays off). Share prepares the private draft and
    the card walks its share review in place, through the Contribute page's own review routes:
-   skill, description, files and checks with Cancel and **Share**; Share publishes and the card
-   settles to **Shared** with a catalog link, or to the retained outcome. Cancel keeps the draft
+   skill, description, files and checks with Cancel and **Share**; a confirmed publication
+   settles the card to one thank-you whose words "collective wisdom" open the Wisdom tab, with
+   no separate toast; waiting, unlinked and uncertain outcomes keep their own copy. An
+   unavailable optional professionalism review is left out of the review. Cancel keeps the draft
    (choice `keep`). Each file expands to its exact inert contents. Local scanner warnings and
    Gateway advisories render their findings and only their required acknowledgement inline;
    clean checks add no checkbox. One **Share** binds the displayed package and findings to the

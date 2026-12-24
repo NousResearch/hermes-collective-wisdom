@@ -1442,7 +1442,8 @@ def _publication_version(result: dict[str, Any]) -> int | None:
 
 def _publication_result_view(record: dict[str, Any]) -> NativeView:
     """Shared / blocked / pending result cards on the same layout as the share card."""
-    from .publication_copy import publication_copy  # pylint: disable=import-outside-toplevel
+    # pylint: disable-next=import-outside-toplevel
+    from .publication_copy import SHARED_THANKS, publication_copy, shared_confirmed
     raw_result = record.get("result")
     result: dict[str, Any] = raw_result if isinstance(raw_result, dict) else {}
     raw_plan = record.get("plan")
@@ -1456,8 +1457,11 @@ def _publication_result_view(record: dict[str, Any]) -> NativeView:
             fields.append(NativeField("Version", f"v{version}"))
         url = safe_portal_url(record.get("portal_url"))
         recovery = result.get("detail") if isinstance(result.get("detail"), str) else ""
+        # A clean share ends on one thank-you; an unlinked one keeps its recovery notice.
+        summary = (SHARED_THANKS if shared_confirmed(result) and not recovery
+                   else "Available to your team.")
         return NativeView(
-            "✅ Shared", "Available to your team.", fields=fields, dismissed=True,
+            "✅ Shared", summary, fields=fields, dismissed=True,
             notice=_safe(recovery, "") if recovery else "",
             actions=[NativeAction("View in Portal", url=url)] if url else [],
         )

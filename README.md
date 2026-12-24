@@ -174,8 +174,9 @@ TUI or Desktop session) that asks "Share it with your team?" with three choices:
   with `/wisdom suggestions allow <skill>`.
 
 In Hermes Desktop the review runs inside the same card. It expands the exact files and the local
-check results, collects the acknowledgement a finding requires, and ends with **Shared** and a link
-to the team catalog. The service checks run before publication, and the card does not list every
+check results, collects the acknowledgement a finding requires, and ends with one line: "Thank you
+for contributing to your team's collective wisdom." The words "collective wisdom" open the Wisdom
+tab. The service checks run before publication, and the card does not list every
 individual service check. Signing in never approves a share.
 
 Hermes suggests at most one skill a day and asks about each version once. It never suggests skills
