@@ -46,15 +46,16 @@ def test_slack_browse_is_one_table_block_with_install_only_for_missing_rows():
     ]
     table = rendered[2]
     grid = [[_cell_text(cell) for cell in row] for row in table["rows"]]
-    assert grid[0] == ["Skill", "Version", "Installed", "Description"]
+    assert grid[0] == ["Skill", "Author", "Updated", "Version", "Installed", "Description"]
     assert all(cell["elements"][0]["elements"][0]["style"] == {"bold": True}
                for cell in table["rows"][0])
-    assert grid[1] == ["code-review", "v2", "Yes", "Review pull requests with a checklist."]
-    assert grid[2][:3] == ["merge-fixer", "v1", "No"]
-    assert len(grid[2][3]) == 80 and grid[2][3].endswith("…")
+    assert grid[1] == ["Code Review", "-", "-", "v2", "Yes",
+                       "Review pull requests with a checklist."]
+    assert grid[2][:5] == ["Merge Fixer", "-", "-", "v1", "No"]
+    assert len(grid[2][5]) == 80 and grid[2][5].endswith("…")
     installs = rendered[3]["elements"]
     assert [button["value"] for button in installs] == ["wi:agent:catalog.install.1:card-1"]
-    assert installs[0]["text"]["text"].startswith("Install merge-fix")
+    assert installs[0]["text"]["text"].startswith("Install Merge Fix")
     assert installs[0]["style"] == "primary"
     links = rendered[4]["elements"]
     assert [button["url"] for button in links] == [_PORTAL + "id-a"]
@@ -93,9 +94,9 @@ def test_telegram_rich_browse_is_an_html_table_with_escaped_cells():
 
     assert rendered.startswith(
         "<h5>Collective Wisdom catalog</h5><p>Browse: All skills · 2 skills, newest first</p>")
-    assert ("<table bordered><tr><th>Skill</th><th>Version</th><th>Installed</th>"
-            "<th>Description</th></tr>") in rendered
-    assert ("<tr><td>code-review</td><td>v2</td><td>Yes</td>"
+    assert ("<table bordered><tr><th>Skill</th><th>Author</th><th>Updated</th>"
+            "<th>Version</th><th>Installed</th><th>Description</th></tr>") in rendered
+    assert ("<tr><td>Code Review</td><td>-</td><td>-</td><td>v2</td><td>Yes</td>"
             "<td>Review pull requests with a checklist.</td></tr>") in rendered
     assert "<td>Resolve &lt;merge&gt; &amp; conflicts x" in rendered
     assert "<merge>" not in rendered
@@ -112,10 +113,10 @@ def test_telegram_plain_browse_is_one_compact_block_per_skill():
         "",
         "Browse: All skills · 2 skills, newest first",
         "",
-        "<b>code-review</b> · v2 · Installed v2",
+        "<b>Code Review</b> · v2 · Installed v2",
         "Review pull requests with a checklist.",
         "",
-        "<b>merge-fixer</b> · v1 · Not installed",
+        "<b>Merge Fixer</b> · v1 · Not installed",
     ]
     assert rendered.splitlines()[8].startswith("Resolve &lt;merge&gt; &amp; conflicts x")
 
@@ -203,10 +204,10 @@ def test_browse_pages_through_every_skill_with_absolute_install_indices():
     first, last = _paged_view(13, 0), _paged_view(13, 2)
 
     assert first.summary == "Browse: All skills · 13 skills, newest first · page 1 of 3"
-    assert [row.name for row in first.table.rows] == [f"skill-{index}" for index in range(5)]
+    assert [row.name for row in first.table.rows] == [f"Skill {index}" for index in range(5)]
     assert _offered(first) == ["catalog.page.1"] + [f"catalog.install.{i}" for i in range(5)]
     assert last.summary.endswith("page 3 of 3")
-    assert [row.name for row in last.table.rows] == ["skill-10", "skill-11", "skill-12"]
+    assert [row.name for row in last.table.rows] == ["Skill 10", "Skill 11", "Skill 12"]
     assert _offered(last) == ["catalog.page.1", "catalog.install.10",
                               "catalog.install.11", "catalog.install.12"]
     assert _offered(_paged_view(13, 1))[:2] == ["catalog.page.0", "catalog.page.2"]
@@ -255,7 +256,7 @@ def test_browse_next_page_reaches_and_installs_a_skill_past_the_first_five(tmp_p
         await ui.click(identity, "catalog.page.1")
         view = ui.view(identity)
         assert view.summary.endswith("page 2 of 2")
-        assert [row.name for row in view.table.rows] == ["skill-5", "skill-6"]
+        assert [row.name for row in view.table.rows] == ["Skill 5", "Skill 6"]
         with pytest.raises((StaleControlError, WisdomValidationError)):
             ui.runtime.reviews.act(identity, "catalog.install.0", service,
                                    replace(ui.caller, message_id=ui.record(identity)["message_id"]))

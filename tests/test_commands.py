@@ -1274,10 +1274,10 @@ def test_slash_list_alias_paginates_five_items_and_back_navigation():
     first = run_slash("list", service)
     second = run_slash("browse --page 2", service)
 
-    assert first.count("| `incident-") == PAGE_SIZE
+    assert first.count("| `Incident ") == PAGE_SIZE
     assert "Next: `/wisdom browse --page 2`" in first
-    assert second.count("| `incident-") == 1
-    assert "| 6 | `incident-5` | v6 |" in second
+    assert second.count("| `Incident ") == 1
+    assert "| 6 | `Incident 5 (incident-5)` | - | v6 |" in second
     assert "Back: `/wisdom browse --page 1`" in second
 
 
@@ -1298,16 +1298,19 @@ def test_slash_browse_is_a_markdown_table_with_escaping_trimming_and_paging():
     assert lines[:3] == [
         "**Shared skills · Skills published by your team · page 1**",
         "",
-        "| # | Skill | Version | Installed | Description |",
+        "| # | Skill | Updated | Version | Installed | Description |",
     ]
-    assert lines[3] == "|---:|:---|:---|:---|:---|"
-    assert lines[4].startswith("| 1 | `pipe\\|tick'skill` | v1 | No | `Line one line \\| two x")
+    assert lines[3] == "|---:|:---|:---|:---|:---|:---|"
+    assert lines[4].startswith(
+        "| 1 | `Pipe\\|tick'skill (pipe\\|tick'skill)` | - | v1 | No"
+        " | `Line one line \\| two x")
     assert lines[4].endswith("x…` |")
     # 80 chars + one escape + the code span's two backticks
     assert len(lines[4].split(" | ")[-1].removesuffix(" |")) == 83
-    assert lines[5] == "| 2 | `incident-1` | v2 | v1 (update to v2) | `Description 1` |"
-    assert lines[6] == "| 3 | `incident-2` | v3 | Yes | `Description 2` |"
-    assert lines[7] == "| 4 | `incident-3` | - | Unknown | `Description 3` |"
+    assert lines[5] == (
+        "| 2 | `Incident 1 (incident-1)` | - | v2 | v1 (update to v2) | `Description 1` |")
+    assert lines[6] == "| 3 | `Incident 2 (incident-2)` | - | v3 | Yes | `Description 2` |"
+    assert lines[7] == "| 4 | `Incident 3 (incident-3)` | - | - | Unknown | `Description 3` |"
     assert lines[-3:] == ["Details: `/wisdom show <skill>`", "", "Next: `/wisdom browse --page 2`"]
     middle = run_slash("browse --page 2", _Service()).splitlines()
     assert middle[-1] == "Back: `/wisdom browse --page 1`"
@@ -1472,7 +1475,9 @@ def test_slash_show_renders_published_metadata_requirements_states_and_portal():
 
     assert "Summarize an incident" in output
     assert "Latest: v7" in output
-    assert "Hermes 0.20.5+; OS: macOS; runtime: shell" in output
+    assert "Requirements: runtime: shell; " in output
+    assert ("Recorded when shared: Hermes 0.20.5+; OS: macOS"
+            " (install review checks which apply)") in output
     for summary in (
         "1 tool requirement(s)",
         "1 plugin requirement(s)",
@@ -1515,9 +1520,9 @@ def test_slash_default_sandbox_flag_does_not_imply_a_special_requirement():
 
     output = run_slash("show skill-1", service)
 
-    assert "Requirements: Hermes 0.20.5+" in output
+    assert "Requirements: No special requirements declared" in output
+    assert "Recorded when shared: Hermes 0.20.5+ (install review checks which apply)" in output
     assert "runtime:" not in output
-    assert "No special requirements declared" not in output
 
 
 def test_slash_versions_filters_and_sorts_published_rows_with_links_and_back():
@@ -1526,7 +1531,7 @@ def test_slash_versions_filters_and_sorts_published_rows_with_links_and_back():
     assert output.index("Version 2") < output.index("Version 1")
     assert "Version 99" not in output
     assert "Version True" not in output
-    assert "Requirements: Hermes 0.20.5+" in output
+    assert "Recorded when shared: Hermes 0.20.5+" in output
     assert "version=2" in output
     assert "Back: /wisdom show incident-handoff" in output
     assert "Previous: /wisdom versions incident-handoff --page 1" in output
@@ -1547,7 +1552,7 @@ def test_slash_navigation_preserves_browse_show_versions_parent_intent():
     show = run_slash("show incident-handoff", service)
     versions = run_slash("versions incident-handoff", service)
 
-    assert "| `incident-0` |" in browse
+    assert "| `Incident 0 (incident-0)` |" in browse
     assert "Versions: /wisdom versions incident-handoff" in show
     assert "Back: /wisdom browse" in show
     assert "Back: /wisdom show incident-handoff" in versions

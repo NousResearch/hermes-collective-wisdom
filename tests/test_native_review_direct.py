@@ -235,7 +235,7 @@ def test_native_catalog_renders_actual_results(tmp_path: Path, monkeypatch):
     view = controller.view(record)
     text = view.to_text()
 
-    assert "incident-triage" in text
+    assert "Incident Triage" in text
     assert "Diagnose incident failures" in text
     assert "v2" in text
     assert "Not installed" in text

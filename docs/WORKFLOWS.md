@@ -32,6 +32,23 @@ hermes wisdom browse incident --json
 hermes wisdom show <skill-id> --json
 ```
 
+People-facing browse and show output (terminal, `/wisdom browse`, `/wisdom show` and the
+private Slack/Telegram catalog cards) names each skill by its readable title and says when it
+was last updated. Text output keeps the exact name commands take beside the title. Authors
+are credited only for a private chat or the person at their own terminal: a shared or
+unknown chat, piped or agent-run terminal output and `--json` make no author read and name
+nobody. The name comes from one bounded Portal read per shown page (eight skills at most,
+four reads for a full terminal listing) using read access only, and the listing never waits
+more than a few seconds for it. It appears only when the Portal names the skill's creator as
+the publisher of the listed version.
+
+Show and versions list what a skill needs (tools, plugins, credentials and similar) under
+Requirements. The Hermes version, OS and CPU recorded when it was shared appear separately as
+"Recorded when shared": older releases recorded the sharer's own machine, and only the skill's
+own `SKILL.md` declarations decide whether it installs. Install review shows the outcome.
+An optional professionalism check that never ran and found nothing is left out of terminal
+reviews and catalog views; any real result or finding is still shown.
+
 Installation and update use exact review receipts. Review the package bytes, hashes,
 compatibility, scanner result, and requested capabilities before applying the receipt:
 

@@ -2088,9 +2088,12 @@ class CommandRuntime:  # pylint: disable=too-many-instance-attributes
                 return _REVIEW_UNAVAILABLE
         # Capture the calling profile before the host moves an awaitable to a thread.
         context = contextvars.copy_context()
+        # Colleagues' names reach only a private or local session, never a shared chat.
+        scope = ({"authors": True} if command in {"browse", "list", "show"}
+                 and _author_scope(invocation, gateway_command) else {})
 
         async def resolve():
-            task = context.run(asyncio.create_task, self._slash(parsed))
+            task = context.run(asyncio.create_task, self._slash(parsed, **scope))
             return await task
 
         return resolve()
@@ -2174,7 +2177,7 @@ class CommandRuntime:  # pylint: disable=too-many-instance-attributes
             return _native_review_reply(self.native.begin_settings(invocation))
         return None
 
-    async def _slash(self, parsed: tuple[str, list[str]]) -> str:
+    async def _slash(self, parsed: tuple[str, list[str]], *, authors: bool = False) -> str:
         """Run network work off-loop; cancelled TUI workers retain their own cleanup."""
         from .commands import CONTRIBUTION_COMMANDS, run_slash  # pylint: disable=import-outside-toplevel
         service = task = None
@@ -2188,7 +2191,8 @@ class CommandRuntime:  # pylint: disable=too-many-instance-attributes
                 return run_slash(parsed, service)
             binding = service.binding()
             task = asyncio.create_task(
-                asyncio.to_thread(self._run_worker, parsed, binding, cancel)
+                asyncio.to_thread(self._run_worker, parsed, binding, cancel,
+                                  **({"authors": True} if authors else {}))
             )
             result = await asyncio.shield(task)
             return result if service.binding() == binding else _UNAVAILABLE
@@ -2206,7 +2210,9 @@ class CommandRuntime:  # pylint: disable=too-many-instance-attributes
                 self._close_service(service)
 
 
-    def _run_worker(self, parsed: tuple[str, list[str]], binding, cancel):
+    def _run_worker(  # pylint: disable=too-many-locals
+        self, parsed: tuple[str, list[str]], binding, cancel, *, authors=False,
+    ):
         # A process boundary provides a real deadline even for stalled DNS or a
         # slow-drip HTTP response. No bearer is serialized or passed on argv.
         deadline = time.monotonic() + SLASH_BUDGET_SECONDS
@@ -2225,7 +2231,9 @@ class CommandRuntime:  # pylint: disable=too-many-instance-attributes
         request = {"package": str(Path(__file__).resolve().parent), "sys_path": sys.path,
                    "root": str(self.root), "profile": [self.profile[0], str(self.profile[1])],
                    "binding": binding, "command": parsed, "config": live_config,
-                   "catalog_enabled": getattr(self, "catalog_enabled", False) is True}
+                   "catalog_enabled": getattr(self, "catalog_enabled", False) is True,
+                   # The child cannot see the host session; the parent decided the scope.
+                   "authors": authors is True}
         payload = json.dumps(request)
         environment = os.environ.copy()
         # Host multi-profile callbacks may bind a ContextVar rather than an env
@@ -2277,6 +2285,17 @@ class CommandRuntime:  # pylint: disable=too-many-instance-attributes
             self.registrations.clear()
 
 
+def _author_scope(invocation, gateway_command_pending: bool) -> bool:
+    """Whether this slash view may look up and name colleagues (private or local only)."""
+    from .top_command import private_route  # pylint: disable=import-outside-toplevel
+    from .top_skills import session_surface  # pylint: disable=import-outside-toplevel
+
+    try:
+        return private_route(invocation, gateway_command_pending, session_surface()) is not None
+    except Exception:  # pylint: disable=broad-exception-caught
+        return False
+
+
 def worker_main(request) -> str:
     """Evaluate one read-only slash command against the captured owner."""
     from .commands import run_slash  # pylint: disable=import-outside-toplevel
@@ -2292,7 +2311,8 @@ def worker_main(request) -> str:
     try:
         if service.binding() != request["binding"]:
             return _UNAVAILABLE
-        result = run_slash((request["command"][0], request["command"][1]), service)
+        result = run_slash((request["command"][0], request["command"][1]), service,
+                           authors=request.get("authors") is True)
         service.check_owner()
         return result
     except WisdomUnavailable:
