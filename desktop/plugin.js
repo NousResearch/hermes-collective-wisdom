@@ -31,6 +31,11 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 
 const WISDOM_ROUTE = '/collective-wisdom'
 const ROOT_KEY = ['collective-wisdom']
+// Browser Back/Forward on the page: `host.navigate` writes the hash route, and the contributed
+// route matches its exact path whatever the query. The query carries only the section and an
+// opaque, in-memory selection entry, never a skill id, search text, view, receipt or draft.
+const WISDOM_SECTIONS = new Set(['catalog', 'installed', 'contribute', 'settings'])
+const routeSelections = new Map()
 // The model writes `::wisdom-share{id="..."}` when the backend knows this plugin renders it.
 const SHARE_DIRECTIVE = 'wisdom-share'
 // `::wisdom-install{id="..."}`: the install suggestion card (install_suggest_card.py), same routes.
@@ -690,10 +695,12 @@ function describeCandidate(item) {
   return 'qualified from local use and refinement signals'
 }
 
-function Catalog({ client, dialog = false, initialSearch = '', initialSelected = null, lifecycle, viewId }) {
+function Catalog({ client, dialog = false, initialSearch = '', initialSelected = null, lifecycle, routed = null, viewId }) {
   const queryClient = useQueryClient()
   const [search, setSearch] = useState(initialSearch)
-  const [selected, setSelected] = useState(initialSelected)
+  const [localSelected, setLocalSelected] = useState(initialSelected)
+  const selected = routed ? routed.selected : localSelected
+  const setSelected = routed ? routed.select : setLocalSelected
   const [page, setPage] = useState(0)
   const [review, setReview] = useState(null)
   const [setupPermission, setSetupPermission] = useState(null)
@@ -815,6 +822,12 @@ function Catalog({ client, dialog = false, initialSearch = '', initialSelected =
   const pageCount = Math.max(1, Math.ceil(skills.length / 5))
   const visibleSkills = dialog ? skills.slice(page * 5, page * 5 + 5) : skills
   useEffect(() => { setPage(0) }, [search])
+  // History travel leaves any open review behind; a receipt is never reopened from the URL.
+  useEffect(() => {
+    if (!routed) return
+    setReview(null)
+    setAcknowledgements({ warnings: false, partial: false, sensitive: false })
+  }, [Boolean(routed), selected])
   useEffect(() => { if (page >= pageCount) setPage(pageCount - 1) }, [page, pageCount])
 
   const back = () => {
@@ -1622,6 +1635,55 @@ function InCardInstall({ busy, card, client, freshView, lifecycle, onCancel, onI
   ] }) })
 }
 
+function wisdomLocation() {
+  const route = text(globalThis.window?.location?.hash).replace(/^#/, '')
+  const at = route.indexOf('?')
+  if ((at < 0 ? route : route.slice(0, at)) !== WISDOM_ROUTE) return null
+  const params = new URLSearchParams(at < 0 ? '' : route.slice(at + 1))
+  const section = params.get('tab')
+  return { entry: params.get('skill') || null, tab: WISDOM_SECTIONS.has(section) ? section : 'catalog' }
+}
+
+function wisdomHref(tab, entry = null) {
+  if (tab === 'catalog' && !entry) return WISDOM_ROUTE
+  return `${WISDOM_ROUTE}?tab=${tab}${entry ? `&skill=${entry}` : ''}`
+}
+
+// An entry resolves only for the connection and profile that created it, in this app session.
+function rememberRouteSelection(skillId, scope) {
+  // Browser history survives a reload. Never reuse an earlier page's first entry.
+  const entry = window.crypto.getRandomValues(new Uint32Array(3)).join('')
+  routeSelections.set(entry, { scope, skillId })
+  if (routeSelections.size > 50) routeSelections.delete(routeSelections.keys().next().value)
+  return entry
+}
+
+function routeSelection(entry, scope) {
+  const row = entry ? routeSelections.get(entry) : null
+  return row && row.scope === scope ? row.skillId : null
+}
+
+// Null when the page is not the routed one (a split route tile, for example): it then keeps
+// local state and never navigates.
+function useWisdomLocation() {
+  const [location, setLocation] = useState(wisdomLocation)
+  useEffect(() => {
+    if (!globalThis.window) return
+    const read = () => setLocation(current => {
+      const next = wisdomLocation()
+      return current?.tab === next?.tab && current?.entry === next?.entry ? current : next
+    })
+    read()
+    window.addEventListener('hashchange', read)
+    window.addEventListener('popstate', read)
+    return () => {
+      window.removeEventListener('hashchange', read)
+      window.removeEventListener('popstate', read)
+    }
+  }, [])
+  return location
+}
+
 function inSettings() {
   return globalThis.window?.location?.hash?.startsWith('#/settings')
 }
@@ -1741,7 +1803,22 @@ function WisdomPage({ client }) {
   const tracker = useRef({ generation: 0, gateway: null, manualGeneration: -1, mounted: true, signature: null }).current
   tracker.mounted = true
   const lifecycle = { ...lifecycleFor({ connectionId, profile }, gateway, manualGeneration, tracker), mounted: () => tracker.mounted }
-  const [tab, setTab] = useState('catalog')
+  const location = useWisdomLocation()
+  const [localTab, setLocalTab] = useState('catalog')
+  const tab = location ? location.tab : localTab
+  const scope = `${connectionId}\n${profile}`
+  const setTab = value => {
+    const current = wisdomLocation()
+    if (!current) setLocalTab(value)
+    else if (current.tab !== value) host.navigate(wisdomHref(value))
+  }
+  const routed = location ? {
+    selected: location.tab === 'catalog' ? routeSelection(location.entry, scope) : null,
+    select: skillId => {
+      if (!wisdomLocation()) return
+      host.navigate(wisdomHref('catalog', skillId ? rememberRouteSelection(skillId, scope) : null))
+    }
+  } : null
   useShareHandoff({ connectionId, profile }, () => setTab('contribute'))
   const available = client.active() && Boolean(connectionId) && gateway === 'open'
   const view = useQuery(queryOptions(['view', lifecycle.key], () => client.rest('/views', { method: 'POST' }), available))
@@ -1778,7 +1855,7 @@ function WisdomPage({ client }) {
   } else if (tab === 'contribute') {
     content = jsx(Contributions, { client, lifecycle, viewId: view.data.view_id, shareSuggestions: surfaces.share_suggestions === true })
   } else {
-    content = jsx(Catalog, { client, lifecycle, viewId: view.data.view_id })
+    content = jsx(Catalog, { client, lifecycle, routed, viewId: view.data.view_id })
   }
 
   if (available && !bootstrap.error && !view.error && view.data && bootstrap.data?.status?.configured === true && ['installed', 'contribute'].includes(tab)) {
@@ -1823,6 +1900,7 @@ export default {
   description: 'Share, browse, install, and update team skills with exact review.',
   defaultEnabled: false,
   register(ctx) {
+    ctx.onDispose(() => routeSelections.clear())
     let active = true
     let warmed = false
     let warming = null

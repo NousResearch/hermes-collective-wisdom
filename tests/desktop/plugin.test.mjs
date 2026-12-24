@@ -95,7 +95,7 @@ async function loadPlugin(restHandler, initial = {}) {
   const host = {
     state: { connectionId, focusedSessionId, focusedSessionOwner, focusedStoredSessionId, gateway, profile },
     onEvent(type, callback) { events.push([type, callback]); return () => events.splice(events.findIndex(row => row[1] === callback), 1) },
-    navigate(path) { calls.navigate.push(path) },
+    navigate(path) { calls.navigate.push(path); initial.onNavigate?.(path) },
     notify(payload) { calls.notify.push(payload) },
     notifyError(error, fallback) { calls.notify.push({ kind: 'error', message: fallback, detail: String(error?.message || error) }) }
   }
@@ -2050,3 +2050,6 @@ test('v0 Desktop offers no Portal draft review path anywhere in the plugin', asy
 globalThis.__wisdomHarness = { React, QueryClient, QueryClientProvider, createRoot, act, settle, click, loadPlugin, baseHandler }
 await import('./share-card.cases.mjs')
 await import('./install-card.cases.mjs')
+// Browser Back/Forward on the Wisdom page, on the same harness.
+Object.assign(globalThis.__wisdomHarness, { button, installReview, renderComposerContribution, renderPage, submitComposer })
+await import('./browse-history.cases.mjs')
