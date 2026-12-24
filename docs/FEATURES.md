@@ -300,7 +300,20 @@ Cadence:
    (review, kept, or the retained publication outcome). When injection is denied or unavailable,
    nothing is recorded as dismissed and no further attempt is made that day.
 
-The card asks "Share it with your team?" and offers exactly **Not now** and **Share**
+The Slack, Telegram and Desktop card explains before it asks. It opens with
+"Something that could help your team" and a line about teammates reusing the approach
+instead of starting from scratch, then shows, each only when known: **What it
+does** (the skill's own description), **Why Hermes suggests it** (the model's one-line
+reason) and **Why now** (what Hermes recorded in that session, created, changed or loaded,
+and its all-time load count, for example "Hermes loaded it in this session. It has been
+loaded 7 times so far."). The words never claim a load worked or an edit improved anything.
+The raw skill name is not part of the story; a skill without a description shows its name in
+words as **What it is**. Both share prompts ask for the reason as the concrete lesson or method
+and what it saves a teammate working out, in plain words; they send the same facts as before.
+The session action and load count are stored on the suggestion row for display only. The text
+card the tool returns is unchanged. Rows written before this release simply show no **Why now**.
+
+The card then asks "Share it with your team?" and offers exactly **Not now** and **Share**
 (primary, rightmost) in one right-aligned row, with **Don't ask again for this skill** as a
 text link below. Telegram rich messages render that link as a borderless `style="link"`
 button and right-align both rows; the plain Telegram keyboard and Slack, which have neither,

@@ -10,8 +10,9 @@ import { createInterface } from 'node:readline'
 const harness = () => globalThis.__wisdomHarness
 
 const pendingCard = {
-  state: 'pending', title: '📤 Share this skill?', summary: 'Hermes thinks incident could help your team.',
-  items: [{ title: 'incident', detail: "Review incident notes.\nHermes's reason: Teams need it." }],
+  state: 'pending', title: '📤 Something that could help your team',
+  summary: 'Your teammates could reuse this approach instead of starting from scratch.',
+  items: [{ title: 'What it does', detail: 'Review incident notes.' }, { title: 'Why Hermes suggests it', detail: 'Teams need it.' }, { title: 'Why now', detail: 'Hermes loaded it in this session. It has been loaded 7 times so far.' }],
   prompt: 'Share it with your team?',
   actions: [{ label: 'Not now', choice: 'dismiss', primary: false, link: false }, { label: 'Share', choice: 'share', primary: true, link: false }, { label: "Don't ask again for this skill", choice: 'never', primary: false, link: true }],
   notice: ''
@@ -75,12 +76,31 @@ test('pending card asks the question with Not now, Share and a right-aligned lin
   loaded.dispose()
 })
 
+test('share story card explains the team benefit and recorded usage before asking', async () => {
+  const loaded = await harness().loadPlugin(cardHandler(), withArea)
+  const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false, source: '' })
+  const card = mounted.container.querySelector('[data-testid="wisdom-share-card"]')
+  const at = textValue => {
+    const node = [...card.querySelectorAll('h3, p, div')].find(item => item.children.length === 0 && item.textContent === textValue)
+    assert.ok(node, `${textValue} is shown`)
+    return node
+  }
+  const order = ['📤 Something that could help your team', pendingCard.summary, 'What it does', 'Review incident notes.', 'Why Hermes suggests it', 'Teams need it.', 'Why now', 'Hermes loaded it in this session. It has been loaded 7 times so far.', 'Share it with your team?'].map(at)
+  for (let index = 1; index < order.length; index++) assert.ok(order[index - 1].compareDocumentPosition(order[index]) & 4, `${order[index].textContent} follows ${order[index - 1].textContent}`)
+  const [row] = [...card.querySelectorAll('div.justify-end')]
+  assert.ok(order.at(-1).compareDocumentPosition(row) & 4, 'choices come after the question')
+  assert.deepEqual(buttons(mounted).map(item => item.textContent), ['Not now', 'Share', "Don't ask again for this skill"])
+  assert.doesNotMatch(card.textContent, /\u2014|Hermes's reason|Share this skill\?/)
+  await mounted.cleanup()
+  loaded.dispose()
+})
+
 test('pending card renders the messaging copy and three actions bound to the owning chat', async () => {
   const choices = []
   const loaded = await harness().loadPlugin(cardHandler({ choice: body => { choices.push(body); return settled("Hermes won't suggest this version of incident again.") } }), withArea)
   const mounted = await mountDirective(loaded, { attrs: { id: ID }, sessionId: 'chat-7', streaming: false, source: '' })
-  assert.match(mounted.container.textContent, /📤 Share this skill\?/)
-  assert.match(mounted.container.textContent, /Hermes's reason: Teams need it\./)
+  assert.match(mounted.container.textContent, /📤 Something that could help your team/)
+  assert.match(mounted.container.textContent, /Why Hermes suggests it/)
   assert.deepEqual(buttons(mounted).map(item => [item.textContent, item.dataset.variant]), [
     ['Not now', 'secondary'], ['Share', 'default'], ["Don't ask again for this skill", 'link']])
   const read = loaded.calls.rest.find(([path]) => path.startsWith(`/suggestions/${ID}?`))[0]
@@ -136,6 +156,10 @@ test('rendered card composes real HTTP review, Gateway advisory and publication 
   try {
     mounted = await mountDirective(loaded, { attrs: { id: 'sugg-composed-1' }, sessionId: 'desktop-session-1', streaming: false })
     await waitFor(() => buttons(mounted).some(item => item.textContent === 'Share'))
+    // The backend's own story copy: explanation first, then the question; no raw name.
+    const story = mounted.container.textContent
+    assert.ok(['Something that could help your team', 'What it does', 'Why Hermes suggests it', 'Share it with your team?'].every((part, index, parts) => story.indexOf(part) >= 0 && (index === 0 || story.indexOf(parts[index - 1]) < story.indexOf(part))), story)
+    assert.ok(!story.includes('reviewed-skill'), story)
     await harness().click(buttons(mounted).find(item => item.textContent === 'Share'))
     await waitFor(() => mounted.container.querySelector('details'))
     const inspected = mounted.container.querySelector('details pre').textContent

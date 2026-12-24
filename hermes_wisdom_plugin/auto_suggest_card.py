@@ -34,6 +34,22 @@ LABELS = dict((action, label) for label, action in CONTROLS)
 QUESTION = "Share it with your team?"
 
 
+# What Hermes recorded about the skill in the session it was suggested from. A load is not a
+# successful use and an edit is not an improvement, so the words claim neither.
+SESSION_USE = {"created": "It was created in this session.",
+               "patched": "It was changed in this session.",
+               "edited": "It was changed in this session.",
+               "loaded": "Hermes loaded it in this session."}
+
+
+def _usage(suggestion: dict[str, Any]) -> dict[str, Any]:
+    """The recorded session action and use count, each only when Hermes has a real value."""
+    action, uses = suggestion.get("action"), suggestion.get("uses")
+    return {**({"action": action} if isinstance(action, str) and action in SESSION_USE else {}),
+            **({"uses": uses} if isinstance(uses, int) and not isinstance(uses, bool)
+               and uses > 0 else {})}
+
+
 def card_plan(suggestion: dict[str, Any]) -> dict[str, Any]:
     """The facts the card shows and the choice handlers need."""
     return {
@@ -43,6 +59,7 @@ def card_plan(suggestion: dict[str, Any]) -> dict[str, Any]:
         "reason": clean_text(suggestion.get("reason"), 160),
         "content_hash": str(suggestion.get("content_hash") or ""),
         "suggestion_id": str(suggestion.get("id") or ""),
+        **_usage(suggestion),
     }
 
 
@@ -67,6 +84,32 @@ def pending_detail(plan: dict[str, Any]) -> str:
     ) if line)
 
 
+def why_now(plan: dict[str, Any]) -> str:
+    """What Hermes recorded, in plain words: the session action and the all-time load count
+    (Hermes's ``use_count``), or "" when Hermes has neither."""
+    usage = _usage(plan)
+    uses = usage.get("uses")
+    count = uses and ("It has been loaded once so far." if uses == 1
+                      else f"It has been loaded {uses} times so far.")
+    return " ".join(part for part in (SESSION_USE.get(usage.get("action", "")), count) if part)
+
+
+def _in_words(name: str) -> str:
+    """A skill name as words ("incident-notes" -> "Incident notes"), for a card with nothing
+    else to say what it is."""
+    words = " ".join(name.replace("-", " ").replace("_", " ").split())
+    return words[:1].upper() + words[1:]
+
+
+def story_items(plan: dict[str, Any], name: str) -> list[NativeItem]:
+    """What it does, why Hermes suggests it and why now, each when known. The raw name is
+    not part of the story; it is shown in words only when there is no description."""
+    rows = ((("What it does", plan.get("description")) if plan.get("description")
+             else ("What it is", _in_words(name))),
+            ("Why Hermes suggests it", plan.get("reason")), ("Why now", why_now(plan)))
+    return [NativeItem(title, _safe(value), literal_detail=True) for title, value in rows if value]
+
+
 def auto_suggest_view(record: dict[str, Any]) -> NativeView:
     """Pending: the three choices. Done: one line that says what happened."""
     plan, name, choice = record_parts(record)
@@ -79,9 +122,9 @@ def auto_suggest_view(record: dict[str, Any]) -> NativeView:
     if record.get("state") != "pending":
         return closed_view(name)
     return NativeView(
-        "📤 Share this skill?",
-        f"Hermes thinks {name} could help your team.",
-        [NativeItem(name, pending_detail(plan), literal_detail=True)],
+        "📤 Something that could help your team",
+        "Your teammates could reuse this approach instead of starting from scratch.",
+        story_items(plan, name),
         # Not now, then Share rightmost; Don't ask again is a quiet link below them.
         actions=[NativeAction(LABELS[DISMISS], DISMISS, align="right"),
                  NativeAction(LABELS[SHARE], SHARE, primary=True, align="right"),
