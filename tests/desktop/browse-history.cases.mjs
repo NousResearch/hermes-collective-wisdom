@@ -61,15 +61,15 @@ test('browse history: library selection follows Back/Forward without skill ids i
   const page = await renderPage(loaded)
   try {
     await click(button(page, 'View'))
-    assert.match(page.container.textContent, /Details — one/)
+    assert.match(page.container.textContent, /Details — One/)
     assert.equal(loaded.calls.navigate.length, 1)
     assert.match(loaded.calls.navigate[0], /^\/collective-wisdom\?tab=catalog&skill=\d+$/)
     assert.doesNotMatch(window.location.hash, /skill-1|view-|remote-a|receipt/)
     await travel('back')
-    assert.doesNotMatch(page.container.textContent, /Details — one/)
+    assert.doesNotMatch(page.container.textContent, /Details — One/)
     assert.ok(page.container.querySelector('[data-testid="catalog-skill-skill-1"]'))
     await travel('forward')
-    assert.match(page.container.textContent, /Details — one/, 'Forward reopens the same selection')
+    assert.match(page.container.textContent, /Details — One/, 'Forward reopens the same selection')
   } finally {
     await page.cleanup()
     await leaveRoute()
@@ -108,7 +108,7 @@ test('browse history: Back closes an open review and Forward never reopens its r
     // Booleans, not elements: node's assert would format a whole jsdom node on failure.
     assert.equal(Boolean(page.container.querySelector('aside[aria-label="Exact action review"]')), false)
     await travel('forward')
-    assert.match(page.container.textContent, /Details — one/)
+    assert.match(page.container.textContent, /Details — One/)
     assert.equal(Boolean(page.container.querySelector('aside[aria-label="Exact action review"]')), false, 'no receipt is reopened from history')
     assert.equal(reviewCalls(), 1, 'history travel prepares no new review')
     assert.equal(loaded.calls.rest.some(([path]) => path.includes('/confirm')), false)
@@ -125,20 +125,20 @@ test('browse history: entries are scoped to connection and profile and forged qu
   try {
     await click(button(page, 'View'))
     const entry = hashQuery()
-    assert.match(page.container.textContent, /Details — one/)
+    assert.match(page.container.textContent, /Details — One/)
     await act(async () => loaded.profile.set('B'))
     await settle(60)
-    assert.doesNotMatch(page.container.textContent, /Details — one/, 'another profile cannot reopen the selection')
+    assert.doesNotMatch(page.container.textContent, /Details — One/, 'another profile cannot reopen the selection')
     await act(async () => { loaded.profile.set('A'); loaded.connectionId.set('remote-b') })
     await settle(60)
-    assert.doesNotMatch(page.container.textContent, /Details — one/, 'another connection cannot reopen the selection')
+    assert.doesNotMatch(page.container.textContent, /Details — One/, 'another connection cannot reopen the selection')
     await act(async () => loaded.connectionId.set('remote-a'))
     await settle(60)
     assert.equal(hashQuery(), entry, 'scope changes never rewrite the URL')
     for (const forged of ['?tab=catalog&skill=skill-1', '?tab=admin', '?tab=catalog&skill=999']) {
       window.location.hash = `#${ROUTE}${forged}`
       await settle(60)
-      assert.doesNotMatch(page.container.textContent, /Details — one/, `${forged} selects nothing`)
+      assert.doesNotMatch(page.container.textContent, /Details — One/, `${forged} selects nothing`)
       assert.ok(page.container.querySelector('[data-testid="catalog-skill-skill-1"]'))
     }
     assert.equal(loaded.calls.rest.some(([path]) => path === '/catalog/999'), false)
@@ -157,7 +157,7 @@ test('browse history: off-route pages and the /wisdom popup keep local state and
     await click(button(tile, 'Installed'))
     await click(button(tile, 'Team library'))
     await click(button(tile, 'View'))
-    assert.match(tile.container.textContent, /Details — one/)
+    assert.match(tile.container.textContent, /Details — One/)
     assert.deepEqual(offRoute.calls.navigate, [])
   } finally {
     await tile.cleanup()

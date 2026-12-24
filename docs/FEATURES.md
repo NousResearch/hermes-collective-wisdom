@@ -63,7 +63,14 @@ those records or rotate a device automatically after a conflict or revocation.
 ## Supported workflows
 
 - Use the Hermes Nous account and inspect access. `setup` is an alias for `status`.
-- Browse and inspect the organization catalog.
+- Browse and inspect the organization catalog. Desktop catalog rows and the `/wisdom`
+  popup show a readable name, the author (Portal display name, or You), when the skill
+  was last updated and its active install count, which counts installed copies, not
+  usage. Pick a person to see everything they share. Names are display-only, read
+  separately after the list so a slow Portal never delays it, cached briefly per
+  account and never shown from an ID. For larger teams, **Load more authors**
+  looks up the next 16 authors without changing the skill list. Search matches
+  skill text only.
 - Install a checked exact version with one explicit Install action; inspect details
   optionally, choose whether to run separately disclosed setup commands when present,
   and remove managed installs.
