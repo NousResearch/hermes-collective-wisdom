@@ -468,7 +468,7 @@ python3.11 -m venv .venv
 .venv/bin/python -m pip install -e '.[dev]'
 .venv/bin/python -m pytest
 .venv/bin/python -m pylint hermes_wisdom_plugin tests
-npm ci --ignore-scripts && npm test
+npm --prefix tests/desktop ci --ignore-scripts && npm --prefix tests/desktop test
 ```
 
 Tests run without live credentials. [Testing](docs/TESTING.md) covers the host-compatibility checks

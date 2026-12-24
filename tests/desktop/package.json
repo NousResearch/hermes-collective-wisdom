@@ -6,7 +6,7 @@
     "node": ">=22.22.0"
   },
   "scripts": {
-    "test": "node --experimental-vm-modules --test tests/desktop/*.test.mjs"
+    "test": "cd ../.. && node --experimental-vm-modules --test tests/desktop/*.test.mjs"
   },
   "devDependencies": {
     "@tanstack/react-query": "5.101.2",
