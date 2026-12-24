@@ -743,6 +743,174 @@ function catalogAction(item) {
   return null
 }
 
+// People facts on catalog rows. Author names are display-only and come from the
+// backend's Portal lookup (catalog_people.py); an unresolved author shows nothing.
+const readableName = item => {
+  const name = label(item)
+  if (name === 'Name unavailable' || text(item?.name).trim()) return name
+  return name.split(/[\s_-]+/).filter(Boolean).map(part => part.charAt(0).toUpperCase() + part.slice(1)).join(' ') || name
+}
+function authorName(item, viewer = 'You') {
+  if (item?.created_by_viewer === true) return viewer
+  const name = text(item?.created_by_display_name).trim()
+  return name.toLowerCase() === 'you' ? `${name} (teammate)` : name || null
+}
+// Keyed by user ID, so two people with the same display name stay two people.
+const authorKey = item => item?.created_by_viewer === true
+  ? 'you'
+  : text(item?.created_by_user_id) ? `person:${text(item.created_by_user_id)}` : null
+const PEOPLE_PAGE_SIZE = 16 // Two Portal batches of eight, even on a cold cache.
+const PEOPLE_SKILL_ID = /^[A-Za-z0-9_-]{1,128}$/
+const PEOPLE_CREATOR_ID = /^[!-~]{1,128}$/
+
+// One exact version per creator on screen (not the viewer), for the optional names read.
+function peopleRequest(rows, previous) {
+  const creators = new Set()
+  const refs = []
+  for (const item of rows) {
+    const creator = text(item?.created_by_user_id)
+    if (item?.created_by_viewer === true || previous?.has(creator) || creators.has(creator) || !PEOPLE_CREATOR_ID.test(creator) ||
+      !PEOPLE_SKILL_ID.test(text(item?.id)) || !isPositiveInt(item?.latest_version)) continue
+    if (refs.length === PEOPLE_PAGE_SIZE) return { creators, refs, more: true }
+    creators.add(creator)
+    refs.push(`${item.id}@${item.latest_version}@${creator}`)
+  }
+  return { creators, refs, more: false }
+}
+
+function usePeoplePage(client, key, scope, ask) {
+  const refs = ask.refs.map(ref => `ref=${encodeURIComponent(ref)}`).join('&')
+  return useQuery(queryOptions(['people', key, scope, refs],
+    () => client.rest(`/catalog/people?${refs}&scope=${encodeURIComponent(scope)}`), Boolean(scope && refs)))
+}
+
+// Names apply only under the account scope the rows were read with, and only to the
+// creators this read asked about.
+function boundNames(data, scope, ask) {
+  const names = new Map()
+  if (!scope || !isObject(data) || text(data.scope) !== scope || !Array.isArray(data.people)) return names
+  for (const entry of data.people) {
+    const creator = text(entry?.created_by_user_id)
+    const name = text(entry?.display_name).trim().slice(0, 200)
+    if (name && ask.creators.has(creator)) names.set(creator, name)
+  }
+  return names
+}
+
+// Keep earlier pages only for this exact list. Advance past unanswered references
+// too: a creator without a display name must not block later authors.
+function useListPeople(client, key, scope, rows) {
+  const [saved, setSaved] = useState(null)
+  const previous = saved?.rows === rows && saved.key === key && saved.scope === scope ? saved : null
+  useEffect(() => {
+    if (saved && !previous) setSaved(null)
+  }, [saved, previous])
+  const ask = peopleRequest(rows, previous?.asked)
+  const page = usePeoplePage(client, key, scope, ask)
+  // The transport error may contain the request URL, including creator IDs.
+  const authError = isAuthError(page.error) ? { status: 401, message: 'Reopen Wisdom to check the current account.' } : null
+  const stale = Boolean(authError || (page.data && page.data.scope !== scope))
+  const names = stale ? new Map() : new Map([...(previous?.names || []), ...boundNames(page.data, scope, ask)])
+  const asked = new Set([...(previous?.asked || []), ...ask.creators])
+  const loadMore = scope && ask.more && !stale ? () => setSaved({ key, scope, rows, names, asked }) : null
+  return { names, asked, loadMore, loading: page.isFetching, stale, authError }
+}
+
+// Rows carry only names from the bound names read, never one the list itself supplied.
+const withNames = (rows, names) => rows.map(item => {
+  if (!isObject(item)) return item
+  const row = { ...item }
+  delete row.created_by_display_name
+  const name = item.created_by_viewer === true ? null : names.get(text(item.created_by_user_id))
+  return name ? { ...row, created_by_display_name: name } : row
+})
+const HOUR_MS = 60 * 60 * 1000
+const DAY_MS = 24 * HOUR_MS
+
+function shortDate(iso) {
+  return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+}
+
+// The Portal library's Updated readout, so both surfaces say the same thing.
+function updatedAgo(iso, now = Date.now()) {
+  const at = Date.parse(text(iso))
+  if (!text(iso) || Number.isNaN(at)) return null
+  const elapsed = Math.max(0, now - at)
+  if (elapsed < 60 * 1000) return 'just now'
+  if (elapsed < HOUR_MS) return `${Math.floor(elapsed / 60000)} min ago`
+  if (elapsed < DAY_MS) return Math.floor(elapsed / HOUR_MS) === 1 ? '1 hour ago' : `${Math.floor(elapsed / HOUR_MS)} hours ago`
+  if (elapsed < 2 * DAY_MS) return 'yesterday'
+  if (elapsed < 7 * DAY_MS) return `${Math.floor(elapsed / DAY_MS)} days ago`
+  if (elapsed < 28 * DAY_MS) return Math.floor(elapsed / (7 * DAY_MS)) === 1 ? '1 week ago' : `${Math.floor(elapsed / (7 * DAY_MS))} weeks ago`
+  return shortDate(iso)
+}
+
+const installCount = item => Number.isInteger(item?.install_count) && item.install_count >= 0 ? item.install_count : null
+const plural = (count, word) => `${count} ${count === 1 ? word : `${word}s`}`
+
+function latestPublished(item, versions) {
+  if (text(item?.latest_published_at)) return item.latest_published_at
+  const dates = (Array.isArray(versions) ? versions : [])
+    .filter(version => (!version?.state || version.state === 'published') && !Number.isNaN(Date.parse(text(version?.published_at))))
+    .map(version => version.published_at)
+  return dates.sort().at(-1) || null
+}
+
+function PeopleLine({ item, onAuthor }) {
+  const author = authorName(item)
+  const updated = updatedAgo(item?.latest_published_at)
+  const installs = installCount(item)
+  const facts = [updated ? `Updated ${updated}` : null, installs === null ? null : plural(installs, 'install')].filter(Boolean)
+  if (!author && !facts.length) return null
+  return jsxs('div', { 'data-testid': `catalog-people-${item.id}`, className: 'text-xs text-(--ui-text-secondary)', children: [
+    author ? jsx('button', { className: 'font-medium text-(--ui-text-primary) hover:underline', onClick: () => onAuthor(item), title: `Show skills from ${authorName(item, 'you')}`, type: 'button', children: author }) : null,
+    `${author && facts.length ? ' · ' : ''}${facts.join(' · ')}`
+  ] })
+}
+
+function DetailPeople({ item, versions }) {
+  const author = authorName(item, 'you')
+  const latest = latestPublished(item, versions)
+  const first = text(item?.first_published_at)
+  const installs = installCount(item)
+  const facts = [
+    author ? `Shared by ${author}` : null,
+    updatedAgo(latest) ? `Updated ${updatedAgo(latest)}` : null,
+    first && first !== latest && !Number.isNaN(Date.parse(first)) ? `First shared ${shortDate(first)}` : null,
+    installs === null ? null : `${plural(installs, 'active install')}. This counts installed copies, not how often the skill is used.`
+  ].filter(Boolean)
+  if (!facts.length) return null
+  return jsx('div', { 'data-testid': 'catalog-detail-people', className: 'space-y-1 text-xs text-(--ui-text-secondary)', children: facts.map(fact => jsx('p', { children: fact }, fact)) })
+}
+
+// Everyone with a resolved name in the current results, You first, then by name.
+function catalogAuthors(skills, chosen) {
+  const authors = new Map()
+  for (const item of skills) {
+    const key = authorKey(item)
+    const name = authorName(item) || (key === chosen?.key ? chosen.name : null)
+    if (!key || !name) continue
+    const entry = authors.get(key) || { key, name, count: 0 }
+    entry.count += 1
+    authors.set(key, entry)
+  }
+  if (chosen && !authors.has(chosen.key)) authors.set(chosen.key, { ...chosen, count: 0 })
+  return [...authors.values()].sort((a, b) => (a.key === 'you' ? -1 : b.key === 'you' ? 1 : a.name.localeCompare(b.name)))
+}
+
+function AuthorFilter({ authors, value, onChange }) {
+  return jsxs('select', {
+    'aria-label': 'Filter by author',
+    className: 'h-8 rounded border border-(--ui-stroke-secondary) bg-transparent px-2 text-xs',
+    onChange: event => onChange(authors.find(entry => entry.key === event.target.value) || null),
+    value: value?.key || '',
+    children: [
+      jsx('option', { value: '', children: 'Everyone' }),
+      ...authors.map(entry => jsx('option', { value: entry.key, children: `${entry.name} (${entry.count})` }, entry.key))
+    ]
+  })
+}
+
 function describeCandidate(item) {
   const reasons = isObject(item?.local_reasons) ? item.local_reasons : {}
   if (item?.qualification === 'high_usage' && Number.isInteger(reasons.consecutive_business_days)) {
@@ -993,23 +1161,43 @@ function Catalog({ client, dialog = false, heading = 'Team library', initialSear
   }, 'Could not confirm setup. Check its status before trying again.', () => {
     setSetupPermission(null) // A lost acknowledgement cannot authorize another click.
   })
-  const skills = Array.isArray(catalog.data?.skills) ? catalog.data.skills : []
+  const rawSkills = Array.isArray(catalog.data?.skills) ? catalog.data.skills : []
+  // Author names are a separate optional read once the list is shown: a slow or failed
+  // Portal leaves rows unnamed and never holds or fails the catalog.
+  const listScope = text(catalog.data?.people_scope)
+  const people = useListPeople(client, lifecycle.key, listScope, rawSkills)
+  const skills = withNames(rawSkills, people.names)
+  const [selection, setSelection] = useState(null)
+  const author = listScope && !people.stale && selection?.scope === listScope && selection.lifecycle === lifecycle.key ? selection : null
+  const setAuthor = entry => setSelection(entry && { key: entry.key, name: entry.name, scope: listScope, lifecycle: lifecycle.key })
+  useEffect(() => {
+    // Hide immediately, but wait for the next search to settle before forgetting a same-account choice.
+    if (selection && !author && !catalog.isLoading) setSelection(null)
+  }, [selection, author, catalog.isLoading])
+  const authors = catalogAuthors(skills, author)
+  const shown = author ? skills.filter(item => authorKey(item) === author.key) : skills
   const chosen = skills.find(item => item.id === selected)
   const detailedSkill = detail.data?.skill || detail.data
-  const detailItem = selected ? {
+  const detailScope = text(detail.data?.people_scope)
+  const detailAsk = peopleRequest(selected && isObject(detailedSkill) && !people.asked.has(text(detailedSkill.created_by_user_id))
+    ? [{ ...detailedSkill, latest_version: detail.data?.people_version }] : [])
+  const detailPeople = usePeoplePage(client, lifecycle.key, detailScope, detailAsk)
+  const detailNames = new Map([...(!detailScope || detailScope === listScope ? people.names : []), ...boundNames(detailPeople.data, detailScope, detailAsk)])
+  const detailItem = selected ? withNames([{
     ...(chosen || {}), ...(isObject(detailedSkill) ? detailedSkill : {}),
     installation_status: detail.data?.installation_status || detailedSkill?.installation_status || chosen?.installation_status
-  } : null
+  }], detailNames)[0] : null
   const detailAction = catalogAction(detailItem)
-  const catalogFailure = catalog.error || (selected && (detail.error || versions.error))
-  const pageCount = Math.max(1, Math.ceil(skills.length / 5))
-  const visibleSkills = dialog ? skills.slice(page * 5, page * 5 + 5) : skills
+  // Missing names are optional, but a rejected account binding invalidates the rows too.
+  const catalogFailure = catalog.error || people.authError || (selected && (detail.error || versions.error))
+  const pageCount = Math.max(1, Math.ceil(shown.length / 5))
+  const visibleSkills = dialog ? shown.slice(page * 5, page * 5 + 5) : shown
   const rowsShown = !catalogFailure && !selected && (!dialog || !review)
   // While a review or a confirmation is in flight no other Install or Update can start.
   const actionBusy = prepare.isPending || confirm.isPending
   const currentFeedback = feedback?.key === lifecycle.key && (feedback.kind !== 'progress' || actionBusy) ? feedback : null
   const reviewOpen = Boolean(review)
-  useEffect(() => { setPage(0) }, [search])
+  useEffect(() => { setPage(0) }, [search, author?.key])
   // History travel leaves any open review behind; a receipt is never reopened from the URL.
   useEffect(() => {
     if (!routed) return
@@ -1033,19 +1221,23 @@ function Catalog({ client, dialog = false, heading = 'Team library', initialSear
       catalog.isLoading ? jsx('p', { 'aria-live': 'polite', className: 'text-xs text-(--ui-text-tertiary)', role: 'status', children: 'Loading skills…' }) : null
     ] }) : null,
     !selected && (!dialog || !review) ? jsx(Input, { 'aria-label': 'Search shared skills', onChange: event => setSearch(event.target.value), placeholder: 'Search shared skills', type: 'search', value: search }) : null,
+    !selected && (!dialog || !review) && !catalogFailure && authors.length > 0 ? jsx(AuthorFilter, { authors, onChange: setAuthor, value: author }) : null,
+    !selected && (!dialog || !review) && !catalogFailure && people.loadMore ? jsx(Button, { disabled: people.loading, onClick: people.loadMore, size: 'sm', type: 'button', variant: 'secondary', children: 'Load more authors' }) : null,
     catalogFailure ? jsx(ReadFailure, { error: catalogFailure, title: 'Team library unavailable', onRetry: () => {
       if (catalog.error) catalog.refetch()
       if (detail.error) detail.refetch()
       if (versions.error) versions.refetch()
     } }) : null,
     !catalog.isLoading && !catalogFailure && skills.length === 0 ? jsx(EmptyState, { title: 'No shared skills', description: 'No published skills match this search.' }) : null,
+    !catalogFailure && !selected && (!dialog || !review) && skills.length > 0 && shown.length === 0 ? jsx('p', { className: 'text-xs text-(--ui-text-tertiary)', children: 'No skills from this person match this search.' }) : null,
     !catalogFailure && !selected && (!dialog || !review) ? jsx('ul', { className: 'divide-y divide-(--ui-stroke-secondary)', children: visibleSkills.map(item => {
       const status = catalogStatus(item)
       const action = catalogAction(item)
       return (
       jsxs('li', { 'data-testid': `catalog-skill-${item.id}`, className: 'gap-3 py-3', style: { alignItems: 'center', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto' }, children: [
         jsxs('div', { className: 'min-w-0 flex-1', children: [
-          jsx('div', { className: 'text-sm font-medium', children: label(item) }),
+          jsx('div', { className: 'text-sm font-medium', title: text(item.slug) || undefined, children: readableName(item) }),
+          jsx(PeopleLine, { item, onAuthor: picked => setAuthor({ key: authorKey(picked), name: authorName(picked) }) }),
           jsx('p', { className: 'text-xs text-(--ui-text-tertiary)', style: { display: '-webkit-box', maxWidth: '100%', overflow: 'hidden', overflowWrap: 'anywhere', WebkitBoxOrient: 'vertical', WebkitLineClamp: 2 }, children: item.author_description || 'No publisher description.' }),
           jsx('p', { className: 'text-xs text-(--ui-text-secondary)', children: text(status.text || 'Installation status unavailable') }),
           jsx(OperationOutcome, { kind: outcome?.operation === 'update' ? 'Update' : 'Install', result: outcome?.result?.skill_id === item.id ? outcome.result : null }),
@@ -1059,14 +1251,15 @@ function Catalog({ client, dialog = false, heading = 'Team library', initialSear
       ] }, item.id)
       )
     }) }) : null,
-    dialog && !catalogFailure && !selected && !review && skills.length > 5 ? jsxs('div', { className: 'flex items-center justify-between gap-2', children: [
+    dialog && !catalogFailure && !selected && !review && shown.length > 5 ? jsxs('div', { className: 'flex items-center justify-between gap-2', children: [
       jsx(Button, { disabled: page === 0, onClick: () => setPage(value => value - 1), size: 'sm', type: 'button', variant: 'secondary', children: 'Previous' }),
       jsx('span', { className: 'text-xs text-(--ui-text-tertiary)', children: `${page + 1} / ${pageCount}` }),
       jsx(Button, { disabled: page + 1 >= pageCount, onClick: () => setPage(value => value + 1), size: 'sm', type: 'button', variant: 'secondary', children: 'Next' })
     ] }) : null,
     selected && !review ? jsx(Button, { onClick: back, size: 'sm', type: 'button', variant: 'secondary', children: 'Back' }) : null,
-    selected && !review && !catalogFailure ? jsxs(Section, { title: `${dialog ? '' : 'Details — '}${label(detailItem)}`, children: [
+    selected && !review && !catalogFailure ? jsxs(Section, { title: `${dialog ? '' : 'Details — '}${readableName(detailItem)}`, children: [
       jsx('p', { className: 'text-xs leading-5 text-(--ui-text-secondary)', children: detailItem?.author_description || detail.data?.latest_version_detail?.version?.author_description || 'No description supplied.' }),
+      jsx(DetailPeople, { item: detailItem, versions: versions.data?.versions }),
       jsx('p', { className: 'text-xs text-(--ui-text-secondary)', children: text(catalogStatus(detailItem).text || 'Installation status unavailable') }),
       jsx('h3', { className: 'text-xs font-semibold', children: 'Version history' }),
       jsx('ul', { className: 'flex flex-wrap gap-2', children: (versions.data?.versions || []).map(item => jsx('li', { children: item.state && item.state !== 'published'

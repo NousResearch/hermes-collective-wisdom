@@ -102,7 +102,7 @@ test('install feedback: details Install shows progress and the confirmed result 
   assert.match(mounted.container.textContent, /Installing one/)
   confirm.resolve({ installed: true, skill_id: 'skill-1', version: 2 })
   await settle()
-  assert.match(mounted.container.textContent, /Details — one/)
+  assert.match(mounted.container.textContent, /Details — One/)
   assert.match(mounted.container.textContent, /✅ one installed.*To update or remove it, open Installed/)
 })
 

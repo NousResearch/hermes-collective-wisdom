@@ -901,6 +901,44 @@ def _add_candidate_routes(router, api, invoke):
 
 
 
+def _catalog_listing(service: Any, query: str | None) -> dict[str, Any]:
+    """Search rows marked for the viewer, returned without waiting for any author name.
+
+    A query is matched by the Gateway alone (no unfiltered walk per search); author
+    names are the separate optional ``/catalog/people`` read. The Gateway read fences
+    its own owner; the scope tag binds any later names to this account.
+    """
+    rows = service.search_skills(query)
+    rows, scope = service.catalog_people(rows)
+    return {"skills": rows, "people_scope": scope}
+
+
+def _catalog_detail(service: Any, skill_id: str) -> Any:
+    """Skill detail whose ``skill`` carries the same people facts as a catalog row.
+
+    ``people_version`` is the latest published version, the exact reference Desktop
+    may use to ask for the author's name; the skill keeps the Gateway's own fields.
+    """
+    from .catalog_people import detail_row  # pylint: disable=import-outside-toplevel
+
+    detail = service.show(skill_id)
+    projected = detail_row(detail)
+    if projected is None:
+        return detail
+    skill, version = projected
+    (marked,), scope = service.catalog_people([skill])
+    return {**detail, "skill": marked, "people_scope": scope, "people_version": version}
+
+
+def _catalog_people(service, refs, scope):
+    """Only a names request has refs. The bare path still resolves the slug 'people'."""
+    from .catalog_people import parse_references  # pylint: disable=import-outside-toplevel
+
+    if not refs:
+        return _catalog_detail(service, "people")
+    return service.catalog_names(parse_references(refs), scope=scope)
+
+
 def _add_catalog_read_routes(router, api, invoke):
     from fastapi import Query  # pylint: disable=import-outside-toplevel
 
@@ -931,11 +969,15 @@ def _add_catalog_read_routes(router, api, invoke):
 
     @router.get("/catalog")
     def catalog(q: str | None = Query(default=None, max_length=256)):
-        return invoke(lambda service: {"skills": service.search_skills(q)})
+        return invoke(lambda service: _catalog_listing(service, q))
+
+    @router.get("/catalog/people")
+    def catalog_people(ref: list[str] = Query(default=[]), scope: str | None = None):
+        return invoke(lambda service: _catalog_people(service, ref, scope))
 
     router.add_api_route(
         "/catalog/{skill_id}",
-        lambda skill_id: invoke(lambda service: service.show(skill_id)),
+        lambda skill_id: invoke(lambda service: _catalog_detail(service, skill_id)),
         methods=["GET"],
         name="catalog_detail",
     )

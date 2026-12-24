@@ -98,6 +98,9 @@ class Service:  # pylint: disable=too-many-public-methods
     def search_skills(self, query=None):
         return [{"id": "skill-1", "slug": "one", "author_description": query or "all"}]
 
+    def catalog_people(self, rows):
+        return [dict(row) for row in rows], "scope-1"
+
     def notification_config(self):
         return {"notifications": {"delivery_mode": "agent"}}
 

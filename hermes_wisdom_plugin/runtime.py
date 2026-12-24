@@ -1937,6 +1937,60 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         """
         return self._discovery(listing_ttl=listing_ttl).search_skills(query)
 
+    def _people_binding(self):
+        owner = self.discovery_owner()
+        return owner, ("people", getattr(self.account, "portal_base_url", None),
+                       getattr(self.account, "session_key", None),
+                       *(str(owner.get(field)) for field in
+                         ("base_url", "organization_id", "account_id", "profile_name",
+                          "profile_home")))
+
+    def catalog_people(self, rows):
+        """Mark the viewer's own catalog rows and tag their account scope; sends nothing.
+
+        Author names are a separate optional read (``catalog_names``) so the list never
+        waits for the Portal. The scope tag lets Desktop apply names only to rows read
+        under the same account binding.
+        """
+        from . import catalog_people  # pylint: disable=import-outside-toplevel
+
+        owner, binding = self._people_binding()
+        return (catalog_people.mark_viewer(rows, viewer=owner.get("account_id")),
+                catalog_people.scope_token(binding))
+
+    def catalog_names(self, references, *, scope=None):
+        """Display-only author names for ``(skill_id, version, creator)`` references.
+
+        Names come from the Portal's exact-version publisher batch, are cached per
+        account binding (``catalog_people``) and carry no authority. The owner is
+        rechecked after every Portal answer before it is remembered, so a switch never
+        caches or shows another account's names. Nothing here reads the Gateway.
+        """
+        from . import catalog_people  # pylint: disable=import-outside-toplevel
+        from .publisher_names import publisher_names  # pylint: disable=import-outside-toplevel
+
+        owner, binding = self._people_binding()
+        current_scope = catalog_people.scope_token(binding)
+        if scope is not None and scope != current_scope:
+            # A user can request another page long after the catalog was loaded.
+            raise WisdomAuthError("Collective Wisdom discovery owner changed")
+
+        def fence():
+            if self.discovery_owner() != owner:
+                raise WisdomAuthError("Collective Wisdom discovery owner changed")
+
+        def lookup(batch):
+            assert self.client is not None
+            return publisher_names(self.account, batch, session=self.client.session,
+                                   timeout=catalog_people.LOOKUP_TIMEOUT)
+
+        people = catalog_people.resolve_names(
+            references, viewer=owner.get("account_id"), lookup=lookup, binding=binding,
+            names=catalog_people.SHARED_NAMES, fence=fence,
+        )
+        fence()
+        return {"scope": current_scope, "people": people}
+
     def show(self, skill_id):
         """Inspect published metadata only."""
         return self.resolve_skill(skill_id)

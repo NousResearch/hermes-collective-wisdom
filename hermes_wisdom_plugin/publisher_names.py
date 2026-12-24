@@ -63,7 +63,7 @@ def _validated_names(
 
 def publisher_names(  # pylint: disable=too-many-locals,too-many-return-statements,too-many-branches
     account: Any, references: list[dict[str, Any]], *,
-    session: requests.Session | None = None,
+    session: requests.Session | None = None, timeout: tuple[float, float] = (5, 12),
 ) -> dict[tuple[str, int], dict[str, str | None]]:
     """Resolve one batch; unavailable names never become publisher IDs or emails."""
     keys = _validated_references(references)
@@ -77,7 +77,7 @@ def publisher_names(  # pylint: disable=too-many-locals,too-many-return-statemen
                      "Accept": "application/json"},
             json={"references": [{"skill_id": skill, "version": version}
                                  for skill, version in keys]},
-            timeout=(5, 12), stream=True, allow_redirects=False,
+            timeout=timeout, stream=True, allow_redirects=False,
         )
         try:
             if response.status_code != 200:
