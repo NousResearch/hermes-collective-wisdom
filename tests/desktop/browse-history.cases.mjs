@@ -155,7 +155,7 @@ test('browse history: off-route pages and the /wisdom popup keep local state and
   const tile = await renderPage(offRoute)
   try {
     await click(button(tile, 'Installed'))
-    await click(button(tile, 'Catalog'))
+    await click(button(tile, 'Team library'))
     await click(button(tile, 'View'))
     assert.match(tile.container.textContent, /Details — one/)
     assert.deepEqual(offRoute.calls.navigate, [])

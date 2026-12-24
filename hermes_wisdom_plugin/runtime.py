@@ -1630,6 +1630,20 @@ class InvocationService:  # pylint: disable=too-many-public-methods,too-many-ins
         assert self.account is not None
         return self.account.team_name()
 
+    def cached_team_name(self):
+        """Display-only name already verified for this exact login; never blocks on Portal.
+
+        On a miss or an expired entry it schedules one background read, so a
+        later view can show the name. Callers must fall back to a generic label.
+        """
+        account = self.account
+        if account is None:
+            return None
+        name = account.cached_team_name()
+        if name is None:
+            account.refresh_team_name()
+        return name
+
     def native_update_inspect(self, receipt):
         """Return complete exact reviewed update text files without granting consent."""
         reviewer, _executor = self._update_services()
